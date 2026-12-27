@@ -9,6 +9,8 @@ import 'hermes.dart';
 import 'library.dart';
 import 'previews.dart';
 import 'viewer.dart';
+import 'desktop_switcher.dart';
+import 'switcher.dart';
 
 const mint = Color(0xff70ead1),
     muted = Color(0xff9aa9bb),
@@ -38,7 +40,8 @@ Future<void> main() async {
       server.api.plugin = item['plugin'];
       runApp(
         Screens.window(
-          Viewer(
+          DesktopViewer(
+            item['id'],
             server,
             item['name'],
             start: item['start'],
@@ -59,7 +62,7 @@ Future<void> main() async {
 
 class Screens extends StatelessWidget {
   final Library? library;
-  final Viewer? child;
+  final Widget? child;
   final bool trackWindow;
   const Screens(this.library, {super.key, this.trackWindow = false})
     : child = null;
@@ -222,6 +225,7 @@ class _HomeState extends State<Home> {
       try {
         final opened = await windows.invokeMethod<bool>('open', {
           'id': '${s.key}/$name',
+          'previews': showPreviews,
           'url': s.url.origin,
           'name': name,
           'label': s.label,
@@ -360,186 +364,39 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Widget switcher() {
-    return Material(
-      color: const Color(0xff101924),
-      child: SafeArea(
-        top: false,
-        child: ListenableBuilder(
-          listenable: lib,
-          builder: (_, _) => SizedBox(
-            height: showPreviews ? 56 : 48,
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: 'Screen library',
-                  onPressed: () => showTab(null),
-                  color: viewing ? muted : mint,
-                  icon: const Icon(Icons.grid_view_rounded),
-                ),
-                const VerticalDivider(width: 1, indent: 8, endIndent: 8),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (_, box) {
-                      final width = showPreviews
-                          ? (box.maxWidth / 2).clamp(132.0, 170.0)
-                          : 112.0;
-                      return SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (final tab in tabs)
-                              Builder(
-                                key: ObjectKey(tab),
-                                builder: (c) {
-                                  final active = selected == tab;
-                                  final s = tab.server;
-                                  final title =
-                                      s.names[tab.profile] ?? tab.profile;
-                                  final host = source(s);
-                                  if (active) {
-                                    WidgetsBinding.instance
-                                        .addPostFrameCallback((_) {
-                                          if (c.mounted && selected == tab) {
-                                            Scrollable.ensureVisible(
-                                              c,
-                                              alignment: .5,
-                                              duration: const Duration(
-                                                milliseconds: 160,
-                                              ),
-                                            );
-                                          }
-                                        });
-                                  }
-                                  return Semantics(
-                                    selected: active,
-                                    button: true,
-                                    label: '$title · $host',
-                                    child: InkWell(
-                                      onTap: () => showTab(tab),
-                                      child: Container(
-                                        width: width,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: active
-                                              ? mint.withValues(alpha: .09)
-                                              : null,
-                                          border: Border(
-                                            top: BorderSide(
-                                              width: 2,
-                                              color: active
-                                                  ? mint
-                                                  : Colors.transparent,
-                                            ),
-                                          ),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            if (showPreviews) ...[
-                                              Container(
-                                                width: 54,
-                                                height: 36,
-                                                padding: const EdgeInsets.all(
-                                                  1.5,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: const Color(
-                                                    0xff080d15,
-                                                  ),
-                                                  border: Border.all(
-                                                    color: active ? mint : line,
-                                                    width: 1.3,
-                                                  ),
-                                                  borderRadius:
-                                                      BorderRadius.circular(7),
-                                                ),
-                                                child: ClipRRect(
-                                                  borderRadius:
-                                                      BorderRadius.circular(4),
-                                                  child: RepaintBoundary(
-                                                    child: PreviewSurface(
-                                                      s,
-                                                      tab.profile,
-                                                      previews,
-                                                      revision,
-                                                      key: ValueKey((
-                                                        'tab',
-                                                        s,
-                                                        tab.profile,
-                                                      )),
-                                                      miniature: true,
-                                                      fallback: const Center(
-                                                        child: Icon(
-                                                          Icons
-                                                              .desktop_windows_outlined,
-                                                          size: 16,
-                                                          color: muted,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                            ],
-                                            Expanded(
-                                              child: ExcludeSemantics(
-                                                child: Column(
-                                                  mainAxisAlignment:
-                                                      MainAxisAlignment.center,
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(
-                                                      title,
-                                                      maxLines: 1,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                      style: TextStyle(
-                                                        color: active
-                                                            ? mint
-                                                            : Colors.white,
-                                                        fontSize: 13,
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                      ),
-                                                    ),
-                                                    Text(
-                                                      host,
-                                                      maxLines: 1,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                      style: const TextStyle(
-                                                        color: muted,
-                                                        fontSize: 11,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  late bool showSwitcher = lib.prefs.getBool('showSwitcher') ?? true;
+  void toggleSwitcher() {
+    setState(() => showSwitcher = !showSwitcher);
+    lib.prefs.setBool('showSwitcher', showSwitcher);
   }
+
+  Widget switcher() => ListenableBuilder(
+    listenable: lib,
+    builder: (_, _) => ScreenStrip(
+      [
+        for (final tab in tabs)
+          ScreenTab(
+            tab,
+            tab.server.names[tab.profile] ?? tab.profile,
+            source(tab.server),
+            () => showTab(tab),
+            preview: showPreviews
+                ? PreviewSurface(
+                    tab.server,
+                    tab.profile,
+                    previews,
+                    revision,
+                    key: ValueKey(('tab', tab.server, tab.profile)),
+                    miniature: true,
+                    fallback: noThumbnail,
+                  )
+                : null,
+          ),
+      ],
+      selected,
+      () => showTab(null),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -558,7 +415,7 @@ class _HomeState extends State<Home> {
           Expanded(
             child: MediaQuery.removePadding(
               context: context,
-              removeBottom: tabs.isNotEmpty,
+              removeBottom: tabs.isNotEmpty && showSwitcher,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -578,6 +435,9 @@ class _HomeState extends State<Home> {
                         tab.server,
                         tab.profile,
                         selected: selected == tab,
+                        showSwitcher: showSwitcher,
+                        toggleSwitcher: toggleSwitcher,
+                        library: () => showTab(null),
                         watch: tab.watch,
                         start: tab.start,
                         onClose: (issue) => removeTab(tab, issue),
@@ -587,7 +447,7 @@ class _HomeState extends State<Home> {
               ),
             ),
           ),
-          if (tabs.isNotEmpty) switcher(),
+          if (tabs.isNotEmpty && showSwitcher) switcher(),
         ],
       ),
     );
@@ -605,6 +465,9 @@ class _HomeState extends State<Home> {
     setState(() => showPreviews = !showPreviews);
     lib.prefs.setBool('showPreviews', showPreviews);
     if (!showPreviews) previews.clear();
+    if (widget.trackWindow) {
+      unawaited(windows.invokeMethod<void>('previews', showPreviews));
+    }
   }
 
   Widget libraryView(BuildContext context) {

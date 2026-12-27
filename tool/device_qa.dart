@@ -159,6 +159,18 @@ Future<void> run() async {
     }
   }
   await pause(400);
+  await tap(
+    await wait('hide toggle', (w) => button(w, 'Hide screen switcher')),
+  );
+  await pause(250);
+  if (elements(thumb).isNotEmpty || elements(painted).isEmpty) {
+    throw StateError('hide switcher');
+  }
+  await tap(
+    await wait('restore toggle', (w) => button(w, 'Show screen switcher')),
+  );
+  await pause(350);
+  logLine('switcher hide and restore passed');
   final thumbs = elements(thumb);
   if (thumbs.length != 2 || thumbs.any((t) => elements(decoded, t).isEmpty)) {
     throw StateError('switcher');

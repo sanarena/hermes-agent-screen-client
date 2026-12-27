@@ -39,6 +39,12 @@ class RunnerTests: XCTestCase {
         "title": "Window B", "label": "B", "name": "two", "display": "Two", "start": false,
         "watch": true,
       ], id: "b")
+    let items = try XCTUnwrap(MainFlutterWindow.stripState()["items"] as? [[String: Any]])
+    XCTAssertEqual(items.compactMap { $0["id"] as? String }, ["a","b"])
+    XCTAssertEqual(items.compactMap { $0["title"] as? String }, ["One","Two"])
+    XCTAssertTrue(items.allSatisfy { $0["cookies"] == nil && $0["pin"] == nil })
+    MainFlutterWindow.focusScreen("a")
+    XCTAssertTrue(first.isKeyWindow || first.orderedIndex < second.orderedIndex)
     XCTAssertTrue(first !== second)
     XCTAssertTrue(first.contentViewController !== second.contentViewController)
     XCTAssertTrue(first.isVisible && second.isVisible)
@@ -55,6 +61,8 @@ class RunnerTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
       }
       XCTAssertFalse(window.isVisible)
+      let remaining = try XCTUnwrap(MainFlutterWindow.stripState()["items"] as? [[String: Any]])
+      XCTAssertEqual(remaining.count, window === first ? 1 : 0)
       if window === first { XCTAssertTrue(second.isVisible) }
     }
   }

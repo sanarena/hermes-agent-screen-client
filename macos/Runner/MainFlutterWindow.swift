@@ -29,6 +29,50 @@ class MainFlutterWindow: NSWindow {
   private var windows: FlutterMethodChannel!
   private var initial: [String: Any]?
   private var server: String?
+  private var tabID = ""
+  private var profileTitle = ""
+  private var hostTitle = ""
+  private var still: FlutterStandardTypedData?
+  private var subscribed = false
+  private static var tabOrder = [String]()
+  private static var previews = true
+  private static var enabled: Bool {
+    UserDefaults.standard.object(forKey: "HermesScreenSwitcher") as? Bool ?? true
+  }
+
+  static func focusScreen(_ id: String) {
+    guard let window = children[id] else { return }
+    window.deminiaturize(nil)
+    window.makeKeyAndOrderFront(nil)
+  }
+
+  static func stripState() -> [String: Any] {
+    let items = tabOrder.compactMap { id -> [String: Any]? in
+      guard let window = children[id] else { return nil }
+      var item: [String: Any] = ["id": id, "title": window.profileTitle, "host": window.hostTitle]
+      if previews && enabled { item["bytes"] = window.still }
+      return item
+    }
+    return ["enabled": enabled, "previews": previews, "items": items]
+  }
+
+  private static func publishStrip() {
+    let state = stripState()
+    for window in children.values {
+      if !previews || !enabled { window.still = nil }
+      if window.subscribed { window.windows.invokeMethod("strip", arguments: state) }
+    }
+  }
+
+  private func share(_ picture: FlutterStandardTypedData) {
+    guard Self.enabled, Self.previews, picture.data.count <= 131072,
+          Self.children[tabID] === self, still?.data != picture.data else { return }
+    still = picture
+    for window in Self.children.values where window.subscribed {
+      window.windows.invokeMethod("still", arguments: ["id": tabID, "bytes": picture])
+    }
+  }
+
   private static var children = [String: MainFlutterWindow]()
   private static weak var library: MainFlutterWindow?
 
@@ -78,6 +122,32 @@ class MainFlutterWindow: NSWindow {
         return
       }
       switch call.method {
+      case "subscribe":
+        self.subscribed = true
+        self.windows.invokeMethod("strip", arguments: Self.stripState())
+        result(nil)
+      case "still":
+        if let bytes = call.arguments as? FlutterStandardTypedData { self.share(bytes) }
+        result(nil)
+      case "focus":
+        if let id = call.arguments as? String { Self.focusScreen(id) }
+        result(nil)
+      case "library":
+        Self.library?.deminiaturize(nil)
+        Self.library?.makeKeyAndOrderFront(nil)
+        result(nil)
+      case "switcher":
+        if let value = call.arguments as? Bool {
+          UserDefaults.standard.set(value, forKey: "HermesScreenSwitcher")
+          Self.publishStrip()
+        }
+        result(nil)
+      case "previews":
+        if let value = call.arguments as? Bool {
+          Self.previews = value
+          Self.publishStrip()
+        }
+        result(nil)
       case "visible":
         result(self.occlusionState.contains(.visible))
       case "initial":
@@ -103,8 +173,7 @@ class MainFlutterWindow: NSWindow {
   var viewerReady: Bool { remote }
   static func openScreen(config: [String: Any], id: String) -> MainFlutterWindow {
     if let existing = Self.children[id] {
-      existing.deminiaturize(nil)
-      existing.makeKeyAndOrderFront(nil)
+      focusScreen(id)
       return existing
     }
     let child = MainFlutterWindow(
@@ -112,6 +181,11 @@ class MainFlutterWindow: NSWindow {
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered,
       defer: false)
     child.initial = config
+    child.initial?["id"] = id
+    child.tabID = id
+    child.profileTitle = config["display"] as? String ?? ""
+    child.hostTitle = config["label"] as? String ?? ""
+    previews = config["previews"] as? Bool ?? true
     child.server = config["url"] as? String
     child.isReleasedWhenClosed = false
     child.isRestorable = false
@@ -129,6 +203,8 @@ class MainFlutterWindow: NSWindow {
       )
     }
     Self.children[id] = child
+    tabOrder.append(id)
+    publishStrip()
     child.makeKeyAndOrderFront(nil)
     return child
   }
@@ -162,7 +238,9 @@ class MainFlutterWindow: NSWindow {
       super.close()
       return
     }
-    Self.children = Self.children.filter { $0.value !== self }
+    Self.children.removeValue(forKey: tabID)
+    Self.tabOrder.removeAll { $0 == tabID }
+    Self.publishStrip()
     super.close()
     let engine = (contentViewController as? FlutterViewController)?.engine
     contentViewController = nil

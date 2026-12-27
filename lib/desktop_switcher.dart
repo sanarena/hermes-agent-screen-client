@@ -1,0 +1,124 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'library.dart';
+import 'switcher.dart';
+import 'viewer.dart';
+
+// Each window owns one Flutter engine. Share only a compact still and
+// display metadata with sibling engines. No second feed or preview request.
+class DesktopViewer extends StatefulWidget {
+  final String id, profile;
+  final Server server;
+  final bool watch, start;
+  const DesktopViewer(
+    this.id,
+    this.server,
+    this.profile, {
+    required this.watch,
+    required this.start,
+    super.key,
+  });
+  @override
+  State<DesktopViewer> createState() => _DesktopViewerState();
+}
+
+class _DesktopViewerState extends State<DesktopViewer> {
+  static const channel = MethodChannel('dev.hermesscreens/windows');
+  final pictures = <String, ValueNotifier<Uint8List?>>{};
+  List<ScreenTab> entries = [];
+  bool enabled = true, previews = false;
+
+  @override
+  void initState() {
+    super.initState();
+    channel.setMethodCallHandler((call) async {
+      if (!mounted) return;
+      if (call.method == 'strip') update(call.arguments);
+      if (call.method == 'still') {
+        final data = call.arguments as Map;
+        pictures[data['id']]?.value = data['bytes'];
+      }
+    });
+    unawaited(channel.invokeMethod<void>('subscribe'));
+  }
+
+  void update(Map data) {
+    final list = (data['items'] as List).cast<Map>();
+    final live = list.map((e) => e['id']).toSet();
+    pictures.removeWhere((key, notifier) {
+      if (live.contains(key)) return false;
+      notifier.dispose();
+      return true;
+    });
+    enabled = data['enabled'];
+    previews = data['previews'];
+    entries = [];
+    for (final item in list) {
+      final String id = item['id'];
+      final photo = pictures.putIfAbsent(id, () => ValueNotifier(null));
+      photo.value = item['bytes'];
+      entries.add(
+        ScreenTab(
+          id,
+          item['title'],
+          item['host'],
+          () => channel.invokeMethod<void>('focus', id),
+          preview: previews
+              ? ValueListenableBuilder(
+                  valueListenable: photo,
+                  builder: (_, bytes, _) => bytes == null
+                      ? noThumbnail
+                      : Image.memory(
+                          bytes,
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.medium,
+                          gaplessPlayback: true,
+                        ),
+                )
+              : null,
+        ),
+      );
+    }
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    channel.setMethodCallHandler(null);
+    for (final p in pictures.values) {
+      p.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: Colors.black,
+    child: Column(
+      children: [
+        Expanded(
+          child: Viewer(
+            widget.server,
+            widget.profile,
+            start: widget.start,
+            watch: widget.watch,
+            showSwitcher: enabled,
+            toggleSwitcher: () =>
+                channel.invokeMethod<void>('switcher', !enabled),
+            thumbnail: enabled && previews ? send : null,
+          ),
+        ),
+        if (enabled && entries.isNotEmpty)
+          ScreenStrip(
+            entries,
+            widget.id,
+            () => channel.invokeMethod<void>('library'),
+          ),
+      ],
+    ),
+  );
+  void send(Uint8List bytes) => channel.invokeMethod<void>('still', bytes);
+}

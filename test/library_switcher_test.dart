@@ -100,8 +100,25 @@ void main() {
         await t.tap(picture(second, mini: true));
         await t.pumpAndSettle();
         expect(t.widget<Viewer>(find.byType(Viewer)).server, second);
-        expect(a.seen, ['default']);
-        expect(b.seen, ['default']);
+        await t.tap(find.byTooltip('Hide screen switcher'));
+        await t.pumpAndSettle();
+        expect(prefs.getBool('showSwitcher'), false);
+        expect(picture(second, mini: true), findsNothing);
+        expect(find.byTooltip('Screen library'), findsOneWidget);
+        await t.tap(find.byTooltip('Show screen switcher'));
+        await t.pumpAndSettle();
+        expect(prefs.getBool('showSwitcher'), true);
+        expect(picture(second, mini: true), findsOneWidget);
+        // A delayed test run can cross the three-second refresh deadline.
+        // Conditional checks are fine, but each host must send just one image.
+        for (final host in [a, b]) {
+          expect(host.seen, everyElement('default'));
+          expect(host.seen.length - host.reused, 1);
+        }
+        expect(
+          identical(t.widget<Image>(picture(second, mini: true)).image, cached),
+          isTrue,
+        );
         await t.tap(find.byTooltip('Screen library'));
         await t.pumpAndSettle();
         final scroll = t.state<ScrollableState>(find.byType(Scrollable).first);

@@ -54,7 +54,9 @@ int symbol(LogicalKeyboardKey key, String? character) {
 class Viewer extends StatefulWidget {
   final Server server;
   final String name;
-  final bool start, watch, selected;
+  final bool start, watch, selected, showSwitcher;
+  final VoidCallback? toggleSwitcher, library;
+  final ValueChanged<Uint8List>? thumbnail;
   final void Function(String?)? onClose;
   const Viewer(
     this.server,
@@ -62,6 +64,10 @@ class Viewer extends StatefulWidget {
     super.key,
     this.onClose,
     this.selected = true,
+    this.toggleSwitcher,
+    this.showSwitcher = true,
+    this.library,
+    this.thumbnail,
     required this.start,
     required this.watch,
   });
@@ -85,6 +91,46 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       pending = false,
       clipping = false,
       hidden = false;
+  Timer? snapshotTimer;
+  final lastSnapshot = Stopwatch();
+  bool capturing = false;
+  bool dirty = false;
+
+  void scheduleSnapshot() {
+    if (widget.thumbnail == null || image.value == null || leaving) return;
+    dirty = true;
+    if (snapshotTimer != null || capturing) return;
+    final delay = lastSnapshot.isRunning
+        ? 3000 - lastSnapshot.elapsedMilliseconds
+        : 0;
+    snapshotTimer = Timer(
+      Duration(milliseconds: delay.clamp(0, 3000)),
+      () async {
+        snapshotTimer = null;
+        if (!mounted ||
+            widget.thumbnail == null ||
+            leaving ||
+            image.value == null) {
+          return;
+        }
+        dirty = false;
+        capturing = true;
+        lastSnapshot
+          ..reset()
+          ..start();
+        try {
+          final bytes = await smallStill(image.value!);
+          if (mounted && !leaving && bytes != null) {
+            widget.thumbnail?.call(bytes);
+          }
+        } finally {
+          capturing = false;
+          if (mounted && dirty) scheduleSnapshot();
+        }
+      },
+    );
+  }
+
   bool get mobile => Platform.isAndroid || Platform.isIOS;
   @override
   void initState() {
@@ -148,6 +194,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   @override
   void didUpdateWidget(Viewer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.thumbnail == null && widget.thumbnail != null) {
+      scheduleSnapshot();
+    }
     if (widget.selected != oldWidget.selected) {
       session.visible = widget.selected;
       if (widget.selected) {
@@ -176,6 +225,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       }
       final old = image.value;
       image.value = newImage;
+      scheduleSnapshot();
       old?.dispose();
       final stream = session.rfb;
       if (pending && stream != null && session.active) {
@@ -201,6 +251,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     focus.dispose();
     ticker.dispose();
     pad.dispose();
+    snapshotTimer?.cancel();
     image.value?.dispose();
     image.dispose();
     unawaited(session.close().catchError((_) {}));
@@ -471,6 +522,12 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) {
     final s = session;
     final ready = s.canSend;
+    final compact =
+        MediaQuery.sizeOf(context).width < (widget.showSwitcher ? 385 : 435);
+    final leaseIcon = s.control
+        ? Icons.mouse_outlined
+        : Icons.visibility_outlined;
+    final leaseLabel = s.control ? 'Hand back' : 'Take over';
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, result) {
@@ -515,18 +572,40 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 ],
                               ),
                             ),
-                            if (s.active)
+                            if (s.active && compact)
+                              button(
+                                leaseLabel,
+                                leaseIcon,
+                                s.busy ? null : handBack,
+                              )
+                            else if (s.active)
                               TextButton.icon(
                                 onPressed: s.busy ? null : handBack,
-                                icon: Icon(
-                                  s.control
-                                      ? Icons.mouse_outlined
-                                      : Icons.visibility_outlined,
-                                  size: 16,
+                                icon: Icon(leaseIcon, size: 16),
+                                label: Text(leaseLabel),
+                              ),
+                            if (!widget.showSwitcher && widget.library != null)
+                              button(
+                                'Screen library',
+                                Icons.grid_view_rounded,
+                                widget.library,
+                              ),
+                            if (widget.toggleSwitcher != null)
+                              IconButton(
+                                tooltip: widget.showSwitcher
+                                    ? 'Hide screen switcher'
+                                    : 'Show screen switcher',
+                                isSelected: widget.showSwitcher,
+                                selectedIcon: const Icon(
+                                  Icons.view_carousel_rounded,
+                                  color: Color(0xff70ead1),
+                                  size: 21,
                                 ),
-                                label: Text(
-                                  s.control ? 'Hand back' : 'Take over',
+                                icon: const Icon(
+                                  Icons.view_carousel_outlined,
+                                  size: 21,
                                 ),
+                                onPressed: widget.toggleSwitcher,
                               ),
                             if (!mobile && ready)
                               button(
@@ -732,4 +811,33 @@ class ScreenPainter extends CustomPainter {
   @override
   bool shouldRepaint(ScreenPainter old) =>
       image != old.image || controlled != old.controlled;
+}
+
+Future<Uint8List?> smallStill(ui.Image image) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  final source = Size(image.width.toDouble(), image.height.toDouble());
+  final dest = applyBoxFit(
+    BoxFit.contain,
+    source,
+    const Size(162, 108),
+  ).destination;
+  canvas.drawImageRect(
+    image,
+    Offset.zero & source,
+    Offset.zero & dest,
+    Paint()..filterQuality = FilterQuality.medium,
+  );
+  final picture = recorder.endRecording();
+  try {
+    final scaled = await picture.toImage(dest.width.ceil(), dest.height.ceil());
+    try {
+      return (await scaled.toByteData(format: ui.ImageByteFormat.png))?.buffer
+          .asUint8List();
+    } finally {
+      scaled.dispose();
+    }
+  } finally {
+    picture.dispose();
+  }
 }
