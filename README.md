@@ -1,0 +1,71 @@
+# Hermes Screens for Mac and iPhone
+
+Hermes Screens connects directly to Hermes Agent Screens on macOS and iPhone. The library starts empty. Select **Add your first server**, enter your Hermes Webapp IP or hostname, allow Local Network access and sign in. Use **Add server** or **+** for another HTTPS address. An IP without a port uses 9120. Verify the SHA-256 certificate fingerprint on the host before trusting a new address. If the certificate changes, disconnect the server’s windows, forget the server, and add it again after verifying the new fingerprint.
+
+## Connect
+
+- Tap a running screen to take control. **All profiles** also lists screens you can start. **Watch** opens without taking control. A screen already controlled by somebody else opens in watch mode.
+- With multiple hosts, **All servers** is the default. Choose **By server** for separate sections and server settings. The choice is saved on this device. The combined view includes the server on each card. Favorites, search and the Running, All profiles and Starred filters work in either layout.
+- On Mac, use **⌘K** to search and Return to open the first result. Each server and profile pair opens in a separate window. Selecting it again focuses that window.
+- On iPhone, the grid at bottom left returns to the library without closing your screens. Tap a thumbnail or name to switch. Swipe the strip to see more. The highlighted tab is the current screen. Hidden screens keep their connections and stop requesting frames until selected.
+- **Hand back** lets the agent resume while you watch. **×** disconnects. Switching tabs leaves control in place. Backgrounding the iPhone app requests hand-back. After a network interruption, check the control indicator before resuming.
+- The library immediately displays cached profile names, favorites and the most recent screen list. It refreshes in the background. Session cookies use Apple Keychain. Passwords and remote frames are not saved to the library.
+
+## Screen previews
+
+The library shows a time-stamped snapshot for each visible running screen. Select the eye to watch, or click the preview or Connect to control it. Toggle the grid/list icon to hide all previews and stop requesting images. This preference is saved locally. Use Refresh or pull down to recheck the cards. Press and hold a preview to inspect the still image, pinch to zoom and drag to pan. Close the preview to return to the library.
+
+- The screen-previews plugin preserves the native detail of a 1440 × 900 display. Larger screens are reduced with XRender to fit within 1440 × 960. The encoder adjusts JPEG quality and, for especially dense images, reduces dimensions to stay under 256 KiB. It never acquires a control lease, starts a screen or opens a VNC viewer.
+- Visible cards check changing screens about every three seconds. Identical images extend the interval to six and then nine seconds. Switcher thumbnails check every six to twelve seconds. The Mac library continues refreshing while visible behind another app and stops when fully covered, minimized or hidden. A newly visible card rechecks a snapshot older than three seconds. The timestamp shows capture time, not live status.
+- Each host serializes captures and shares a bounded RAM cache between viewers. Unchanged images return no image payload. The library and iPhone switcher share a single in-memory image and pending request per server and profile. Only visible previews request updates. Scrolling pauses refresh in that area. Hiding previews also turns off switcher thumbnails. Removed, stopped and signed-out screens are evicted. Profile names and favorites persist across launches. Thumbnails are never saved in the library database.
+- On iPhone the pointer scales with desktop resolution, orientation and zoom. At fit it remains at least nine logical points tall.
+
+## Control
+
+| Action | iPhone |
+| --- | --- |
+| Move the pointer | Slide one finger anywhere on the screen area. Lift and continue to travel farther. |
+| Left click or double click | Tap once or twice. |
+| Right click | Tap with two fingers at once. |
+| Scroll vertically or horizontally | Slide two fingers together. Touch again to stop momentum. |
+| Select or drag | Hold and move, or tap then drag. The hand button also turns on drag mode. |
+| Zoom | Pinch or spread. The view tracks the cursor and stops at the desktop edges. Tap the zoom button to fit again. |
+| Type | Tap the keyboard button, enter text and tap Send. The toolbar also has Esc, Tab, Enter and Backspace. |
+| Full screen | Tap the expand icon. Use the floating button to restore controls. |
+
+Mac supports physical mouse input, trackpad scrolling, pinch to zoom and Command shortcuts. While controlling a zoomed screen, the Mac pointer hides over the remote canvas. It returns when you leave the canvas, switch windows, fit the screen or hand back control. **⌘A** selects all. **⌘C** copies a remote selection to this device. **⌘V** pastes from this device into the focused remote app. Use the Mac keyboard for Tab, Return, Escape and Control+C. **Send text** is on the top toolbar when controlling a screen. On iPhone use the Copy and Paste buttons. The app only exchanges clipboard contents on request.
+
+## Clipboard formats
+
+One media item per transfer up to **24 MiB** or up to **256 KiB** of UTF-8 text. Supported representations include PNG, JPEG, GIF, WebP, MP4, MOV, M4A, MP3 and WAV. The source must put a supported format on the clipboard. Apple Photos may convert images. The destination must support the format. For video and audio, paste into a file manager. Remote file selection supports a single regular media file in a visible location under the Hermes user’s home directory. A link to a video is text.
+
+On the Linux host the plugin provides MIME data and a temporary file for file managers. Paste promptly. This representation expires on ownership change or after about ten minutes. On Mac a temporary file backs Finder paste for ten minutes while the app runs. There is no continuous clipboard mirroring, folder transfer, live sound streaming or general file sync.
+
+## Server installation
+
+Use a Hermes Webapp with password authentication, HTTPS and working Agent Screens. The **agent-screens** plugin is separate from the Hermes checkout. It uses existing Webapp authentication and checks the current viewer, profile and X display for clipboard operations. No extra listening port is needed. It uses Xvnc, xsel, xprop, xdotool and the system Python 3 GTK 3 bindings.
+
+For a new host, copy the folder `plugin/agent-screens` into `~/.hermes/plugins/` under the Hermes account. Run `hermes plugins enable --no-allow-tool-override agent-screens` for the Webapp’s default profile. The app prefers this plugin and can use the existing screen-clipboard plugin for text only. Without either plugin it discovers screens using the gateway. The original dashboard plugin can remain installed for browser users. Removing it may remove browser controls.
+
+For previews, copy `plugin/screen-previews` to `~/.hermes/plugins/screen-previews` on each host. Run `sh ~/.hermes/plugins/screen-previews/build.sh`, then `hermes plugins enable --no-allow-tool-override screen-previews`. The build needs a C compiler, pkg-config, X11, XRender and gdk-pixbuf development files. The helper is compiled for the host architecture. The original Hermes source is unchanged.
+
+## Build and verification
+
+Use Flutter, Xcode, CocoaPods and a development team able to sign for the destination device. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
+
+```sh
+flutter pub get
+dart analyze lib test tool
+flutter test --no-pub
+flutter build macos --release
+flutter build ios --release
+```
+
+- The macOS RunnerTests target exercises two independently hosted Flutter windows and their close paths. Run it in Xcode. The private pasteboard test is `tool/mac_clipboard_qa.sh` after a Mac release build.
+- `dart run tool/test_xvnc.dart user@host` runs an isolated desktop fixture with no TCP VNC listener. It requires GTK 3, TigerVNC, xauth, xev, ffmpeg and the clipboard utilities.
+- Optional live checks use a private, ignored `.local.json` file with `HERMES_HOSTS` set to comma-separated `label|host:port|sha256hex` entries. Only the test tools read this file. Keep credentials out of build arguments. Use `HERMES_SSH_USER` if the lab server uses a different SSH username.
+- The control tests use two disposable profiles named `screens-qa-1227` and `screens-qa-1227b`. Only run these tests on dedicated test profiles. Run `dart run tool/session_qa.dart` with and without the `second` argument, then `tool/live_qa.sh`. Use `stop` and `stop second` with the session tool before deleting those profiles. Credentials are prompted privately. The live widget test uses a test pasteboard and mock local storage with a real Hermes connection.
+
+- `dart run tool/preview_qa.dart` and `tool/live_qa.sh test/live_previews.dart` verify a read-only preview on an existing test display. The first checks anonymous rejection and a repeated conditional request. The second checks high-resolution rendering and reuse of the image when the snapshot has not changed. `tool/preview_host_qa.py` exercises the plugin from its directory with the Hermes Python runtime.
+
+- For a physical iPhone test, build the separate release entry point `tool/device_qa.dart` on a device with two signed-in servers and previews enabled. It watches their running default screens, checks rendered detail and refresh, then switches 20 times and disconnects. The app writes timings and counts to `tmp/hermes-frames.txt` in its container. Reinstall the regular `lib/main.dart` release afterwards.

@@ -1,0 +1,1570 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'hermes.dart';
+import 'library.dart';
+import 'previews.dart';
+import 'viewer.dart';
+
+const mint = Color(0xff70ead1),
+    muted = Color(0xff9aa9bb),
+    panel = Color(0xff18212e),
+    line = Color(0xff293443),
+    bg = Color(0xff0e141e);
+const caption = TextStyle(color: muted, fontSize: 13);
+const heading = TextStyle(
+  fontSize: 19,
+  fontWeight: FontWeight.w600,
+  letterSpacing: -.4,
+);
+const windows = MethodChannel('dev.hermesscreens/windows');
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isMacOS) {
+    final item = await windows.invokeMapMethod<String, dynamic>('initial');
+    if (item != null) {
+      final server = Server(
+        item['label'],
+        Uri.parse(item['url']),
+        item['pin'],
+        () {},
+      )..locked = false;
+      server.names[item['name']] = item['display'];
+      server.api.cookies.addAll(Map<String, String>.from(item['cookies']));
+      server.api.plugin = item['plugin'];
+      runApp(
+        Screens.window(
+          Viewer(
+            server,
+            item['name'],
+            start: item['start'],
+            watch: item['watch'],
+          ),
+        ),
+      );
+      return;
+    }
+  }
+  runApp(
+    Screens(
+      Library(await SharedPreferences.getInstance()),
+      trackWindow: Platform.isMacOS,
+    ),
+  );
+}
+
+class Screens extends StatelessWidget {
+  final Library? library;
+  final Viewer? child;
+  final bool trackWindow;
+  const Screens(this.library, {super.key, this.trackWindow = false})
+    : child = null;
+  const Screens.window(this.child, {super.key})
+    : library = null,
+      trackWindow = false;
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Hermes Screens',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: bg,
+      colorScheme: const ColorScheme.dark(
+        primary: mint,
+        onPrimary: bg,
+        surface: panel,
+        outline: line,
+      ),
+      dividerColor: line,
+      tooltipTheme: const TooltipThemeData(
+        waitDuration: Duration(milliseconds: 450),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: bg,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: line),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(11),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        ),
+      ),
+    ),
+    home: child ?? Home(library!, trackWindow: trackWindow),
+  );
+}
+
+class Home extends StatefulWidget {
+  final Library library;
+  final bool trackWindow;
+  const Home(this.library, {super.key, this.trackWindow = false});
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+typedef _Screen = ({Server server, String name});
+
+class _Tab {
+  final Server server;
+  final String profile;
+  final bool watch, start;
+  _Tab(this.server, this.profile, this.watch, this.start);
+}
+
+class _HomeState extends State<Home> {
+  final tabs = <_Tab>[];
+  _Tab? selected;
+  bool get viewing => selected != null;
+  bool libraryVisible = true;
+  void visibility(bool visible) {
+    if (mounted && libraryVisible != visible) {
+      setState(() => libraryVisible = visible);
+      if (visible && !viewing) unawaited(refresh(full: false));
+    }
+  }
+
+  Future<void> watchVisibility() async {
+    windows.setMethodCallHandler((call) async {
+      if (call.method == 'visibility') visibility(call.arguments as bool);
+    });
+    try {
+      visibility(await windows.invokeMethod<bool>('visible') ?? true);
+    } on MissingPluginException {
+      // No native window in widget tests.
+    }
+  }
+
+  void showTab(_Tab? tab) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => selected = tab);
+    if (tab == null) unawaited(refresh(full: false));
+  }
+
+  void removeTab(_Tab tab, String? issue) {
+    if (!mounted) return;
+    setState(() {
+      tabs.remove(tab);
+      if (selected == tab) selected = tabs.lastOrNull;
+    });
+    if (issue != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(issue)));
+    }
+    unawaited(tab.server.refresh(full: false));
+  }
+
+  Library get lib => widget.library;
+  final search = TextEditingController();
+  final focus = FocusNode();
+  bool all = false, favorites = false;
+  late final Timer timer;
+  late final AppLifecycleListener life;
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isMacOS && widget.trackWindow) unawaited(watchVisibility());
+    lib.addListener(previews.prune);
+    timer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (libraryVisible &&
+          (Platform.isMacOS ||
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed) &&
+          !viewing) {
+        refresh(full: false);
+      }
+    });
+    life = AppLifecycleListener(
+      onResume: () {
+        if (libraryVisible && !viewing) refresh(full: false);
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    if (Platform.isMacOS && widget.trackWindow) {
+      windows.setMethodCallHandler(null);
+    }
+    lib.removeListener(previews.prune);
+    previews.dispose();
+    timer.cancel();
+    life.dispose();
+    focus.dispose();
+    search.dispose();
+    super.dispose();
+  }
+
+  Future<void> refresh({bool full = true}) async {
+    await Future.wait(
+      lib.servers.map((s) => s.locked ? s.prepare() : s.refresh(full: full)),
+    );
+  }
+
+  Future<Server?> signin([Server? existing]) => showDialog<Server>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => Login(lib, existing),
+  );
+  Future<void> open(Server s, String name, {bool watch = false}) async {
+    if (s.locked && await signin(s) == null) return;
+    if (!mounted) return;
+    if (Platform.isMacOS) {
+      try {
+        final opened = await windows.invokeMethod<bool>('open', {
+          'id': '${s.key}/$name',
+          'url': s.url.origin,
+          'name': name,
+          'label': s.label,
+          'title': '${s.names[name] ?? name}  ·  ${s.label}',
+          'display': s.names[name] ?? name,
+          'pin': s.pin,
+          'plugin': s.api.plugin,
+          'cookies': s.api.cookies,
+          'start': !s.running.contains(name),
+          'watch': watch,
+        });
+        if (opened == true) return;
+      } on MissingPluginException {
+        /* The widget test runner has no native windows. */
+      }
+    }
+    if (!mounted) return;
+    final tab =
+        tabs.where((t) => t.server == s && t.profile == name).firstOrNull ??
+        _Tab(s, name, watch, !s.running.contains(name));
+    if (!tabs.contains(tab)) tabs.add(tab);
+    showTab(tab);
+  }
+
+  Future<void> forget(Server s) async {
+    bool using = tabs.any((t) => t.server == s);
+    if (Platform.isMacOS) {
+      try {
+        using =
+            using ||
+            await windows.invokeMethod<bool>('using', s.url.origin) == true;
+      } on MissingPluginException {
+        /* No native window in widget tests. */
+      }
+    }
+    if (!mounted) return;
+    if (using) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Disconnect this server’s screens first.'),
+        ),
+      );
+      return;
+    }
+    if (await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: Text('Forget ${s.label}?'),
+            content: const Text(
+              'Sign out and remove this server and its saved screens from this device.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Forget server'),
+              ),
+            ],
+          ),
+        ) ==
+        true) {
+      lib.remove(s);
+    }
+  }
+
+  List<String> visible(Server s) {
+    final q = search.text.trim().toLowerCase();
+    final names =
+        {...s.running, if (all || favorites || q.isNotEmpty) ...s.names.keys}
+            .where(
+              (n) =>
+                  (!favorites || s.stars.contains(n)) &&
+                  '$n ${s.names[n]} ${s.label} ${s.url.authority}'
+                      .toLowerCase()
+                      .contains(q),
+            )
+            .toList();
+    int rank(String n) =>
+        (s.stars.contains(n) ? 0 : 2) + (s.running.contains(n) ? 0 : 1);
+    names.sort(
+      (a, b) => rank(a) == rank(b) ? a.compareTo(b) : rank(a) - rank(b),
+    );
+    return names;
+  }
+
+  late bool combined = lib.prefs.getBool('combineServers') ?? true;
+  bool get merging => combined && lib.servers.length > 1;
+  String source(Server s) =>
+      lib.servers.any((other) => other != s && other.label == s.label)
+      ? s.url.authority
+      : s.label;
+
+  List<_Screen> screens(Iterable<Server> servers) {
+    final list = [
+      for (final server in servers)
+        for (final name in visible(server)) (server: server, name: name),
+    ];
+    if (merging) {
+      String label(_Screen item) =>
+          (item.server.names[item.name] ?? item.name).toLowerCase();
+      int priority(_Screen item) =>
+          (item.server.running.contains(item.name) ? 0 : 4) +
+          (item.server.locked ? 2 : 0) +
+          (item.server.stars.contains(item.name) ? 0 : 1);
+      list.sort((a, b) {
+        final rank = priority(a).compareTo(priority(b));
+        if (rank != 0) return rank;
+        final name = label(a).compareTo(label(b));
+        if (name != 0) return name;
+        final server = source(a.server).compareTo(source(b.server));
+        return server != 0 ? server : a.name.compareTo(b.name);
+      });
+    }
+    return list;
+  }
+
+  bool hasPreview(_Screen item) =>
+      showPreviews &&
+      !item.server.locked &&
+      item.server.running.contains(item.name);
+  void first() {
+    final groups = merging
+        ? [lib.servers]
+        : [
+            for (final s in lib.servers) [s],
+          ];
+    for (final group in groups) {
+      final entries = screens(group);
+      if (entries.isEmpty) continue;
+      final item = entries.firstWhere(hasPreview, orElse: () => entries.first);
+      open(item.server, item.name);
+      return;
+    }
+  }
+
+  Widget switcher() {
+    return Material(
+      color: const Color(0xff101924),
+      child: SafeArea(
+        top: false,
+        child: ListenableBuilder(
+          listenable: lib,
+          builder: (_, _) => SizedBox(
+            height: showPreviews ? 56 : 48,
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Screen library',
+                  onPressed: () => showTab(null),
+                  color: viewing ? muted : mint,
+                  icon: const Icon(Icons.grid_view_rounded),
+                ),
+                const VerticalDivider(width: 1, indent: 8, endIndent: 8),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (_, box) {
+                      final width = showPreviews
+                          ? (box.maxWidth / 2).clamp(132.0, 170.0)
+                          : 112.0;
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final tab in tabs)
+                              Builder(
+                                key: ObjectKey(tab),
+                                builder: (c) {
+                                  final active = selected == tab;
+                                  final s = tab.server;
+                                  final title =
+                                      s.names[tab.profile] ?? tab.profile;
+                                  final host = source(s);
+                                  if (active) {
+                                    WidgetsBinding.instance
+                                        .addPostFrameCallback((_) {
+                                          if (c.mounted && selected == tab) {
+                                            Scrollable.ensureVisible(
+                                              c,
+                                              alignment: .5,
+                                              duration: const Duration(
+                                                milliseconds: 160,
+                                              ),
+                                            );
+                                          }
+                                        });
+                                  }
+                                  return Semantics(
+                                    selected: active,
+                                    button: true,
+                                    label: '$title · $host',
+                                    child: InkWell(
+                                      onTap: () => showTab(tab),
+                                      child: Container(
+                                        width: width,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: active
+                                              ? mint.withValues(alpha: .09)
+                                              : null,
+                                          border: Border(
+                                            top: BorderSide(
+                                              width: 2,
+                                              color: active
+                                                  ? mint
+                                                  : Colors.transparent,
+                                            ),
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            if (showPreviews) ...[
+                                              Container(
+                                                width: 54,
+                                                height: 36,
+                                                padding: const EdgeInsets.all(
+                                                  1.5,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(
+                                                    0xff080d15,
+                                                  ),
+                                                  border: Border.all(
+                                                    color: active ? mint : line,
+                                                    width: 1.3,
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(7),
+                                                ),
+                                                child: ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(4),
+                                                  child: RepaintBoundary(
+                                                    child: PreviewSurface(
+                                                      s,
+                                                      tab.profile,
+                                                      previews,
+                                                      revision,
+                                                      key: ValueKey((
+                                                        'tab',
+                                                        s,
+                                                        tab.profile,
+                                                      )),
+                                                      miniature: true,
+                                                      fallback: const Center(
+                                                        child: Icon(
+                                                          Icons
+                                                              .desktop_windows_outlined,
+                                                          size: 16,
+                                                          color: muted,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                            ],
+                                            Expanded(
+                                              child: ExcludeSemantics(
+                                                child: Column(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      title,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color: active
+                                                            ? mint
+                                                            : Colors.white,
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    Text(
+                                                      host,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        color: muted,
+                                                        fontSize: 11,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget page(Object id, bool active, Widget child) => Offstage(
+      key: ObjectKey(id),
+      offstage: !active,
+      child: TickerMode(
+        enabled: active,
+        child: ExcludeFocus(excluding: !active, child: child),
+      ),
+    );
+    return ColoredBox(
+      color: bg,
+      child: Column(
+        children: [
+          Expanded(
+            child: MediaQuery.removePadding(
+              context: context,
+              removeBottom: tabs.isNotEmpty,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  page(
+                    lib,
+                    !viewing,
+                    TickerMode(
+                      enabled: libraryVisible,
+                      child: libraryView(context),
+                    ),
+                  ),
+                  for (final tab in tabs)
+                    page(
+                      tab,
+                      selected == tab,
+                      Viewer(
+                        tab.server,
+                        tab.profile,
+                        selected: selected == tab,
+                        watch: tab.watch,
+                        start: tab.start,
+                        onClose: (issue) => removeTab(tab, issue),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (tabs.isNotEmpty) switcher(),
+        ],
+      ),
+    );
+  }
+
+  final previews = PreviewCache();
+  int revision = 0;
+  late bool showPreviews = lib.prefs.getBool('showPreviews') ?? true;
+  Future<void> reload() async {
+    setState(() => revision++);
+    await refresh();
+  }
+
+  void togglePreviews() {
+    setState(() => showPreviews = !showPreviews);
+    lib.prefs.setBool('showPreviews', showPreviews);
+    if (!showPreviews) previews.clear();
+  }
+
+  Widget libraryView(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final small = width < 640;
+    final margin = small ? 16.0 : 32.0;
+    final available = width.clamp(0, 1280) - 2 * margin;
+    final columns = (available / 288).floor().clamp(1, 4);
+    return CallbackShortcuts(
+      bindings: {
+        for (final meta in [false, true])
+          SingleActivator(LogicalKeyboardKey.keyK, meta: meta, control: !meta):
+              focus.requestFocus,
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          search.clear();
+          focus.unfocus();
+          setState(() {});
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          body: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xff112130), bg, bg],
+                stops: [0, .48, 1],
+              ),
+            ),
+            child: SafeArea(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1280),
+                  child: ListenableBuilder(
+                    listenable: lib,
+                    builder: (context, _) => RefreshIndicator(
+                      onRefresh: reload,
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: EdgeInsets.fromLTRB(
+                          margin,
+                          small ? 14 : 28,
+                          margin,
+                          32,
+                        ),
+                        children: [
+                          header(small),
+                          if (lib.servers.isEmpty) ...[
+                            const SizedBox(height: 72),
+                            const Icon(
+                              Icons.devices_rounded,
+                              size: 54,
+                              color: mint,
+                            ),
+                            const SizedBox(height: 18),
+                            const Text(
+                              'Connect to Hermes',
+                              style: heading,
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Enter the IP and port of your Hermes Webapp to find agent screens.',
+                              textAlign: TextAlign.center,
+                              style: caption,
+                            ),
+                            const SizedBox(height: 20),
+                            Center(
+                              child: FilledButton(
+                                onPressed: signin,
+                                child: const Text('Add your first server'),
+                              ),
+                            ),
+                          ] else ...[
+                            SizedBox(height: small ? 16 : 24),
+                            searchBar(width < 750),
+                            if (lib.servers.length > 1) organization(),
+                            if (merging) ...[
+                              for (final s in lib.servers)
+                                if (s.locked || s.error != null || s.temporary)
+                                  notice(s, small),
+                              ...results(
+                                screens(lib.servers),
+                                columns,
+                                empty: lib.servers.any(
+                                  (s) =>
+                                      !s.locked &&
+                                      !s.loading &&
+                                      s.error == null,
+                                ),
+                              ),
+                            ] else
+                              for (final server in lib.servers)
+                                ...group(server, columns, small),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget header(bool small) {
+    final total = lib.servers
+        .where((s) => s.fresh && !s.locked)
+        .fold<int>(0, (n, s) => n + s.running.length);
+    final servers = lib.servers.length;
+    return Row(
+      children: [
+        Container(
+          width: small ? 37 : 44,
+          height: small ? 37 : 44,
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [mint, Color(0xff61b7ff)],
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(Icons.terminal_rounded, size: small ? 23 : 27, color: bg),
+        ),
+        SizedBox(width: small ? 10 : 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Hermes Screens',
+                  style: TextStyle(
+                    fontSize: small ? 20 : 27,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -.8,
+                  ),
+                ),
+              ),
+              if (servers != 0) ...[
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    if (total > 0) '$total running',
+                    '$servers ${servers == 1 ? "server" : "servers"}',
+                  ].join('  ·  '),
+                  style: caption,
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (servers > 0) ...[
+          if (!small)
+            IconButton(
+              tooltip: showPreviews ? 'Hide previews' : 'Show previews',
+              onPressed: togglePreviews,
+              icon: Icon(
+                showPreviews
+                    ? Icons.grid_view_rounded
+                    : Icons.view_list_rounded,
+                color: muted,
+                size: 21,
+              ),
+            ),
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: reload,
+            icon: const Icon(Icons.refresh_rounded, size: 22, color: muted),
+          ),
+        ],
+        SizedBox(width: small ? 3 : 12),
+        if (small)
+          IconButton.filled(
+            tooltip: 'Add server',
+            onPressed: signin,
+            icon: const Icon(Icons.add),
+          )
+        else
+          FilledButton.icon(
+            onPressed: signin,
+            icon: const Icon(Icons.add, size: 19),
+            label: const Text('Add server'),
+          ),
+      ],
+    );
+  }
+
+  Widget searchBar(bool stack) {
+    final field = TextField(
+      controller: search,
+      focusNode: focus,
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => first(),
+      style: const TextStyle(fontSize: 15),
+      decoration: InputDecoration(
+        isDense: true,
+        fillColor: const Color(0xff151f2c),
+        contentPadding: const EdgeInsets.symmetric(vertical: 15),
+        prefixIcon: const Icon(Icons.search_rounded, color: muted, size: 21),
+        hintStyle: const TextStyle(fontSize: 14, color: muted),
+        hintText: 'Find a screen or profile',
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: line),
+        ),
+        suffixIcon: search.text.isNotEmpty
+            ? IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () {
+                  search.clear();
+                  setState(() {});
+                },
+              )
+            : !stack && Platform.isMacOS
+            ? const Center(widthFactor: 1, child: Text('⌘ K', style: caption))
+            : null,
+      ),
+    );
+    final current = favorites
+        ? 'Starred'
+        : all
+        ? 'All profiles'
+        : 'Running';
+    final filters = Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: const Color(0xff0a121d),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: line),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final choice in ['Running', 'All profiles', 'Starred'])
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: current == choice ? mint : muted,
+                backgroundColor: current == choice
+                    ? const Color(0xff1a3340)
+                    : Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(0, 36),
+                padding: EdgeInsets.symmetric(horizontal: stack ? 11 : 17),
+              ),
+              onPressed: () => setState(() {
+                favorites = choice == 'Starred';
+                all = choice == 'All profiles';
+              }),
+              child: Text(
+                choice,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (!stack) {
+      return Row(
+        children: [
+          Expanded(child: field),
+          const SizedBox(width: 18),
+          filters,
+        ],
+      );
+    }
+    return Column(
+      children: [
+        field,
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(fit: BoxFit.scaleDown, child: filters),
+              ),
+            ),
+            if (MediaQuery.sizeOf(context).width < 640)
+              IconButton(
+                tooltip: showPreviews ? 'Hide previews' : 'Show previews',
+                icon: Icon(
+                  showPreviews
+                      ? Icons.grid_view_rounded
+                      : Icons.view_list_rounded,
+                  color: muted,
+                  size: 21,
+                ),
+                onPressed: togglePreviews,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget organization() => Padding(
+    padding: const EdgeInsets.only(top: 12, bottom: 6),
+    child: Wrap(
+      children: [
+        for (final choice in [true, false]) ...[
+          TextButton.icon(
+            onPressed: () {
+              if (combined == choice) return;
+              setState(() => combined = choice);
+              lib.prefs.setBool('combineServers', choice);
+            },
+            style: TextButton.styleFrom(
+              foregroundColor: combined == choice ? mint : muted,
+              backgroundColor: combined == choice
+                  ? mint.withValues(alpha: .09)
+                  : Colors.transparent,
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            icon: Icon(
+              choice ? Icons.layers_outlined : Icons.dns_outlined,
+              size: 17,
+            ),
+            label: Text(
+              choice ? 'All servers' : 'By server',
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ],
+    ),
+  );
+
+  List<Widget> group(Server s, int columns, bool small) {
+    final hasLive = s.fresh && !s.locked;
+    return [
+      SizedBox(
+        height: lib.servers.length > 1
+            ? 6
+            : small
+            ? 16
+            : 24,
+      ),
+      Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: hasLive
+                  ? mint
+                  : s.error != null
+                  ? const Color(0xfff6b57d)
+                  : muted,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Wrap(
+              spacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(s.label, style: heading, overflow: TextOverflow.ellipsis),
+                Text(
+                  s.url.authority,
+                  style: caption,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          if (!s.locked)
+            Text(
+              hasLive
+                  ? '${s.running.length} running'
+                  : s.loading
+                  ? 'Checking…'
+                  : 'Cached',
+              style: caption,
+            ),
+          PopupMenuButton<String>(
+            tooltip: 'Server options',
+            icon: const Icon(Icons.more_horiz_rounded, color: muted),
+            onSelected: (value) {
+              if (value == 'remove') {
+                forget(s);
+              } else {
+                setState(() => revision++);
+                s.locked ? s.prepare() : s.refresh();
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'refresh', child: Text('Refresh server')),
+              PopupMenuItem(value: 'remove', child: Text('Forget server')),
+            ],
+          ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      if (s.locked || s.error != null || s.temporary) notice(s, small),
+      ...results(
+        screens([s]),
+        columns,
+        empty: !s.locked && !s.loading && s.error == null,
+      ),
+    ];
+  }
+
+  Widget notice(Server s, bool small) => Container(
+    margin: const EdgeInsets.only(bottom: 10),
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: panel,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: line),
+    ),
+    child: Stack(
+      children: [
+        if (s.locked)
+          Positioned.fill(child: CustomPaint(painter: Waves(s.label))),
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            small ? 14 : 20,
+            s.locked ? 24 : 12,
+            14,
+            s.locked ? 24 : 12,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                s.locked ? Icons.lock_outline : Icons.info_outline,
+                color: s.locked ? mint : muted,
+                size: 21,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  [
+                    if (merging) source(s),
+                    s.error ??
+                        (s.locked
+                            ? 'Sign in to see screens'
+                            : 'Secure storage unavailable. Sign-in lasts until quit.'),
+                  ].join(' · '),
+                  style: TextStyle(
+                    fontSize: small ? 13 : 14,
+                    color: Colors.white.withValues(alpha: .85),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (s.locked)
+                FilledButton(
+                  onPressed: () => signin(s),
+                  child: const Text('Sign in'),
+                )
+              else if (s.error != null)
+                TextButton(onPressed: s.refresh, child: const Text('Retry')),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  List<Widget> results(
+    List<_Screen> names,
+    int columns, {
+    required bool empty,
+  }) {
+    final tiles = names.where(hasPreview).toList();
+    final compact = names.where((item) => !hasPreview(item)).toList();
+    return [
+      if (names.isEmpty && empty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            search.text.isNotEmpty
+                ? 'No matching profiles.'
+                : favorites
+                ? 'Star a screen to keep it here.'
+                : 'No screens running. Choose All profiles to start one.',
+            style: caption,
+          ),
+        ),
+      for (int start = 0; start < tiles.length; start += columns)
+        Padding(
+          key: ValueKey((tiles[start], 'grid')),
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Row(
+            children: [
+              for (int i = 0; i < columns; i++) ...[
+                if (i != 0) const SizedBox(width: 16),
+                Expanded(
+                  child: start + i < tiles.length
+                      ? tile(tiles[start + i], true)
+                      : const SizedBox(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      for (final name in compact)
+        Padding(
+          key: ValueKey((name, 'list')),
+          padding: const EdgeInsets.only(bottom: 8),
+          child: tile(name, false),
+        ),
+    ];
+  }
+
+  Widget tile(_Screen item, bool expanded) {
+    final s = item.server, n = item.name;
+    final running = s.running.contains(n);
+    final starred = s.stars.contains(n);
+    final title = s.names[n] ?? n;
+    final opened = tabs.any((t) => t.server == s && t.profile == n);
+    final star = IconButton(
+      tooltip: starred ? 'Unstar' : 'Star',
+      onPressed: () => s.star(n),
+      style: expanded
+          ? IconButton.styleFrom(
+              backgroundColor: const Color(0xc00a111c),
+              minimumSize: const Size(34, 34),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            )
+          : null,
+      icon: Icon(
+        starred ? Icons.star_rounded : Icons.star_border_rounded,
+        size: 20,
+        color: starred
+            ? const Color(0xffffcc72)
+            : expanded
+            ? Colors.white
+            : muted,
+      ),
+    );
+    final status = s.locked || !s.fresh
+        ? 'Cached'
+        : opened
+        ? 'Open'
+        : running
+        ? 'Running'
+        : 'Stopped';
+    final action = s.locked
+        ? 'Sign in'
+        : opened
+        ? 'Return'
+        : running
+        ? 'Connect'
+        : 'Start & connect';
+    return Material(
+      key: ValueKey((s, n)),
+      color: panel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => open(s, n),
+        hoverColor: mint.withValues(alpha: .06),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (expanded)
+              AspectRatio(
+                aspectRatio: 1.6,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    RepaintBoundary(
+                      child: PreviewSurface(
+                        s,
+                        n,
+                        previews,
+                        revision,
+                        key: ValueKey((s, n)),
+                        fallback: CustomPaint(painter: Waves(n)),
+                      ),
+                    ),
+                    Positioned(top: 8, right: 8, child: star),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                14,
+                expanded ? 12 : 9,
+                10,
+                expanded ? 12 : 9,
+              ),
+              child: LayoutBuilder(
+                builder: (_, box) {
+                  final narrow = box.maxWidth < 345;
+                  return Row(
+                    children: [
+                      if (!expanded && !narrow) ...[
+                        Icon(
+                          running
+                              ? Icons.desktop_windows_outlined
+                              : Icons.power_settings_new_rounded,
+                          color: running ? mint : muted,
+                          size: 21,
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: TextStyle(
+                                fontSize: expanded ? 16 : 15,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -.2,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: running && s.fresh && !s.locked
+                                        ? mint
+                                        : muted,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    [
+                                      if (merging) source(s),
+                                      status,
+                                      if (title != n) n,
+                                    ].join(' · '),
+                                    style: const TextStyle(
+                                      color: muted,
+                                      fontSize: 12,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!expanded) star,
+                      if (running && !s.locked && !opened)
+                        IconButton(
+                          tooltip: 'Watch',
+                          onPressed: () => open(s, n, watch: true),
+                          icon: const Icon(
+                            Icons.visibility_outlined,
+                            size: 19,
+                            color: muted,
+                          ),
+                        ),
+                      const SizedBox(width: 3),
+                      if (expanded || !narrow)
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 10,
+                            ),
+                            minimumSize: const Size(0, 38),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: expanded
+                                ? mint
+                                : const Color(0xff223e47),
+                            foregroundColor: expanded ? bg : mint,
+                          ),
+                          onPressed: () => open(s, n),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                action,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              if (!narrow) ...[
+                                const SizedBox(width: 6),
+                                const Icon(Icons.north_east_rounded, size: 15),
+                              ],
+                            ],
+                          ),
+                        )
+                      else
+                        IconButton(
+                          tooltip: action,
+                          onPressed: () => open(s, n),
+                          icon: const Icon(
+                            Icons.north_east_rounded,
+                            size: 19,
+                            color: mint,
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class Waves extends CustomPainter {
+  final String seed;
+  const Waves(this.seed);
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    final accent = const [
+      Color(0xff6389f3),
+      Color(0xff29bfa6),
+      Color(0xff9776ed),
+    ][seed.codeUnits.fold<int>(0, (a, b) => a + b) % 3];
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            const Color(0xff142333),
+            Color.lerp(const Color(0xff0b1524), accent, .32)!,
+          ],
+        ).createShader(bounds),
+    );
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+    canvas.clipRect(bounds);
+    for (int i = 0; i < 17; i++) {
+      final t = i / 16, w = size.width, h = size.height;
+      paint.color = accent.withValues(alpha: .09 + t * .25);
+      canvas.drawPath(
+        Path()
+          ..moveTo(.14 * w, h * (1.9 - t * .45))
+          ..cubicTo(
+            .48 * w,
+            h * (1.3 - t),
+            .69 * w,
+            h * (1.2 - t * 1.6),
+            1.2 * w,
+            h * (.12 + t * .9),
+          ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(Waves old) => old.seed != seed;
+}
+
+class Login extends StatefulWidget {
+  final Library lib;
+  final Server? server;
+  const Login(this.lib, this.server, {super.key});
+  @override
+  State<Login> createState() => _LoginState();
+}
+
+class _LoginState extends State<Login> {
+  final host = TextEditingController(),
+      name = TextEditingController(),
+      user = TextEditingController(text: 'admin'),
+      password = TextEditingController();
+  String? pin, error;
+  bool busy = false;
+  @override
+  void dispose() {
+    for (final c in [host, name, user, password]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> submit() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final old = widget.server;
+      final url = old?.url ?? address(host.text);
+      if (old == null && widget.lib.servers.any((s) => s.url == url)) {
+        throw const Problem('This server is already saved.');
+      }
+      if (old == null && pin == null) {
+        pin = await inspectCertificate(url);
+        return;
+      }
+      if (user.text.isEmpty || password.text.isEmpty) {
+        throw const Problem('Enter your Hermes credentials.');
+      }
+      final server =
+          old ??
+          Server(
+            name.text.trim().isEmpty ? url.host : name.text.trim(),
+            url,
+            pin!,
+            widget.lib.cache,
+          );
+      if (old == null) {
+        try {
+          await server.api.login(user.text.trim(), password.text);
+        } finally {
+          server.api.close();
+        }
+        final added = widget.lib.add(server.label, url, pin!);
+        added.api.cookies.addAll(server.api.cookies);
+        added.temporary = server.temporary;
+        added.locked = false;
+        unawaited(added.refresh());
+        if (mounted) Navigator.pop(context, added);
+      } else {
+        await server.login(user.text.trim(), password.text);
+        if (mounted) Navigator.pop(context, server);
+      }
+    } catch (e) {
+      error = explain(e);
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = widget.server == null && pin == null;
+    return AlertDialog(
+      title: Text(
+        initial
+            ? 'Add server'
+            : 'Sign in to ${widget.server?.label ?? host.text}',
+      ),
+      content: SizedBox(
+        width: 380,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (initial) ...[
+                TextField(
+                  autofocus: true,
+                  controller: host,
+                  enabled: !busy,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: 'Hermes IP or host',
+                    hintText: 'hermes.example.com:9120',
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: name,
+                  decoration: const InputDecoration(
+                    labelText: 'Server name (optional)',
+                  ),
+                  onSubmitted: (_) => submit(),
+                ),
+              ] else ...[
+                if (pin != null) ...[
+                  const Text(
+                    'Verify this SHA-256 certificate fingerprint before signing in. The app will remember it.',
+                    style: caption,
+                  ),
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    pin!.replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} '),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: mint,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ] else
+                  Text(widget.server!.url.origin, style: caption),
+                const SizedBox(height: 20),
+                TextField(
+                  controller: user,
+                  autocorrect: false,
+                  decoration: const InputDecoration(labelText: 'Username'),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  autofocus: true,
+                  controller: password,
+                  obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  decoration: const InputDecoration(labelText: 'Password'),
+                  onSubmitted: (_) => submit(),
+                ),
+              ],
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: busy ? null : submit,
+          child: Text(
+            busy
+                ? 'Connecting…'
+                : initial
+                ? 'Continue'
+                : 'Sign in',
+          ),
+        ),
+      ],
+    );
+  }
+}

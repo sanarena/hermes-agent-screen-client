@@ -1,0 +1,7 @@
+name: agent-screens
+kind: standalone
+version: 1.0.0
+manifest_version: 1
+description: Live Xvnc screen discovery and viewer-bound text and media clipboard for Hermes Screens.
+provides_tools: []
+provides_hooks: []

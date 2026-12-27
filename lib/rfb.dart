@@ -1,0 +1,345 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'hermes.dart';
+
+// RFB 3.8 inside Hermes' authenticated, single-use display socket.
+// The TCP byte stream can be split anywhere across WebSocket frames.
+class Rfb {
+  final StreamIterator<dynamic> _stream;
+  final void Function(List<int>) send;
+  final void Function(Uint8List, int, int) frame;
+  Rfb(Stream<dynamic> stream, this.send, this.frame)
+    : _stream = StreamIterator(stream);
+  Uint8List _chunk = Uint8List(0);
+  int _offset = 0;
+  int width = 0, height = 0;
+  late Uint32List pixels;
+  final _inflated = _Inflated();
+  late final _decoder = ZLibDecoder().startChunkedConversion(_inflated);
+  bool _closed = false;
+  bool _visible = true;
+  bool? _deferred;
+  set visible(bool value) {
+    _visible = value;
+    if (value && _deferred != null && !_closed) {
+      _request(_deferred!);
+      _deferred = null;
+    }
+  }
+
+  void close() {
+    _closed = true;
+    _stream.cancel();
+  }
+
+  Future<Uint8List> _read(int n) async {
+    if (n < 0 || n > 67108864) throw const FormatException('RFB length');
+    Uint8List? buffer;
+    var filled = 0;
+    while (filled < n) {
+      if (_offset == _chunk.length) {
+        if (!await _stream.moveNext()) {
+          throw const Problem('Screen stream ended.');
+        }
+        final part = _stream.current;
+        _chunk = part is Uint8List
+            ? part
+            : Uint8List.fromList(part as List<int>);
+        _offset = 0;
+      }
+      final take = min(n - filled, _chunk.length - _offset);
+      final start = _offset;
+      _offset += take;
+      if (take == n) return Uint8List.sublistView(_chunk, start, start + n);
+      buffer ??= Uint8List(n);
+      buffer.setRange(filled, filled + take, _chunk, start);
+      filled += take;
+    }
+    return buffer ?? Uint8List(0);
+  }
+
+  Future<ByteData> _data(int n) async => ByteData.sublistView(await _read(n));
+  void _resize(int w, int h) {
+    if (w * h == 0 || w * h > 12582912) {
+      throw const Problem('Unsupported screen dimensions.');
+    }
+    width = w;
+    height = h;
+    pixels = Uint32List(w * h)..fillRange(0, w * h, 0xff000000);
+  }
+
+  // Ask the server for cursor shape separately when controlling. This
+  // avoids a framebuffer redraw and image upload on each pointer move.
+  void localPointer(bool local) {
+    send([
+      2,
+      0,
+      0,
+      local ? 5 : 4,
+      0,
+      0,
+      0,
+      16,
+      0,
+      0,
+      0,
+      1,
+      255,
+      255,
+      255,
+      33,
+      if (local) ...[255, 255, 255, 17],
+      0,
+      0,
+      0,
+      0,
+    ]);
+  }
+
+  void _request(bool incremental) => send([
+    3,
+    incremental ? 1 : 0,
+    0,
+    0,
+    0,
+    0,
+    width >> 8,
+    width & 255,
+    height >> 8,
+    height & 255,
+  ]);
+  Future<void> run() async {
+    try {
+      const version = 'RFB 003.008\n';
+      if (ascii.decode(await _read(12)) != version) {
+        throw const Problem('This screen requires RFB 3.8.');
+      }
+      send(ascii.encode(version));
+      final types = await _read((await _read(1)).first);
+      if (!types.contains(1)) {
+        throw const Problem('Unsupported Hermes screen handshake.');
+      }
+      send([1]);
+      if ((await _data(4)).getUint32(0) != 0) {
+        throw const Problem('Screen access refused.');
+      }
+      send([1]);
+      final init = await _data(24);
+      _resize(init.getUint16(0), init.getUint16(2));
+      await _read(init.getUint32(20));
+      // Little endian RGBA, ZRLE, CopyRect, DesktopSize, raw fallback.
+      send([
+        0,
+        0,
+        0,
+        0,
+        32,
+        24,
+        0,
+        1,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        8,
+        16,
+        0,
+        0,
+        0,
+      ]);
+      localPointer(false);
+      _request(false);
+      while (!_closed) {
+        switch ((await _read(1))[0]) {
+          case 0:
+            final count = (await _data(3)).getUint16(1);
+            var resized = false, dirty = false;
+            for (var i = 0; i < count; i++) {
+              final rect = await _data(12);
+              final x = rect.getUint16(0),
+                  y = rect.getUint16(2),
+                  w = rect.getUint16(4),
+                  h = rect.getUint16(6);
+              final encoding = rect.getInt32(8);
+              if (encoding == -223) {
+                _resize(w, h);
+                resized = true;
+                continue;
+              }
+              if (encoding == -239) {
+                if (w > 1024 || h > 1024) {
+                  throw const FormatException('Cursor size');
+                }
+                await _read(w * h * 4 + ((w + 7) ~/ 8) * h);
+                continue;
+              }
+              dirty = true;
+              _bounds(x, y, w, h);
+              switch (encoding) {
+                case 0:
+                  final raw = await _data(w * h * 4);
+                  for (int row = 0; row < h; row++) {
+                    for (int col = 0; col < w; col++) {
+                      pixels[(y + row) * width + x + col] =
+                          raw.getUint32((row * w + col) * 4, Endian.little) |
+                          0xff000000;
+                    }
+                  }
+                case 1:
+                  final source = await _data(4);
+                  final sx = source.getUint16(0), sy = source.getUint16(2);
+                  _bounds(sx, sy, w, h);
+                  for (int i = 0; i < h; i++) {
+                    final row = sy < y ? h - i - 1 : i;
+                    final dest = (y + row) * width + x;
+                    pixels.setRange(
+                      dest,
+                      dest + w,
+                      pixels,
+                      (sy + row) * width + sx,
+                    );
+                  }
+                case 16:
+                  final compressed = await _read((await _data(4)).getUint32(0));
+                  _inflated.limit = w * h * 5 + 1024;
+                  _decoder.add(compressed);
+                  _tiles(x, y, w, h, _inflated.bytes.takeBytes());
+                default:
+                  throw const FormatException('Unknown RFB encoding');
+              }
+            }
+            if (_visible || resized) {
+              _request(!resized);
+            } else {
+              _deferred = !resized;
+            }
+            if (!resized && dirty) {
+              frame(Uint8List.view(pixels.buffer), width, height);
+            }
+          case 2:
+            continue;
+          case 3:
+            await _read((await _data(7)).getInt32(3).abs());
+          default:
+            throw const FormatException('Unknown RFB message');
+        }
+      }
+    } finally {
+      close();
+      try {
+        _decoder.close();
+      } catch (_) {}
+    }
+  }
+
+  void _bounds(int x, int y, int w, int h) {
+    if (x + w > width || y + h > height) {
+      throw const FormatException('RFB bounds');
+    }
+  }
+
+  void _tiles(int left, int top, int w, int h, Uint8List bytes) {
+    var p = 0;
+    int color() =>
+        0xff000000 | bytes[p++] | (bytes[p++] << 8) | (bytes[p++] << 16);
+    final palette = Uint32List(128);
+    for (int y = top; y < top + h; y += 64) {
+      final th = min(top + h - y, 64);
+      for (int x = left; x < left + w; x += 64) {
+        final tw = min(left + w - x, 64);
+        final header = bytes[p++], size = header & 127;
+        for (var i = 0; i < size; i++) {
+          palette[i] = color();
+        }
+        if (header >= 128) {
+          var j = 0;
+          while (j < tw * th) {
+            final index = size == 0 ? 0 : bytes[p++];
+            if (size > 0 && (index & 127) >= size) {
+              throw const FormatException('Palette index');
+            }
+            final value = size == 0 ? color() : palette[index & 127];
+            int run = 1;
+            if (size == 0 || index >= 128) {
+              int b;
+              do {
+                b = bytes[p++];
+                run += b;
+              } while (b == 255);
+            }
+            if (j + run > tw * th) throw const FormatException('Tile overflow');
+            while (run > 0) {
+              final span = min(run, tw - j % tw),
+                  start = (y + j ~/ tw) * width + x + j % tw;
+              pixels.fillRange(start, start + span, value);
+              j += span;
+              run -= span;
+            }
+          }
+        } else {
+          final bits = size <= 2
+              ? 1
+              : size <= 4
+              ? 2
+              : 4;
+          for (int row = 0; row < th; row++) {
+            final start = (y + row) * width + x;
+            if (size == 1) {
+              pixels.fillRange(start, start + tw, palette[0]);
+            } else if (size == 0) {
+              for (int i = 0; i < tw; i++) {
+                pixels[start + i] = color();
+              }
+            } else {
+              for (int i = 0; i < tw; i++) {
+                final bit = i * bits;
+                final index =
+                    (bytes[p + (bit >> 3)] >> (8 - bits - (bit & 7))) &
+                    ((1 << bits) - 1);
+                if (index >= size) throw const FormatException('Palette index');
+                pixels[start + i] = palette[index];
+              }
+              p += (tw * bits + 7) ~/ 8;
+            }
+          }
+        }
+      }
+    }
+    if (p != bytes.length) throw const FormatException('Unexpected tile bytes');
+  }
+
+  void key(int keysym, bool down) => send([
+    4,
+    down ? 1 : 0,
+    0,
+    0,
+    keysym >>> 24,
+    (keysym >>> 16) & 255,
+    (keysym >>> 8) & 255,
+    keysym & 255,
+  ]);
+  void pointer(int x, int y, int buttons) =>
+      send([5, buttons, x >> 8, x & 255, y >> 8, y & 255]);
+}
+
+class _Inflated implements Sink<List<int>> {
+  final bytes = BytesBuilder(copy: false);
+  int limit = 0;
+  @override
+  void add(List<int> data) {
+    if (bytes.length + data.length > limit) {
+      throw const FormatException('Oversized tile stream');
+    }
+    bytes.add(data);
+  }
+
+  @override
+  void close() {}
+}

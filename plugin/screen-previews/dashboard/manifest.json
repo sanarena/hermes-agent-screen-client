@@ -1,0 +1,9 @@
+{
+  "name": "screen-previews",
+  "label": "Screen Previews",
+  "version": "1.0.0",
+  "description": "On-demand previews for the screen library",
+  "icon": "Monitor",
+  "tab": {"hidden": true},
+  "api": "plugin_api.py"
+}

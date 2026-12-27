@@ -1,0 +1,735 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/scheduler.dart';
+
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'desktop_cursor.dart';
+import 'hermes.dart';
+import 'library.dart';
+import 'session.dart';
+import 'trackpad.dart';
+
+int symbol(LogicalKeyboardKey key, String? character) {
+  const k = LogicalKeyboardKey.new;
+  final special = {
+    LogicalKeyboardKey.backspace: 0xff08,
+    LogicalKeyboardKey.tab: 0xff09,
+    LogicalKeyboardKey.enter: 0xff0d,
+    LogicalKeyboardKey.numpadEnter: 0xff8d,
+    LogicalKeyboardKey.escape: 0xff1b,
+    LogicalKeyboardKey.delete: 0xffff,
+    LogicalKeyboardKey.home: 0xff50,
+    LogicalKeyboardKey.arrowLeft: 0xff51,
+    LogicalKeyboardKey.arrowUp: 0xff52,
+    LogicalKeyboardKey.arrowRight: 0xff53,
+    LogicalKeyboardKey.arrowDown: 0xff54,
+    LogicalKeyboardKey.pageUp: 0xff55,
+    LogicalKeyboardKey.pageDown: 0xff56,
+    LogicalKeyboardKey.end: 0xff57,
+    LogicalKeyboardKey.insert: 0xff63,
+    LogicalKeyboardKey.shiftLeft: 0xffe1,
+    LogicalKeyboardKey.shiftRight: 0xffe2,
+    LogicalKeyboardKey.controlLeft: 0xffe3,
+    LogicalKeyboardKey.controlRight: 0xffe4,
+    LogicalKeyboardKey.altLeft: 0xffe9,
+    LogicalKeyboardKey.altRight: 0xffea,
+    LogicalKeyboardKey.capsLock: 0xffe5,
+    LogicalKeyboardKey.space: 32,
+    for (int i = 0; i < 12; i++) k(LogicalKeyboardKey.f1.keyId + i): 0xffbe + i,
+  };
+  if (special.containsKey(key)) return special[key]!;
+  final rune = character?.runes.firstOrNull;
+  if (rune != null && rune >= 32 && rune != 127) {
+    return rune <= 255 ? rune : 0x1000000 | rune;
+  }
+  return key.keyId >= 32 && key.keyId <= 255 ? key.keyId : 0;
+}
+
+class Viewer extends StatefulWidget {
+  final Server server;
+  final String name;
+  final bool start, watch, selected;
+  final void Function(String?)? onClose;
+  const Viewer(
+    this.server,
+    this.name, {
+    super.key,
+    this.onClose,
+    this.selected = true,
+    required this.start,
+    required this.watch,
+  });
+  @override
+  State<Viewer> createState() => _ViewerState();
+}
+
+class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
+  late final Session session;
+  late final AppLifecycleListener life;
+  final focus = FocusNode();
+  late final Ticker ticker;
+  late final Trackpad pad;
+  double _zoomBase = 1;
+  Duration? _lastFrame;
+  final pressed = <PhysicalKeyboardKey, int>{};
+  final image = ValueNotifier<ui.Image?>(null);
+  static const native = MethodChannel('dev.hermesscreens/keys');
+  bool leaving = false,
+      decoding = false,
+      pending = false,
+      clipping = false,
+      hidden = false;
+  bool get mobile => Platform.isAndroid || Platform.isIOS;
+  @override
+  void initState() {
+    super.initState();
+    ticker = createTicker((elapsed) {
+      final dt = _lastFrame == null
+          ? 1 / 60
+          : (elapsed - _lastFrame!).inMicroseconds / 1e6;
+      _lastFrame = elapsed;
+      if (!pad.tick(dt.clamp(.001, .05))) {
+        ticker.stop();
+        _lastFrame = null;
+      }
+    });
+    pad = Trackpad(
+      (x, y, mask) {
+        if (session.canSend) session.rfb!.pointer(x, y, mask);
+      },
+      () {
+        if (!ticker.isActive) ticker.start();
+      },
+    )..showPointer = mobile;
+    session = Session(
+      widget.server.api,
+      widget.server.gateway,
+      widget.name,
+      frame,
+      () {
+        if (mounted) {
+          if (session.active && widget.onClose != null) {
+            widget.server.screenConnected(widget.name);
+          }
+          if (!session.canSend) pad.cancel();
+          pad.enabled = session.canSend;
+          setState(() {});
+        }
+      },
+    );
+    session.visible = widget.selected;
+    life = AppLifecycleListener(
+      onInactive: releaseKeys,
+      onPause: () {
+        if (session.canSend) unawaited(handBack());
+      },
+      onExitRequested: () async {
+        await close();
+        return ui.AppExitResponse.exit;
+      },
+    );
+    HardwareKeyboard.instance.addHandler(keyboard);
+    if (Platform.isMacOS && widget.onClose == null) {
+      native.setMethodCallHandler((call) async {
+        if (call.method == 'shortcut') shortcut(call.arguments as String);
+        if (call.method == 'close') await close();
+      });
+      native.invokeMethod('active', true);
+    }
+    unawaited(session.connect(start: widget.start, automatic: !widget.watch));
+  }
+
+  @override
+  void didUpdateWidget(Viewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selected != oldWidget.selected) {
+      session.visible = widget.selected;
+      if (widget.selected) {
+        focus.requestFocus();
+      } else {
+        releaseKeys();
+        focus.unfocus();
+        ticker.stop();
+        _lastFrame = null;
+      }
+    }
+  }
+
+  void frame(Uint8List bytes, int w, int h) {
+    if (!mounted || leaving) return;
+    if (decoding) {
+      pending = true;
+      return;
+    }
+    decoding = true;
+    ui.decodeImageFromPixels(bytes, w, h, ui.PixelFormat.rgba8888, (newImage) {
+      decoding = false;
+      if (!mounted || leaving) {
+        newImage.dispose();
+        return;
+      }
+      final old = image.value;
+      image.value = newImage;
+      old?.dispose();
+      final stream = session.rfb;
+      if (pending && stream != null && session.active) {
+        pending = false;
+        frame(
+          Uint8List.view(stream.pixels.buffer),
+          stream.width,
+          stream.height,
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    if (Platform.isMacOS && widget.onClose == null) {
+      native.invokeMethod('active', false);
+      native.setMethodCallHandler(null);
+    }
+    HardwareKeyboard.instance.removeHandler(keyboard);
+    releaseKeys();
+    life.dispose();
+    focus.dispose();
+    ticker.dispose();
+    pad.dispose();
+    image.value?.dispose();
+    image.dispose();
+    unawaited(session.close().catchError((_) {}));
+    super.dispose();
+  }
+
+  void toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+      );
+  }
+
+  Future<void> close() async {
+    if (leaving) return;
+    releaseKeys();
+    setState(() => leaving = true);
+    String? issue;
+    try {
+      await session.close();
+    } catch (_) {
+      issue = 'Could not confirm hand-back. Check control in Hermes.';
+    }
+    if (!mounted) return;
+    if (widget.onClose != null) {
+      widget.onClose!(issue);
+    } else if (Platform.isMacOS) {
+      await const MethodChannel('dev.hermesscreens/windows')
+          .invokeMethod('finish');
+    } else {
+      Navigator.pop(context, issue);
+    }
+  }
+
+  Future<void> handBack() async {
+    releaseKeys();
+    try {
+      await session.setControl(!session.control);
+    } catch (e) {
+      toast(explain(e));
+    }
+  }
+
+  void releaseKeys() {
+    if (session.canSend) {
+      for (final code in pressed.values.toList().reversed) {
+        session.rfb?.key(code, false);
+      }
+    }
+    pad.cancel();
+    pressed.clear();
+  }
+
+  void stroke(int code, {bool ctrl = false}) {
+    if (!session.canSend) return;
+    final rfb = session.rfb!;
+    if (ctrl) rfb.key(0xffe3, true);
+    rfb.key(code, true);
+    rfb.key(code, false);
+    if (ctrl) rfb.key(0xffe3, false);
+  }
+
+  Future<void> transfer(bool copy, {String? text}) async {
+    if (!widget.selected || !session.canSend || clipping) return;
+    clipping = true;
+    try {
+      const native = MethodChannel('dev.hermesscreens/media');
+      if (copy) {
+        final result = await session.transfer(null, rich: true);
+        if (!mounted || !widget.selected) return;
+        if (result is Media) {
+          await native.invokeMethod<void>('writeMedia', {
+            'kind': result.kind,
+            'bytes': result.bytes,
+          });
+        } else if (result is String && result.isNotEmpty) {
+          await Clipboard.setData(ClipboardData(text: result));
+        } else {
+          throw const Problem(
+            'Select text or media on the remote screen first.',
+          );
+        }
+        toast('Copied to this device');
+      } else {
+        Uint8List? media;
+        if (text == null && (Platform.isMacOS || Platform.isIOS)) {
+          try {
+            media = await native.invokeMethod<Uint8List>('readMedia');
+          } on MissingPluginException {
+            /* Text-only test host. */
+          }
+        }
+        final value = media != null
+            ? null
+            : text ?? (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+        if (media == null && (value == null || value.isEmpty)) {
+          throw const Problem('Copy text, an image, video or audio first.');
+        }
+        if (!mounted || !widget.selected) return;
+        await session.transfer(value, media: media);
+      }
+    } on PlatformException catch (e) {
+      toast(e.message ?? 'Clipboard unavailable.');
+    } catch (e) {
+      toast(explain(e));
+    } finally {
+      clipping = false;
+    }
+  }
+
+  void shortcut(String key) {
+    if (!session.canSend || !focus.hasFocus) return;
+    if (key == 'c' || key == 'v') {
+      transfer(key == 'c');
+    } else if (key.length == 1) {
+      stroke(key.codeUnitAt(0), ctrl: true);
+    }
+  }
+
+  bool keyboard(KeyEvent event) {
+    if (!mounted || !widget.selected || !focus.hasFocus || !session.canSend) {
+      return false;
+    }
+    final k = event.logicalKey;
+    if (event is KeyUpEvent) {
+      final code = pressed.remove(event.physicalKey);
+      if (code != null) session.rfb?.key(code, false);
+      return true;
+    }
+    final kb = HardwareKeyboard.instance;
+    if (k == LogicalKeyboardKey.metaLeft || k == LogicalKeyboardKey.metaRight) {
+      return true;
+    }
+    final label = k.keyLabel.toLowerCase();
+    if (kb.isMetaPressed && label.length == 1) {
+      if (event is KeyDownEvent) shortcut(label);
+      return true;
+    }
+    if (!Platform.isMacOS &&
+        !Platform.isIOS &&
+        kb.isControlPressed &&
+        ['c', 'v'].contains(label)) {
+      if (event is KeyDownEvent) {
+        releaseKeys();
+        shortcut(label);
+      }
+      return true;
+    }
+    final code = symbol(k, event.character);
+    if (code != 0) {
+      pressed[event.physicalKey] = code;
+      session.rfb?.key(code, true);
+    }
+    return true;
+  }
+
+  Future<void> typeText() async {
+    var value = '';
+    if (Platform.isMacOS) await native.invokeMethod('active', false);
+    if (!mounted) return;
+    focus.unfocus();
+    final result = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Send text'),
+        content: TextField(
+          autofocus: true,
+          minLines: 1,
+          maxLines: 5,
+          onChanged: (v) => value = v,
+          decoration: const InputDecoration(hintText: 'Type or paste text'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, value),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (Platform.isMacOS) await native.invokeMethod('active', true);
+    focus.requestFocus();
+    if (result != null) await transfer(false, text: result);
+  }
+
+  int mask(int b) => (b & 1) | ((b & 2) << 1) | ((b & 4) >> 1);
+
+  Widget surface(ui.Image img) => LayoutBuilder(
+    builder: (_, box) {
+      pad.layout(
+        Size(img.width.toDouble(), img.height.toDouble()),
+        box.biggest,
+      );
+      final zoomed = session.canSend && pad.zoom > 1;
+      final canvas = Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (e) {
+          focus.requestFocus();
+          if (e.kind == PointerDeviceKind.touch) {
+            pad.down(e.pointer, e.localPosition, e.timeStamp);
+          } else {
+            pad.mouse(e.localPosition, mask(e.buttons));
+          }
+        },
+        onPointerHover: (e) {
+          if (e.kind == PointerDeviceKind.mouse) {
+            pad.mouse(e.localPosition, 0);
+          }
+        },
+        onPointerMove: (e) {
+          if (e.kind == PointerDeviceKind.touch) {
+            pad.move(e.pointer, e.localPosition, e.timeStamp);
+          } else {
+            pad.mouse(e.localPosition, mask(e.buttons));
+          }
+        },
+        onPointerUp: (e) {
+          if (e.kind == PointerDeviceKind.touch) {
+            pad.up(e.pointer, e.timeStamp);
+          } else {
+            pad.mouse(e.localPosition, 0);
+          }
+        },
+        onPointerCancel: (_) => releaseKeys(),
+        onPointerPanZoomStart: (e) {
+          _zoomBase = pad.zoom;
+          pad.mouse(e.localPosition, 0);
+        },
+        onPointerPanZoomUpdate: (e) {
+          if (e.scale != 1) {
+            final before = pad.zoom > 1;
+            pad.setZoom(_zoomBase * e.scale);
+            if (before != (pad.zoom > 1)) setState(() {});
+          } else {
+            pad.wheel(-e.panDelta);
+          }
+        },
+        onPointerSignal: (e) {
+          if (e is PointerScrollEvent) {
+            pad.mouse(e.localPosition, pad.buttons);
+            pad.wheel(e.scrollDelta);
+          }
+        },
+        child: CustomPaint(
+          size: box.biggest,
+          painter: ScreenPainter(img, pad, session.canSend),
+        ),
+      );
+      if (Platform.isMacOS && widget.onClose == null) {
+        return DesktopCursor(zoomed: zoomed, child: canvas);
+      }
+      return MouseRegion(
+        cursor: zoomed ? SystemMouseCursors.none : SystemMouseCursors.basic,
+        child: canvas,
+      );
+    },
+  );
+  Widget button(String text, IconData icon, VoidCallback? action) =>
+      IconButton(tooltip: text, icon: Icon(icon, size: 20), onPressed: action);
+  @override
+  Widget build(BuildContext context) {
+    final s = session;
+    final ready = s.canSend;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (popped, result) {
+        if (!popped) close();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: Focus(
+            focusNode: focus,
+            autofocus: widget.selected,
+            child: Stack(
+              children: [
+                Column(
+                  children: [
+                    if (!hidden)
+                      ColoredBox(
+                        color: const Color(0xff141e2b),
+                        child: Row(
+                          children: [
+                            button('Disconnect', Icons.close_rounded, close),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    widget.server.names[widget.name] ??
+                                        widget.name,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${widget.server.label}  ${s.display}',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (s.active)
+                              TextButton.icon(
+                                onPressed: s.busy ? null : handBack,
+                                icon: Icon(
+                                  s.control
+                                      ? Icons.mouse_outlined
+                                      : Icons.visibility_outlined,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  s.control ? 'Hand back' : 'Take over',
+                                ),
+                              ),
+                            if (!mobile && ready)
+                              button(
+                                'Send text',
+                                Icons.keyboard_alt_outlined,
+                                typeText,
+                              ),
+                            button(
+                              'Zoom or fit',
+                              Icons.zoom_in_map_rounded,
+                              () {
+                                setState(
+                                  () => pad.setZoom(pad.zoom > 1 ? 1 : 2.25),
+                                );
+                              },
+                            ),
+                            button(
+                              'Hide controls',
+                              Icons.fullscreen,
+                              () => setState(() => hidden = true),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Expanded(
+                      child: !s.active || leaving
+                          ? Center(
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.all(24),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (s.failure == null)
+                                      const CircularProgressIndicator()
+                                    else
+                                      const Icon(
+                                        Icons.portable_wifi_off,
+                                        size: 34,
+                                      ),
+                                    const SizedBox(height: 18),
+                                    Text(
+                                      leaving
+                                          ? 'Handing back…'
+                                          : s.failure ?? s.state,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    if (s.failure != null && !leaving)
+                                      TextButton(
+                                        onPressed: () => s.connect(
+                                          start: true,
+                                          automatic: !widget.watch,
+                                        ),
+                                        child: const Text('Retry connection'),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : RepaintBoundary(
+                              child: ValueListenableBuilder(
+                                valueListenable: image,
+                                builder: (_, img, child) => img == null
+                                    ? const SizedBox()
+                                    : surface(img),
+                              ),
+                            ),
+                    ),
+                    if (mobile && !hidden && ready)
+                      Container(
+                        color: const Color(0xff141e2b),
+                        width: double.infinity,
+                        alignment: Alignment.center,
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              button(
+                                'Copy selection',
+                                Icons.copy_rounded,
+                                () => transfer(true),
+                              ),
+                              button(
+                                'Paste',
+                                Icons.content_paste_rounded,
+                                () => transfer(false),
+                              ),
+                              button(
+                                'Select all',
+                                Icons.select_all,
+                                () => stroke(97, ctrl: true),
+                              ),
+                              button(
+                                'Send text',
+                                Icons.keyboard_alt_outlined,
+                                typeText,
+                              ),
+                              IconButton(
+                                tooltip: 'Drag to select',
+                                isSelected: pad.dragLock,
+                                selectedIcon: const Icon(
+                                  Icons.pan_tool,
+                                  color: Color(0xff70ead1),
+                                ),
+                                icon: const Icon(Icons.pan_tool_outlined),
+                                onPressed: () {
+                                  releaseKeys();
+                                  setState(() => pad.dragLock = !pad.dragLock);
+                                  toast(
+                                    pad.dragLock
+                                        ? 'Drag to select. Tap the hand to release.'
+                                        : 'One finger moves. Two fingers scroll or tap to right-click.',
+                                  );
+                                },
+                              ),
+                              for (final entry in {
+                                'Esc': 0xff1b,
+                                'Tab': 0xff09,
+                                'Enter': 0xff0d,
+                                '⌫': 0xff08,
+                                'Ctrl+C': 99,
+                              }.entries)
+                                TextButton(
+                                  onPressed: () => stroke(
+                                    entry.value,
+                                    ctrl: entry.key == 'Ctrl+C',
+                                  ),
+                                  child: Text(entry.key),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (hidden)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: IconButton.filledTonal(
+                      tooltip: 'Show controls',
+                      onPressed: () => setState(() => hidden = false),
+                      icon: const Icon(Icons.fullscreen_exit),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ScreenPainter extends CustomPainter {
+  final ui.Image image;
+  final Trackpad pad;
+  final bool controlled;
+  ScreenPainter(this.image, this.pad, this.controlled) : super(repaint: pad);
+  static final _paint = Paint()..filterQuality = FilterQuality.low;
+  static final _arrow = Path()
+    ..moveTo(0, 0)
+    ..lineTo(0, 21)
+    ..lineTo(5.2, 16.3)
+    ..lineTo(9.4, 25)
+    ..lineTo(14, 22.9)
+    ..lineTo(9.8, 14.4)
+    ..lineTo(17, 14.4)
+    ..close();
+  static final _outline = Paint()
+    ..color = Colors.black
+    ..strokeWidth = 3
+    ..style = PaintingStyle.stroke
+    ..strokeJoin = StrokeJoin.round;
+  static final _fill = Paint()..color = Colors.white;
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      pad.destination,
+      _paint,
+    );
+    if (controlled && (pad.showPointer || pad.zoom > 1)) {
+      final pos = pad.local;
+      final sizeFactor = pad.cursorScale;
+      canvas.translate(pos.dx, pos.dy);
+      canvas.scale(
+        pos.dx > size.width - 20 * sizeFactor ? -sizeFactor : sizeFactor,
+        pos.dy > size.height - 28 * sizeFactor ? -sizeFactor : sizeFactor,
+      );
+      canvas.drawPath(_arrow, _outline);
+      canvas.drawPath(
+        _arrow,
+        _fill
+          ..color = pad.buttons == 0 ? Colors.white : const Color(0xff70ead1),
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(ScreenPainter old) =>
+      image != old.image || controlled != old.controlled;
+}
