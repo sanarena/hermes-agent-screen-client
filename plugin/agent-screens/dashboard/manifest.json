@@ -3,7 +3,7 @@
   "label": "Agent Screens",
   "description": "Screen discovery, attention, hand-back, clipboard and file transfers",
   "icon": "Monitor",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "tab": {"hidden": true},
   "api": "plugin_api.py"
 }

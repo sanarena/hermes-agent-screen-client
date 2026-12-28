@@ -23,6 +23,19 @@ class Paste(Target):
     text: str = Field(min_length=1, max_length=clip.MAX_BYTES)
 
 
+@router.get("/cpu")
+def cpu():
+    """Aggregate counters only. No process names, sleeping or background worker."""
+    try:
+        with open("/proc/stat", encoding="ascii") as stats:
+            ticks = [int(value) for value in stats.readline().split()[1:9]]
+        # Exclude guest fields already counted in user and nice ticks.
+        total = sum(ticks)
+        return {"busy": total - ticks[3] - ticks[4], "total": total}
+    except (OSError, ValueError, IndexError):
+        return {}
+
+
 @router.get("/status")
 def status():
     live=clip.screens()

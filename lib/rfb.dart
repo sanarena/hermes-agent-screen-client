@@ -115,6 +115,7 @@ class Rfb {
 
   void close() {
     _closed = true;
+    _pacer.wake();
     _stream.cancel();
   }
 
@@ -599,10 +600,19 @@ class Rfb {
     (keysym >>> 8) & 255,
     keysym & 255,
   ];
-  void key(int keysym, bool down) => send(_key(keysym, down));
+  void _input(List<int> packet) {
+    // Don't wait for paint, decode or the frame-rate limiter to send input.
+    send(packet);
+    final timing = meter;
+    if (timing == null || _closed || !_visible) return;
+    timing.input();
+    _pacer.accelerate(timing.limit);
+  }
+
+  void key(int keysym, bool down) => _input(_key(keysym, down));
 
   // Keep the entire stroke in one WebSocket frame, including releases.
-  void chord(int code, List<int> modifiers) => send([
+  void chord(int code, List<int> modifiers) => _input([
     for (final m in modifiers) ..._key(m, true),
     ..._key(code, true),
     ..._key(code, false),
@@ -616,15 +626,15 @@ class Rfb {
       packet.addAll(_key(code, true));
       packet.addAll(_key(code, false));
       if (packet.length == 1024) {
-        send(packet);
+        _input(packet);
         packet = <int>[];
       }
     }
-    if (packet.isNotEmpty) send(packet);
+    if (packet.isNotEmpty) _input(packet);
   }
 
   void pointer(int x, int y, int buttons) =>
-      send([5, buttons, x >> 8, x & 255, y >> 8, y & 255]);
+      _input([5, buttons, x >> 8, x & 255, y >> 8, y & 255]);
 }
 
 class _Inflated implements Sink<List<int>> {

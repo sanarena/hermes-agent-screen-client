@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'direct.dart';
 import 'streaming.dart';
+import 'processor.dart';
 
 typedef ShareFrame = ({int width, int height, Uint8List jpeg});
 
@@ -188,7 +189,7 @@ class PhoneShare {
             if (pending == null) {
               // ScreenCaptureKit wakes the pending request on a new sample.
               // A timeout still lets us observe a paused or closed connection.
-              await pacer.wait(60);
+              await pacer.wait(Processor.local.limit);
               if (ended) return;
               final sinceRequest = Stopwatch()..start();
               pending = await nextFrame().timeout(const Duration(seconds: 4));

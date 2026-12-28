@@ -1,6 +1,8 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +27,28 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<flutter::EncodableValue> monitor(
+      flutter_controller_->engine()->messenger(), "dev.hermesscreens/windows",
+      &flutter::StandardMethodCodec::GetInstance());
+  monitor.SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() != "cpu") {
+      result->NotImplemented();
+      return;
+    }
+    FILETIME idle{}, kernel{}, user{};
+    if (!GetSystemTimes(&idle, &kernel, &user)) {
+      result->Success();
+      return;
+    }
+    auto ticks = [](FILETIME t) -> int64_t {
+      return (static_cast<int64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+    };
+    // Windows includes idle time in kernel time.
+    const auto total = ticks(kernel) + ticks(user);
+    result->Success(flutter::EncodableValue(flutter::EncodableList{
+        flutter::EncodableValue(total - ticks(idle)),
+        flutter::EncodableValue(total), flutter::EncodableValue(0)}));
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

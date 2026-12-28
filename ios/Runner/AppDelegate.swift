@@ -63,6 +63,7 @@ import UserNotifications
         return
       }
       switch call.method {
+      case "cpu": result(Processor.counters())
       case "ready":
         self.ready = true
         result(self.pending)

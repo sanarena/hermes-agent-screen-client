@@ -72,6 +72,12 @@ Use **Screen settings** in a viewer to change the auto hand-back delay from 5 to
 
 **Show performance** displays newly painted frames per second followed by incoming updates per second, bandwidth, available gateway latency and the pixel format. Repainting the same frame while zooming does not increase the count. Actual rates depend on screen activity, host capture, encoding, network and display. An idle screen can show zero fps. Hidden viewers pause requests after any in-flight updates finish.
 
+### CPU load and response time
+
+The viewer normally targets 60 fps. Two consecutive CPU readings of at least 80% lower the ceiling to 30 fps. A reading of 93% or above lowers it to 15 fps. During pointer movement, scrolling and typing those ceilings rise to 45 and 30 fps respectively. Input is sent immediately and the first action can wake a waiting frame request. After 1.5 seconds without input the boost ends. The rate recovers in 15 fps steps after three consecutive readings at or below 68%. Thermal protection and lower user or network limits still apply. The CPU limiter leaves image resolution and color depth unchanged.
+
+Mac, iOS, Windows and Linux viewers use local CPU counters. Android uses app CPU time and system thermal status. An iPhone sending a broadcast also limits capture work. For a Hermes host, **agent-screens 1.2** adds aggregate Linux CPU counters via the authenticated `/api/plugins/agent-screens/cpu` route. Visible, changing sessions check at most once every three seconds. If the route is unavailable, the viewer continues to use local readings. Direct VNC connections do not supply remote CPU counters. Turn on **Show performance** to see a CPU cap when it applies.
+
 iPhone sharing targets 60 fps during motion. The broadcaster waits for a new sample when idle. At 60 fps the viewer requests the next capture while the current JPEG arrives, with at most one extra request in flight.
 
 ## Screen previews
@@ -114,7 +120,13 @@ Tap the **grid** to expand the toolbar without closing the keyboard. Use the dow
 
 While you have control, the pointer follows the remote app. Links, text fields, resize handles, and custom cursors use the shape and click point supplied by the display server. Mac uses a native cursor at fit. The zoomed Mac viewer and iPhone draw the cursor over the desktop. It grows and shrinks with zoom while the click point stays aligned. Watch mode keeps the pointer in the screen stream. No additional Hermes plugin is required.
 
-Mac supports physical mouse input, trackpad scrolling, pinch to zoom and Command shortcuts. While controlling a zoomed screen, the Mac pointer hides over the remote canvas. It returns when you leave the canvas, switch windows, fit the screen or hand back control. **⌘A** selects all. **⌘C** copies a remote selection to this device. **⌘V** pastes from this device into the focused remote app. Use the Mac keyboard for Tab, Return, Escape and Control+C. **Send text** is on the top toolbar when controlling a screen. On iPhone use the Copy and Paste buttons. Clipboard transfer is manual by default. On Mac, **Sync text clipboard** shares newly copied text in both directions while a specific screen has focus and control. Enable it only on a trusted screen. Media always transfers on request. Pointer and scroll speeds are adjustable on iPhone.
+### Keyboard shortcuts
+
+When connecting from Mac or an iPhone or iPad with a hardware keyboard to a Mac, Command stays Command and Control stays Control. For a Hermes desktop or another non-Mac target, Command maps to Control and Control maps to Super. From a non-Apple keyboard to a Mac, Control maps to Command and Super maps to Control. Other pairings retain the original modifiers. Only unmodified primary Copy and Paste shortcuts trigger clipboard transfer. Extra modifiers stay with the remote key combination.
+
+On a Mac destination the mobile toolbar shows **Cmd** and **Ctrl** separately. Editing actions such as Select all, Undo, Redo and Find use Command. The **Shell** shortcuts always use literal Control.
+
+Mac supports physical mouse input, trackpad scrolling, pinch to zoom and Command shortcuts. While controlling a zoomed screen, the Mac pointer hides over the remote canvas. It returns when you leave the canvas, switch windows, fit the screen or hand back control. **⌘A** selects all. **⌘C** copies a remote selection to this device. **⌘V** pastes from this device into the focused remote app. Use the Mac keyboard for Tab, Return and Escape. **Send text** is on the top toolbar when controlling a screen. On iPhone use the Copy and Paste buttons. Clipboard transfer is manual by default. On Mac, **Sync text clipboard** shares newly copied text in both directions while a specific screen has focus and control. Enable it only on a trusted screen. Media always transfers on request. Pointer and scroll speeds are adjustable on iPhone.
 
 ## Using an iPhone passkey on an agent screen
 

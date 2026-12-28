@@ -4,9 +4,11 @@ import 'dart:typed_data';
 
 import 'hermes.dart';
 import 'direct.dart';
+import 'remote_keys.dart';
 import 'rfb.dart';
 import 'session_policy.dart';
 import 'streaming.dart';
+import 'cpu_load.dart';
 
 // Keep the viewer capability on the connection that minted it. Never force
 // release, nor silently reclaim control after another viewer takes over.
@@ -27,10 +29,62 @@ class Session {
   });
   final DirectDevice? device;
   Socket? _directSocket;
+  late final keys = RemoteKeys(
+    appleClient: Platform.isMacOS || Platform.isIOS,
+    macHost: device?.kind == DeviceKind.mac,
+  );
   bool get viewOnly => device?.kind.viewOnly ?? false;
   bool _directControl = false;
 
   final meter = StreamMeter()..mode = StreamMode.saved(null);
+  final _hostCpu = CpuLoad();
+  bool _checkingCpu = false, _noCpu = false;
+  final _hostCheck = Stopwatch();
+  void sampleLoad(int localLimit) {
+    meter.localLimit = localLimit;
+    if (_hostCheck.elapsed.inSeconds > 14) {
+      _hostCpu.reset();
+      meter.hostLimit = 60;
+    }
+    if (!_visible ||
+        !active ||
+        ended ||
+        device != null ||
+        api.plugin != 'agent-screens' ||
+        _noCpu ||
+        _checkingCpu ||
+        (meter.fps == 0 && meter.hostLimit == 60) ||
+        (_hostCheck.isRunning && _hostCheck.elapsed.inSeconds < 3)) {
+      return;
+    }
+    _hostCheck
+      ..reset()
+      ..start();
+    _checkingCpu = true;
+    unawaited(_sampleHost());
+  }
+
+  Future<void> _sampleHost() async {
+    try {
+      final data = await api.request('/api/plugins/agent-screens/cpu');
+      if (ended || !_visible) return;
+      final busy = data['busy'], total = data['total'];
+      if (busy is int && total is int && busy >= 0 && busy <= total) {
+        _hostCpu.counters(busy, total);
+        meter.hostLimit = _hostCpu.limit;
+      } else {
+        _noCpu = true;
+        meter.hostLimit = 60;
+      }
+    } catch (e) {
+      if (e is Problem && e.code == 404) _noCpu = true;
+      _hostCpu.reset();
+      meter.hostLimit = 60;
+    } finally {
+      _checkingCpu = false;
+    }
+  }
+
   String? notice;
   bool other = false;
   late final focus = FocusPolicy(
@@ -586,7 +640,7 @@ class Session {
         stream.sendClipboard(text);
         await Future<void>.delayed(const Duration(milliseconds: 100));
         if (canSend && identical(rfb, stream)) {
-          stream.chord(118, const [0xffe3]);
+          stream.chord(118, [keys.primary]);
         }
         return null;
       }
@@ -597,7 +651,7 @@ class Session {
         }
       };
       try {
-        stream.chord(99, const [0xffe3]);
+        stream.chord(99, [keys.primary]);
         return await response.future.timeout(
           const Duration(seconds: 3),
           onTimeout: () => throw const Problem(

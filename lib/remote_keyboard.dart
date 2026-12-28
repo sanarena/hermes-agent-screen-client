@@ -50,6 +50,7 @@ int keyForRune(int r) => switch (r) {
 class RemoteKeyboard extends StatefulWidget {
   final void Function(int, List<int>) press;
   final VoidCallback done;
+  final bool macHost;
   final void Function(Iterable<int>)? typeKeys;
   final VoidCallback? copy, paste;
   // The viewer reads this outside Scaffold, before it consumes viewInsets.
@@ -57,6 +58,7 @@ class RemoteKeyboard extends StatefulWidget {
   const RemoteKeyboard(
     this.press,
     this.done, {
+    this.macHost = false,
     this.typeKeys,
     this.copy,
     this.paste,
@@ -302,11 +304,14 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
   Widget shortcut(String label, int code, [List<int> chord = const [_ctrl]]) =>
       keycap(label, () => emit(code, chord));
 
+  int get primary => widget.macHost ? _super : _ctrl;
+  Widget edit(String label, int code) => shortcut(label, code, [primary]);
+
   Widget clipboard(String label, VoidCallback? transfer, int fallback) =>
       keycap(label, () {
         consume();
         if (transfer == null) {
-          emit(fallback, const [_ctrl]);
+          emit(fallback, [primary]);
         } else {
           transfer();
         }
@@ -314,16 +319,16 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
 
   List<Widget> panelKeys(_Panel panel) => switch (panel) {
     _Panel.edit => [
-      shortcut('Select all', 97),
+      edit('Select all', 97),
       clipboard('Copy', widget.copy, 99),
       clipboard('Paste', widget.paste, 118),
-      shortcut('Undo', 122),
-      shortcut('Redo', 122, const [_ctrl, _shift]),
-      shortcut('Ctrl+X', 120),
-      shortcut('Ctrl+V', 118),
-      shortcut('Address', 108),
-      shortcut('Find', 102),
-      shortcut('Save', 115),
+      edit('Undo', 122),
+      shortcut('Redo', 122, [primary, _shift]),
+      edit(widget.macHost ? 'Cmd+X' : 'Ctrl+X', 120),
+      edit(widget.macHost ? 'Cmd+V' : 'Ctrl+V', 118),
+      edit('Address', 108),
+      edit('Find', 102),
+      edit('Save', 115),
     ],
     _Panel.move => [
       key('Home', 0xff50),
@@ -332,8 +337,11 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
       key('PgDn', 0xff56),
       key('Ins', 0xff63),
       key('Del', 0xffff),
-      modifier('Super', _super),
-      shortcut('Alt Tab', 0xff09, const [_alt]),
+      if (!widget.macHost) modifier('Super', _super),
+      if (widget.macHost)
+        shortcut('Cmd Tab', 0xff09, const [_super])
+      else
+        shortcut('Alt Tab', 0xff09, const [_alt]),
       shortcut('Ctrl Tab', 0xff09),
       shortcut('⇧ Tab', 0xff09, const [_shift]),
       key('⌫', 0xff08),
@@ -460,7 +468,8 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
               child: Row(
                 children: [
                   editor,
-                  for (final entry in const {
+                  for (final entry in {
+                    if (widget.macHost) 'Cmd': _super,
                     'Ctrl': _ctrl,
                     'Alt': _alt,
                     'Shift': _shift,
@@ -469,7 +478,8 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
                       width: entry.key == 'Alt' ? 35 : 42,
                       child: modifier(entry.key, entry.value),
                     ),
-                  if (mods.contains(_super) &&
+                  if (!widget.macHost &&
+                      mods.contains(_super) &&
                       (!expanded || panel != _Panel.move))
                     SizedBox(width: 46, child: modifier('Super', _super)),
                   const VerticalDivider(width: 4, indent: 9, endIndent: 9),

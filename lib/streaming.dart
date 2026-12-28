@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
+
+import 'package:clock/clock.dart';
 
 enum StreamMode {
   adaptive('Automatic · up to 60 fps'),
@@ -18,7 +21,7 @@ enum StreamMode {
 /// Keep a steady cadence even when timer wakeups arrive a little late.
 /// A stalled stream starts fresh instead of trying to catch up with a burst.
 class FramePacer {
-  final _watch = Stopwatch()..start();
+  final _watch = clock.stopwatch()..start();
   int? _next;
   int _rate = 0;
 
@@ -35,15 +38,38 @@ class FramePacer {
 
   void reset() => _next = null;
 
+  Timer? _timer;
+  Completer<void>? _pending;
+
+  void wake() {
+    final pending = _pending;
+    if (pending == null) return;
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+    pending.complete();
+  }
+
+  // The first input after an idle period can bring forward one pull.
+  // Subsequent events share the new deadline instead of causing a burst.
+  void accelerate(int rate) {
+    if (_pending == null || rate <= _rate) return;
+    reserve(_watch.elapsedMicroseconds, rate);
+    wake();
+  }
+
   Future<void> wait(int rate) async {
     final delay = reserve(_watch.elapsedMicroseconds, rate);
-    if (delay >= 500) await Future<void>.delayed(Duration(microseconds: delay));
+    if (delay < 500) return;
+    final pending = _pending = Completer<void>();
+    _timer = Timer(Duration(microseconds: delay), wake);
+    await pending.future;
   }
 }
 
 class StreamMeter {
   StreamMode mode = StreamMode.adaptive;
-  final _watch = Stopwatch()..start();
+  final _watch = clock.stopwatch()..start();
   int _last = 0, _bytes = 0, _frames = 0, _paints = 0;
   int fps = 0, paintedFps = 0, kbps = 0, load = 0, latency = 0;
   void received(int size) {
@@ -65,7 +91,21 @@ class StreamMeter {
     load = (load + (pressured ? 2 : -1)).clamp(0, 6);
   }
 
-  int get limit => switch (mode) {
+  int localLimit = 60, hostLimit = 60;
+  bool criticalHeat = false;
+  int _activeUntil = 0;
+  bool get interacting => _watch.elapsedMilliseconds < _activeUntil;
+  void input() => _activeUntil = _watch.elapsedMilliseconds + 1500;
+
+  int get cpuLimit {
+    final cap = math.min(localLimit, hostLimit);
+    if (criticalHeat || cap == 60 || !interacting) return cap;
+    // Keep motion fluid without returning to full load on a busy machine.
+    return cap == 15 ? 30 : 45;
+  }
+
+  int get limit => math.min(cpuLimit, requested);
+  int get requested => switch (mode) {
     StreamMode.speed => 60,
     StreamMode.quality => 45,
     StreamMode.economy => 10,

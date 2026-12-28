@@ -23,6 +23,7 @@ import 'session.dart';
 import 'trackpad.dart';
 import 'remote_keyboard.dart';
 import 'streaming.dart';
+import 'processor.dart';
 import 'frame.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -49,6 +50,8 @@ int symbol(LogicalKeyboardKey key, String? character) {
     LogicalKeyboardKey.insert: 0xff63,
     LogicalKeyboardKey.shiftLeft: 0xffe1,
     LogicalKeyboardKey.shiftRight: 0xffe2,
+    LogicalKeyboardKey.metaLeft: 0xffeb,
+    LogicalKeyboardKey.metaRight: 0xffec,
     LogicalKeyboardKey.controlLeft: 0xffe3,
     LogicalKeyboardKey.controlRight: 0xffe4,
     LogicalKeyboardKey.altLeft: 0xffe9,
@@ -304,6 +307,13 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     unawaited(settings());
     pulse = Timer.periodic(const Duration(seconds: 1), (_) {
       session.meter.sample();
+      if (session.active &&
+          widget.selected &&
+          visible &&
+          (!mobile || appActive)) {
+        session.sampleLoad(Processor.local.limit);
+        session.meter.criticalHeat = Processor.local.load.criticalHeat;
+      }
       if (stats && widget.selected && visible && mounted) setState(() {});
       syncTick();
     });
@@ -336,7 +346,15 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     HardwareKeyboard.instance.addHandler(keyboard);
     if (Platform.isMacOS && widget.onClose == null) {
       native.setMethodCallHandler((call) async {
-        if (call.method == 'shortcut') shortcut(call.arguments as String);
+        if (call.method == 'shortcut') {
+          final data = call.arguments;
+          shortcut(
+            data['key'],
+            shift: data['shift'],
+            alt: data['alt'],
+            ctrl: data['ctrl'],
+          );
+        }
         if (call.method == 'close') await close();
         if (call.method == 'connect') session.requestControl();
         if (call.method == 'handBackAll') {
@@ -561,13 +579,39 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     }
   }
 
-  void shortcut(String key) {
-    if (!session.canSend || !focus.hasFocus) return;
-    if (key == 'c' || key == 'v') {
-      transfer(key == 'c');
-    } else if (key.length == 1) {
-      stroke(key.codeUnitAt(0), ctrl: true);
+  // AppKit handles key equivalents before Flutter sees the letter.
+  void shortcut(
+    String key, {
+    bool shift = false,
+    bool alt = false,
+    bool ctrl = false,
+  }) {
+    if (!foreground || !session.canSend || !focus.hasFocus || key.length != 1) {
+      return;
     }
+    if (session.keys.clipboard(
+      key,
+      meta: true,
+      ctrl: ctrl,
+      shift: shift,
+      alt: alt,
+    )) {
+      releaseKeys();
+      unawaited(transfer(key == 'c'));
+      return;
+    }
+    final modifiers = [
+      session.keys.primary,
+      if (ctrl) session.keys.secondary,
+      if (shift) 0xffe1,
+      if (alt) 0xffe9,
+    ];
+    // Key-down events for the modifiers can already have reached the host.
+    session.rfb!.chord(key.codeUnitAt(0), [
+      for (final code in modifiers)
+        if (!pressed.containsValue(code) && !pressed.containsValue(code + 1))
+          code,
+    ]);
   }
 
   bool keyboard(KeyEvent event) {
@@ -585,25 +629,40 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       return true;
     }
     final kb = HardwareKeyboard.instance;
-    if (k == LogicalKeyboardKey.metaLeft || k == LogicalKeyboardKey.metaRight) {
-      return true;
-    }
+    final keys = session.keys;
     final label = k.keyLabel.toLowerCase();
-    if (kb.isMetaPressed && label.length == 1) {
-      if (event is KeyDownEvent) shortcut(label);
-      return true;
-    }
-    if (!Platform.isMacOS &&
-        !Platform.isIOS &&
-        kb.isControlPressed &&
-        ['c', 'v'].contains(label)) {
+    if (keys.clipboard(
+      label,
+      meta: kb.isMetaPressed,
+      ctrl: kb.isControlPressed,
+      shift: kb.isShiftPressed,
+      alt: kb.isAltPressed,
+    )) {
       if (event is KeyDownEvent) {
         releaseKeys();
-        shortcut(label);
+        unawaited(transfer(label == 'c'));
       }
       return true;
     }
-    final code = symbol(k, event.character);
+    final modified = kb.isMetaPressed || kb.isControlPressed;
+    final code = keys.map(
+      symbol(k, modified && label.length == 1 ? label : event.character),
+    );
+    // Clipboard transfer releases remote modifiers. If the physical key is
+    // still held, include it in subsequent chords until the user lets go.
+    if (code != 0 && (code < 0xffe1 || code > 0xffec) && modified) {
+      final missing = <int>[
+        for (final m in [
+          if (kb.isMetaPressed) keys.map(0xffeb),
+          if (kb.isControlPressed) keys.map(0xffe3),
+        ])
+          if (!pressed.containsValue(m) && !pressed.containsValue(m + 1)) m,
+      ];
+      if (missing.isNotEmpty) {
+        session.rfb!.chord(code, missing);
+        return true;
+      }
+    }
     if (code != 0) {
       pressed[event.physicalKey] = code;
       session.rfb?.key(code, true);
@@ -934,6 +993,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                           setState(() => typing = false);
                           focus.requestFocus();
                         },
+                        macHost: session.keys.macHost,
                         typeKeys: (codes) {
                           if (foreground && session.canSend) {
                             session.rfb!.typeKeys(codes);
@@ -969,11 +1029,13 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 Icons.content_paste_rounded,
                                 () => transfer(false),
                               ),
-                              button(
-                                'Select all',
-                                Icons.select_all,
-                                () => stroke(97, ctrl: true),
-                              ),
+                              button('Select all', Icons.select_all, () {
+                                if (session.canSend) {
+                                  session.rfb!.chord(97, [
+                                    session.keys.primary,
+                                  ]);
+                                }
+                              }),
                               button(
                                 'Send text',
                                 Icons.keyboard_alt_outlined,
@@ -1031,7 +1093,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                             padding: const EdgeInsets.all(4),
                             child: Text(
                               '${s.meter.paintedFps} fps · ${s.meter.fps} in · ${s.meter.kbps} kb/s'
-                              '${s.meter.latency > 0 ? " · ${s.meter.latency} ms" : ""} · $format',
+                              '${s.meter.latency > 0 ? " · ${s.meter.latency} ms" : ""} · $format'
+                              '${s.meter.cpuLimit < s.meter.requested ? " · CPU cap ${s.meter.limit} fps" : ""}',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11,

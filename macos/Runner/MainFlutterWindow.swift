@@ -233,6 +233,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
         return
       }
       switch call.method {
+      case "cpu": result(Processor.counters())
       case "handBackAll":
         Self.handBackAll()
         result(nil)
@@ -367,7 +368,13 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       let key = event.charactersIgnoringModifiers?.lowercased(),
       ["a", "c", "v", "x", "z", "f", "s", "r", "t", "l", "y"].contains(key)
     {
-      if !event.isARepeat { keys.invokeMethod("shortcut", arguments: key) }
+      if !event.isARepeat {
+        keys.invokeMethod("shortcut", arguments: [
+          "key": key, "shift": event.modifierFlags.contains(.shift),
+          "alt": event.modifierFlags.contains(.option),
+          "ctrl": event.modifierFlags.contains(.control),
+        ])
+      }
       return true
     }
     return super.performKeyEquivalent(with: event)

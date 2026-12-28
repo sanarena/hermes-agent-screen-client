@@ -7,7 +7,11 @@ void main() {
   const ctrl = 0xffe3, shift = 0xffe1, alt = 0xffe9;
   final events = <(int, List<int>)>[];
   final transfers = <String>[];
-  Future<void> start(WidgetTester t, {Size size = const Size(428, 510)}) async {
+  Future<void> start(
+    WidgetTester t, {
+    Size size = const Size(428, 510),
+    bool macHost = false,
+  }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
     addTearDown(t.view.reset);
@@ -24,6 +28,7 @@ void main() {
               RemoteKeyboard(
                 (k, m) => events.add((k, m)),
                 () {},
+                macHost: macHost,
                 copy: () => transfers.add('copy'),
                 paste: () => transfers.add('paste'),
               ),
@@ -49,6 +54,23 @@ void main() {
       isTrue,
     );
   }
+
+  testWidgets('Mac Edit and Shell keep Command and Control distinct', (
+    t,
+  ) async {
+    await start(t, macHost: true, size: const Size(320, 510));
+    expect(find.text('Cmd'), findsOneWidget);
+    expect(find.text('Ctrl'), findsOneWidget);
+    await tap(t, 'More keys');
+    await tap(t, 'Select all');
+    expect(events.single.$2, [0xffeb]);
+    await tap(t, 'Redo');
+    expect(events.last.$2, [0xffeb, shift]);
+    await tap(t, 'Shell');
+    await tap(t, 'Ctrl+C');
+    expect(events.last.$2, [ctrl]);
+    expect(transfers, isEmpty);
+  });
 
   testWidgets(
     'Edit uses the device clipboard, Shell uses remote-only shortcuts',
