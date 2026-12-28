@@ -13,12 +13,12 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     "Screen-" + SHA256.hash(data: Data(tabID.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 
-  private func syncFocus() {
+  private func syncFocus(key: Bool? = nil) {
     guard remote else { return }
     keys.invokeMethod(
       "focusState",
       arguments: [
-        "key": isKeyWindow && NSApp.isActive, "visible": occlusionState.contains(.visible),
+        "key": (key ?? isKeyWindow) && NSApp.isActive, "visible": occlusionState.contains(.visible),
       ])
   }
 
@@ -32,6 +32,14 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   // Editing local text must not stop window focus and occlusion reports.
   private var editingLocalText = false
   private var remote = false
+  private(set) var pendingConnect = false
+
+  private func deliverConnect() {
+    guard remote, pendingConnect else { return }
+    pendingConnect = false
+    keys.invokeMethod("connect", arguments: nil)
+  }
+
   private let zoomCursor = ZoomCursor()
   private var zoomArea = false
 
@@ -42,12 +50,12 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   override func resignKey() {
     zoomCursor.restore()
     super.resignKey()
-    syncFocus()
+    syncFocus(key: false)
   }
 
   override func becomeKey() {
     super.becomeKey()
-    syncFocus()
+    syncFocus(key: true)
     if let view = contentView,
       !view.bounds.contains(view.convert(mouseLocationOutsideOfEventStream, from: nil))
     {
@@ -162,6 +170,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       case "active":
         self?.remote = enabled
         self?.syncFocus()
+        self?.deliverConnect()
       default:
         result(FlutterMethodNotImplemented)
         return
@@ -303,6 +312,11 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   var viewerReady: Bool { remote }
   static func openScreen(config: [String: Any], id: String) -> MainFlutterWindow {
     if let existing = Self.children[id] {
+      if config["watch"] as? Bool == false {
+        // A restored window may still be starting its Flutter engine.
+        existing.pendingConnect = true
+        existing.deliverConnect()
+      }
       focusScreen(id)
       return existing
     }

@@ -72,11 +72,19 @@ class RunnerTests: XCTestCase {
     XCTAssertTrue(first.contentViewController !== second.contentViewController)
     XCTAssertTrue(first.isVisible && second.isVisible)
     XCTAssertTrue(first === MainFlutterWindow.openScreen(config: [:], id: "a"))
+    let alreadyReady = second.viewerReady
+    XCTAssertTrue(second === MainFlutterWindow.openScreen(config: ["watch": true], id: "b"))
+    XCTAssertFalse(second.pendingConnect)
+    XCTAssertTrue(second === MainFlutterWindow.openScreen(config: ["watch": false], id: "b"))
+    if !alreadyReady && !second.viewerReady { XCTAssertTrue(second.pendingConnect) }
     for _ in 0..<90 {
       if first.viewerReady && second.viewerReady { break }
       try await Task.sleep(nanoseconds: 100_000_000)
     }
     XCTAssertTrue(first.viewerReady && second.viewerReady)
+    XCTAssertFalse(second.pendingConnect)
+    XCTAssertTrue(second === MainFlutterWindow.openScreen(config: ["watch": false], id: "b"))
+    XCTAssertFalse(second.pendingConnect)
     for window in [first, second] {
       window.performClose(nil)
       for _ in 0..<40 {

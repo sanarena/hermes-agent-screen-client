@@ -71,7 +71,7 @@ class Viewer extends StatefulWidget {
   final VoidCallback? toggleSwitcher, library, handBackAll;
   final ValueChanged<Uint8List>? thumbnail;
   final ValueChanged<Session>? onStatus;
-  final int releaseRevision;
+  final int releaseRevision, connectRevision;
   final void Function(String?)? onClose;
   const Viewer(
     this.server,
@@ -86,6 +86,7 @@ class Viewer extends StatefulWidget {
     this.thumbnail,
     this.onStatus,
     this.releaseRevision = 0,
+    this.connectRevision = 0,
     required this.start,
     required this.watch,
   });
@@ -215,7 +216,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     });
   }
 
-  bool get foreground => widget.selected && keyWindow && appActive;
+  bool get nativeWindow => Platform.isMacOS && widget.onClose == null;
+  // AppKit already combines app activation and this specific window's key
+  // state. An engine lifecycle event can lag behind a key-window change.
+  bool get foreground =>
+      widget.selected && (nativeWindow ? keyWindow : appActive);
   void synchronize() {
     if (!foreground) {
       resetSync();
@@ -323,6 +328,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       native.setMethodCallHandler((call) async {
         if (call.method == 'shortcut') shortcut(call.arguments as String);
         if (call.method == 'close') await close();
+        if (call.method == 'connect') session.requestControl();
         if (call.method == 'handBackAll') {
           releaseKeys();
           session.releaseAll();
@@ -352,6 +358,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     if (widget.releaseRevision != oldWidget.releaseRevision) {
       releaseKeys();
       session.releaseAll();
+    }
+    if (widget.connectRevision != oldWidget.connectRevision) {
+      session.requestControl();
     }
     if (widget.selected != oldWidget.selected) {
       synchronize();

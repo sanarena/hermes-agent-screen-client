@@ -120,7 +120,9 @@ typedef _Screen = ({Server server, String name});
 class _Tab {
   final Server server;
   final String profile;
-  final bool watch, start;
+  bool watch;
+  final bool start;
+  int connectRevision = 0;
   String status = 'Connecting';
   _Tab(this.server, this.profile, this.watch, this.start);
 }
@@ -392,6 +394,10 @@ class _HomeState extends State<Home> {
     if (!tabs.contains(tab)) {
       tabs.add(tab);
       saveTabs();
+    } else if (!watch && !restoring) {
+      // Explicitly opening a restored Watch tab must also request control.
+      tab.watch = false;
+      tab.connectRevision++;
     }
     if (restoring) {
       setState(() {});
@@ -597,6 +603,7 @@ class _HomeState extends State<Home> {
                         toggleSwitcher: toggleSwitcher,
                         library: () => showTab(null),
                         watch: tab.watch,
+                        connectRevision: tab.connectRevision,
                         start: tab.start,
                         onClose: (issue) => removeTab(tab, issue),
                       ),

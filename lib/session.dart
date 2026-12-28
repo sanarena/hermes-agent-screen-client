@@ -24,7 +24,10 @@ class Session {
   late final focus = FocusPolicy(
     release: _away,
     resume: _resume,
-    changed: _changed,
+    changed: () {
+      _changed();
+      unawaited(_takeIfReady());
+    },
   );
   String get status => !active
       ? (failure == null ? 'Connecting' : 'Offline')
@@ -40,36 +43,49 @@ class Session {
     'viewer_id': viewer,
     'display': display.replaceFirst(':', ''),
   };
+  // The plugin can resume atomically. If the original hand-back instead
+  // used the stock gateway, it must be paired with a gateway return.
+  bool _gatewayReturn = false;
+  (String, String, String, int)? _interruptedReturn;
   Future<int?> _away() async {
     if (!canSend) return null;
     final serial = _serial;
     final previous = _epoch;
+    bool valid() => serial == _serial && !ended;
     busy = true;
+    _gatewayReturn = false;
     _changed();
     try {
-      final result = await api
-          .request(
-            '/api/plugins/agent-screens/away',
-            body: {...target, 'epoch': previous},
-          )
-          .timeout(const Duration(seconds: 4));
-      if (serial != _serial || ended) return null;
-      _lease(result['lease']);
-      if (!control && !other && _epoch == previous + 1) return _epoch;
-    } catch (_) {
-      if (serial == _serial && !ended && control) {
-        try {
+      try {
+        final result = await api
+            .request(
+              '/api/plugins/agent-screens/away',
+              body: {...target, 'epoch': previous},
+            )
+            .timeout(const Duration(seconds: 4));
+        if (!valid()) return null;
+        _lease(result['lease']);
+      } catch (_) {
+        if (!valid()) return null;
+        // A lease event can beat the HTTP response. Never release a later
+        // lease or discard a hand-back that was already confirmed.
+        if (control && _epoch == previous) {
           final result = await _rpc!.call('display.lease.release', profile, {
             'viewer_id': viewer,
           });
-          if (serial == _serial && !ended) _lease(result['lease']);
-        } catch (_) {
-          notice = 'Could not confirm hand-back.';
+          if (!valid()) return null;
+          _gatewayReturn = true;
+          _lease(result['lease']);
         }
       }
+      if (!control && !other && _epoch == previous + 1) return _epoch;
+    } catch (_) {
+      if (valid()) notice = 'Could not confirm hand-back.';
     } finally {
-      busy = false;
-      _changed();
+      if (valid()) {
+        busy = false;
+        _changed();
+      }
     }
     return null;
   }
@@ -77,69 +93,135 @@ class Session {
   Future<void>? _resuming;
   Future<void> _resume(int epoch) => _resuming = _reclaim(epoch);
   Future<void> _reclaim(int epoch) async {
-    if (!active ||
-        ended ||
-        busy ||
-        other ||
-        control ||
-        _epoch != epoch ||
-        !focus.focused) {
-      return;
-    }
     final serial = _serial;
+    bool valid() => serial == _serial && !ended && active;
+    bool eligible() =>
+        valid() &&
+        !other &&
+        !control &&
+        _epoch == epoch &&
+        !_manualRelease &&
+        focus.seconds > 0;
+    if (!eligible() || busy || !focus.focused) return;
     busy = true;
     _changed();
     try {
-      final result = await api.request(
-        '/api/plugins/agent-screens/resume',
-        body: {...target, 'epoch': epoch},
-      );
-      if (serial == _serial && !ended) _lease(result['lease']);
-    } catch (_) {
-      if (serial == _serial && !ended) {
-        notice = 'Still watching. Use Take over to resume.';
+      for (int attempt = 0; attempt < 2 && eligible(); attempt++) {
+        try {
+          if (_gatewayReturn || attempt > 0) {
+            if (!await _refreshLease(serial) || !eligible()) return;
+          }
+          if (!focus.focused) {
+            focus.deferReturn(epoch);
+            return;
+          }
+          final result = _gatewayReturn
+              ? await _rpc!.call('display.lease.acquire', profile, {
+                  'viewer_id': viewer,
+                })
+              : await api.request(
+                  '/api/plugins/agent-screens/resume',
+                  body: {...target, 'epoch': epoch},
+                );
+          if (valid()) _lease(result['lease']);
+          return;
+        } catch (e) {
+          // A denied return is final. A transient failure gets one status
+          // check and retry, never a forced takeover.
+          if (!eligible()) return;
+          if (attempt > 0 ||
+              (e is Problem && e.code != null && e.code! < 500)) {
+            notice = 'Still watching. Use Take over to resume.';
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
       }
     } finally {
-      busy = false;
-      _changed();
+      if (valid()) {
+        busy = false;
+        _changed();
+        unawaited(_takeIfReady());
+      }
     }
   }
 
   bool _manualRelease = false;
   void releaseAll() {
+    _interruptedReturn = null;
     _manualRelease = true;
     focus.cancel();
     _wantsControl = false;
-
     _changed();
   }
 
   bool _wantsControl = false;
+  bool _checking = false;
+
+  /// A deliberate Connect is different from selecting a switcher thumbnail.
+  /// It also applies to an existing Watch window or a pending connection.
+  void requestControl() {
+    if (ended) return;
+    _interruptedReturn = null;
+    _manualRelease = false;
+    if (canSend) return;
+    _wantsControl = true;
+    focus.cancel();
+    if (!active && failure != null) {
+      unawaited(connect(start: true));
+    } else {
+      unawaited(_takeIfReady());
+    }
+  }
+
   void foreground(bool value) {
     focus.focus(value);
-    if (value && active && _wantsControl && !other && !control && !busy) {
-      _wantsControl = false;
-      unawaited(_initialTake());
-    }
-    if (value && !active && _retryTimer != null) {
+    if (!value) return;
+    unawaited(_takeIfReady());
+    if (!active && _retryTimer != null) {
       _retryTimer?.cancel();
       _retryTimer = null;
       unawaited(connect(automatic: false));
     }
   }
 
-  Future<void> _initialTake() async {
+  Future<bool> _refreshLease(int serial) async {
+    final snapshot = await _rpc!.call('display.status', profile);
+    if (ended || serial != _serial || !active) return false;
+    if (snapshot['profile_key'] != profileKey ||
+        snapshot['display'] != display) {
+      throw const Problem('Screen changed.');
+    }
+    _lease(snapshot['lease']);
+    return true;
+  }
+
+  Future<void> _takeIfReady() async {
     final serial = _serial;
+    bool pending() =>
+        serial == _serial &&
+        active &&
+        !ended &&
+        _wantsControl &&
+        !_manualRelease &&
+        focus.focused &&
+        !busy;
+    if (!pending() || _checking) return;
+    _checking = true;
     try {
-      final snapshot = await _rpc!.call('display.status', profile);
-      if (ended || serial != _serial || !active) return;
-      _lease(snapshot['lease']);
-      if (!_manualRelease && !control && !other && focus.focused) {
-        await setControl(true);
-      }
+      // Keep the intent until a live status check completes *while focused*.
+      // Repeated window activation events share this one check.
+      if (!await _refreshLease(serial) || !pending()) return;
+      if (!control && !other) await setControl(true);
     } catch (_) {
-      notice = 'Could not take control.';
-      _changed();
+      if (serial != _serial || ended) return;
+      if (focus.focused) {
+        _wantsControl = false;
+        notice = 'Could not take control.';
+        _changed();
+      }
+    } finally {
+      if (serial == _serial) _checking = false;
     }
   }
 
@@ -182,7 +264,8 @@ class Session {
         data['holder'] == 'human' &&
         data['viewer_hash'] == digest(viewer).substring(0, 12);
     other = data['holder'] == 'human' && !control;
-    if (other) _wantsControl = false;
+    if (control || other) _wantsControl = false;
+    if (focus.waiting && epoch != focus.pendingEpoch) focus.cancel();
     focus.ownership(control, other: other);
     if (active && previous != control) rfb?.localPointer(control);
     _changed();
@@ -195,6 +278,7 @@ class Session {
     final serial = ++_serial;
     bool valid() => !ended && serial == _serial;
     failure = null;
+    if (automatic && !_manualRelease) _wantsControl = true;
     active = false;
     control = false;
     state = start ? 'Starting screen…' : 'Connecting…';
@@ -202,7 +286,10 @@ class Session {
     try {
       final rpc = await gateway();
       if (!valid()) return;
-      if (rpc != _rpc) viewer = '';
+      if (rpc != _rpc) {
+        viewer = '';
+        _interruptedReturn = null;
+      }
       _rpc = rpc;
       rpc.losses[this] = () {
         if (valid()) unawaited(_lost(serial));
@@ -240,7 +327,6 @@ class Session {
           _lease(payload['lease']);
         }
       };
-      final take = automatic && info['lease']['holder'] == 'agent';
       state = 'Opening display…';
       _changed();
       final ws = await api.socket('/api/display/ws', {
@@ -289,14 +375,17 @@ class Session {
       active = true;
       if (control) stream.localPointer(true);
       _retries = 0;
-      _changed();
-      if (!_manualRelease && take && _epoch == info['lease']['epoch']) {
-        if (focus.focused) {
-          await _initialTake();
-        } else {
-          _wantsControl = true;
-        }
+      final returning = _interruptedReturn;
+      _interruptedReturn = null;
+      if (returning == (viewer, profileKey, display, _epoch) &&
+          !_wantsControl &&
+          !_manualRelease &&
+          !control &&
+          !other) {
+        focus.deferReturn(_epoch);
       }
+      _changed();
+      await _takeIfReady();
       if (!valid()) return;
       _timer = Timer.periodic(const Duration(seconds: 8), (_) async {
         if (busy || !valid()) return;
@@ -333,6 +422,13 @@ class Session {
   Future<void> _lost(int serial, {bool evicted = false}) async {
     if (ended || serial != _serial) return;
     final next = ++_serial;
+    if (evicted) {
+      _wantsControl = false;
+      _interruptedReturn = null;
+    } else if (active && focus.waiting && !_gatewayReturn) {
+      // Only a plugin-verified return may survive a display stream reconnect.
+      _interruptedReturn = (viewer, profileKey, display, focus.pendingEpoch!);
+    }
     _disconnect();
     active = false;
     control = false;
@@ -360,7 +456,8 @@ class Session {
     _retryTimer = null;
     focus.cancel();
     focus.ownership(false);
-    _wantsControl = false;
+    _checking = false;
+    busy = false;
     _timer?.cancel();
     _rpc?.losses.remove(this);
     _rpc?.events.remove(this);
@@ -394,9 +491,12 @@ class Session {
     try {
       await changing;
     } finally {
-      busy = false;
-      _changing = null;
-      _changed();
+      if (serial == _serial) {
+        busy = false;
+        _changing = null;
+        _changed();
+        unawaited(_takeIfReady());
+      }
     }
   }
 

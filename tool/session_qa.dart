@@ -83,7 +83,19 @@ Future<void> main(List<String> args) async {
         }
       }, () {});
       if (args.contains('workspace')) s.meter.mode = StreamMode.economy;
-      await s.connect(start: i == 0);
+      final controlTest = args.contains('control');
+      await s.connect(start: i == 0, automatic: !controlTest);
+      if (controlTest && s.active) {
+        if (s.control || s.other) throw StateError('Expected Watch');
+        s.foreground(false);
+        s.requestControl();
+        s.foreground(true);
+        final wait = Stopwatch()..start();
+        while (!s.canSend && wait.elapsed.inSeconds < 18) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        stdout.writeln('Connect from Watch ${wait.elapsedMilliseconds} ms');
+      }
       if (!s.canSend) {
         throw StateError(
           'Takeover failed ${s.failure} ${s.state} ${s.display}',
@@ -92,7 +104,7 @@ Future<void> main(List<String> args) async {
       stdout.writeln(
         'Controlling ${s.display} in ${timer.elapsedMilliseconds} ms',
       );
-      if (args.contains('workspace')) {
+      if (controlTest || args.contains('workspace')) {
         Future<void> waitFor(
           bool Function() check,
           String message,
@@ -112,6 +124,19 @@ Future<void> main(List<String> args) async {
         await waitFor(() => s.focus.waiting && !s.control, 'Hand-back', 26);
         s.foreground(true);
         await waitFor(() => s.canSend, 'Reclaim', 5);
+        if (controlTest) {
+          await s.setControl(false);
+          s.foreground(false);
+          s.foreground(true);
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+          if (s.control || s.busy) throw StateError('Manual hand-back lost');
+          s.requestControl();
+          await waitFor(() => s.canSend, 'Reopen after manual hand-back', 10);
+          s.releaseAll();
+          await waitFor(() => !s.control && !s.busy, 'Release all', 10);
+          await s.close();
+          return;
+        }
         s.meter.mode = StreamMode.quality;
         final before = frames;
         for (var j = 0; j < 20; j++) {

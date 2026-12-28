@@ -16,6 +16,7 @@ class FocusPolicy {
   int? _returned;
   Timer? _timer;
   bool get waiting => _returned != null;
+  int? get pendingEpoch => _returned;
   void configure(int delay) {
     if (seconds == delay) return;
     seconds = delay;
@@ -68,6 +69,14 @@ class FocusPolicy {
         _plan();
       }
     }
+  }
+
+  // A transient stream interruption or a second focus change can defer
+  // a pending return. The session verifies the viewer and epoch first.
+  void deferReturn(int epoch) {
+    if (closed || seconds == 0 || controlled) return;
+    _returned = epoch;
+    _plan();
   }
 
   Future<void> _return() async {
