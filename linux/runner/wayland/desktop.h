@@ -11,7 +11,7 @@ class PortalDesktop {
   virtual void request(bool control, Completion done, void* context) = 0;
   virtual bool granted() const = 0;
   virtual bool controllable() const = 0;
-  virtual bool capture(PushFrame push) = 0;
+  virtual bool capture(PushFrame push, bool noPointer, bool noKeyboard) = 0;
   virtual bool healthy() const = 0;
   virtual void pace(int rate) = 0;
   virtual void disconnect() = 0;

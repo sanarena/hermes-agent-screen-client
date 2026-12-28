@@ -181,7 +181,7 @@ class HostBridge {
       if (!bus_ || !device.load()) {
         fl_method_call_respond_error(
             call, "portal",
-            "Wayland sharing needs the session bus, libportal, PipeWire and "
+            "Wayland sharing needs the session bus, PipeWire and "
             "libyuv. Check the Linux setup instructions.",
             nullptr, nullptr);
         return;
@@ -192,8 +192,14 @@ class HostBridge {
     } else if (name == "cancelPortal" && wayland_)
       shutdown();
     else if (name == "portalCapture" && wayland_) {
+      auto* seat = gdk_display_get_default_seat(gdk_display_get_default());
+      const auto caps =
+          seat ? gdk_seat_get_capabilities(seat) : GDK_SEAT_CAPABILITY_NONE;
       capturing_ = ok =
-          hosting_ && device.portal && device.portal->capture(hs_portal_frame);
+          hosting_ && device.portal &&
+          device.portal->capture(hs_portal_frame,
+                                 !(caps & GDK_SEAT_CAPABILITY_POINTER),
+                                 !(caps & GDK_SEAT_CAPABILITY_KEYBOARD));
     } else if (name == "portalRate" && wayland_ && args &&
                fl_value_get_type(args) == FL_VALUE_TYPE_INT) {
       if (capturing_) device.portal->pace(fl_value_get_int(args));

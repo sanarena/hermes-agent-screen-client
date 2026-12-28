@@ -23,7 +23,7 @@ set_property(TARGET flutter_webrtc_plugin PROPERTY SOURCES "${sources}")
 target_include_directories(flutter_webrtc_plugin PRIVATE "${portal_dir}")
 target_link_libraries(${BINARY_NAME} PRIVATE ${CMAKE_DL_LIBS})
 
-pkg_check_modules(PORTAL REQUIRED IMPORTED_TARGET libportal>=0.6 libpipewire-0.3)
+pkg_check_modules(PORTAL REQUIRED IMPORTED_TARGET gio-unix-2.0 libpipewire-0.3)
 find_library(YUV_LIBRARY yuv)
 add_library(hs_wayland MODULE "${portal_dir}/desktop.cc")
 apply_standard_settings(hs_wayland)
