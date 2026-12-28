@@ -2,6 +2,21 @@
 
 A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Connect to a desktop or SSH terminal by IP or hostname and keep Hermes Agent Screens in the same library. The library starts empty.
 
+## Host a screen from the same app
+
+Hosting is off at launch. You can share a desktop directly over a trusted private IPv4 LAN or VPN without a Hermes server, a cloud account or a relay.
+
+1. On the sharing computer, choose the screen sharing icon or **Session options → Host this Mac**. On Windows and Linux, choose **Host this computer** and select a display. The Windows and Linux hosts are experimental and view-only.
+2. Select the local address the viewer can reach. On Mac, sharing uses the main display. Leave **Allow remote control** off for viewing only. Enabling it lets any paired viewer use the Mac’s mouse, keyboard and clipboard and request files while hosting is on.
+3. Choose **Start hosting**. On Mac, grant Screen Recording and, for control, permission to send input in Privacy & Security. Reopen the app if macOS asks. If needed, allow private-network access in your firewall. Signaling uses TCP port 5943 and WebRTC negotiates separate media ports. Keep these ports private.
+4. On the viewer, choose **Add server → Hermes Screens · WebRTC**, enter the displayed address and choose **Continue**. Compare the entire SHA-256 fingerprint on both screens. If it matches, enter the one-time pairing code and choose **Save & connect**. A code expires after two minutes or five incorrect attempts. **Remember pairing** stores a device credential in secure storage. Generate a new code on the host for another device.
+
+The host accepts one viewer at a time. **Disconnect** ends that session. **Revoke** also removes the viewer’s permission to reconnect. Use **Stop hosting** in the library or the Mac menu bar to turn the server off. A Mac stops hosting on lock, display sleep or user switching. Stop sharing before leaving a Windows or Linux host unattended. Quitting the host app ends sharing on all platforms.
+
+The stream includes the host cursor and prefers H.264. WebRTC negotiates the codec and hardware acceleration depends on the devices. The sender targets up to 60 fps, adapts to processor load and requests 1 fps when the viewer is hidden. There is no audio stream. Signaling, clipboard and file data use pinned HTTPS. WebRTC encrypts video and input traffic.
+
+With control enabled on a Mac host, use explicit Copy and Paste for text and supported media up to 24 MiB. On Apple viewers, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
+
 ## Edit a saved connection
 
 Choose **… → Edit connection** on a device or server. In **All servers**, the main menu’s **Edit connections** lists every saved host, including those without a running screen.
@@ -132,11 +147,11 @@ iPhone sharing targets 60 fps during motion. The broadcaster waits for a new sam
 
 ## Screen previews
 
-### VNC and RDP
+### VNC, RDP and WebRTC
 
 A new device shows **Connect to see a preview** until its first session. **Connected** and a capture time identify a snapshot from the current session. After disconnection the card shows **Cached** with the last capture time and, for earlier days, the date. Cached images do not indicate whether a device is online.
 
-Cards use the existing desktop stream at up to 1280 × 900 pixels. They capture changes about every 3.5 seconds while the library is visible, less often when hidden or under CPU pressure. Turning off the switcher keeps the library previews enabled.
+WebRTC cards sample the connected video at up to 1200 pixels wide every 5–18 seconds. VNC and RDP cards use the existing desktop stream at up to 1280 × 900 pixels. They capture changes about every 3.5 seconds while the library is visible, less often when hidden or under CPU pressure. Turning off the switcher keeps the library previews enabled.
 
 Only the latest thumbnail per device and account is cached locally. The encrypted cache holds up to 32 files or 32 MiB and uses a key in secure storage. Previews can be seen by anyone who opens the library, even when a password is required to reconnect. **Hide previews** clears saved thumbnails and stops capture. Removing a device or changing its address or account clears the old image. Temporary iPhone broadcasts use memory only.
 
@@ -237,6 +252,8 @@ For previews, copy `plugin/screen-previews` to `~/.hermes/plugins/screen-preview
 Use Flutter 3.47.6 or a compatible newer version. Build Windows on Windows with Visual Studio Desktop development with C++. For Linux, install the Flutter desktop build dependencies, GTK 3 and libsecret development packages. The desktop workflow builds x64 archives and checks that each client launches. Android requires the Android SDK and Java. The Android Gradle project uses local debug signing for test APKs. Configure your own signing key before distribution.
 
 On Apple platforms use Xcode, CocoaPods and a development team able to sign for the destination device. Building the optional iPhone broadcast host requires the iOS 27 SDK and Swift 6.4 or newer. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
+
+The WebRTC integration uses the MIT-licensed [flutter_webrtc](https://pub.dev/packages/flutter_webrtc) and [basic_utils](https://pub.dev/packages/basic_utils) packages. The [WebRTC SDK notice](native/webrtc/NOTICES.txt) ships with the app.
 
 The SSH client uses [dartssh2](https://pub.dev/packages/dartssh2) and the terminal uses [xterm](https://pub.dev/packages/xterm). Both are MIT licensed.
 

@@ -9,6 +9,7 @@ import 'vnc_transport.dart';
 import 'remote_keys.dart';
 import 'rfb.dart';
 import 'rdp.dart';
+import 'peer_stream.dart';
 import 'session_policy.dart';
 import 'streaming.dart';
 import 'cpu_load.dart';
@@ -35,9 +36,11 @@ class Session {
   DesktopTunnel? _tunnel;
   late final keys = RemoteKeys(
     appleClient: Platform.isMacOS || Platform.isIOS,
-    macHost: device?.kind == DeviceKind.mac,
+    macHost: device?.kind == DeviceKind.mac || device?.peer == true,
   );
-  bool get viewOnly => device?.kind.viewOnly ?? false;
+  bool get viewOnly => active && rfb is PeerStream
+      ? !(rfb as PeerStream).allowControl
+      : device?.kind.viewOnly ?? false;
   bool _directControl = false;
 
   final meter = StreamMeter()..mode = StreamMode.saved(null);
@@ -358,7 +361,9 @@ class Session {
       if (!first.isCompleted) first.complete();
     }
 
-    final stream = rfb = device?.kind == DeviceKind.rdp
+    final stream = rfb = device?.peer == true
+        ? PeerStream(device!, render)
+        : device?.kind == DeviceKind.rdp
         ? RdpStream(device!, render, endpoint: _tunnel?.endpoint)
         : Rfb(
             source!,
@@ -430,7 +435,7 @@ class Session {
           }
           _tunnel = tunnel;
         }
-        if (direct.kind == DeviceKind.rdp) {
+        if (direct.peer || direct.kind == DeviceKind.rdp) {
           await _receive(serial);
         } else {
           final socket = await VncConnection.open(direct);
@@ -570,6 +575,11 @@ class Session {
     _disconnect();
     active = false;
     control = false;
+    if (device?.peer == true) {
+      failure = 'The host ended the session. Check that hosting is still on.';
+      _changed();
+      return;
+    }
     if (viewOnly) {
       failure = 'Broadcast ended. Open a new invitation on the iPhone and update its password.';
       _changed();
@@ -661,6 +671,7 @@ class Session {
     if (!canSend) throw const Problem('Take control first.');
     if (device != null) {
       final stream = rfb!;
+      if (stream is PeerStream) return stream.transfer(text, media);
       if (media != null) {
         throw const Problem('This device supports text clipboard only.');
       }
@@ -729,6 +740,12 @@ class Session {
     _disconnect();
     // A Mac viewer owns its Flutter engine. Let the native worker release
     // its socket before that engine goes away.
+    if (stream is PeerStream) {
+      await stream.stopped.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+    }
     if (stream is RdpStream) {
       await stream.stopped.timeout(
         const Duration(seconds: 2),

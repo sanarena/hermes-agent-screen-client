@@ -103,6 +103,15 @@ extension _Options on _ViewerState {
     if (!session.canSend || transferring) return;
     transferring = true;
     try {
+      if (session.rfb case PeerStream stream) {
+        toast(
+          op == 'send'
+              ? 'Choose a destination on the host Mac.'
+              : 'Choose one file on the host Mac.',
+        );
+        if (await stream.files(op) && mounted) toast('Transfer complete');
+        return;
+      }
       if (op == 'folder') {
         await session.api.request(
           '/api/plugins/agent-screens/workspace',
@@ -248,7 +257,7 @@ extension _Options on _ViewerState {
                     prefs?.setBool('${pref}stats', v);
                   }),
                 ),
-                if (widget.server.device?.kind.viewOnly != true)
+                if (!session.viewOnly)
                   ListenableBuilder(
                     listenable: widget.server,
                     builder: (_, _) => SwitchListTile(
@@ -278,6 +287,20 @@ extension _Options on _ViewerState {
                     pad.scrollSpeed,
                     (v) => pad.scrollSpeed = v,
                   ),
+                ],
+                if (session.rfb is PeerStream &&
+                    (Platform.isMacOS || Platform.isIOS)) ...[
+                  const Divider(),
+                  for (final send in [true, false])
+                    ListTile(
+                      title: Text(send ? 'Send files' : 'Receive a file'),
+                      subtitle: const Text(
+                        'Requires approval on the Mac · 512 MiB per file',
+                      ),
+                      leading: Icon(send ? Icons.upload_file : Icons.download),
+                      enabled: session.canSend,
+                      onTap: () => Navigator.pop(c, send ? 'send' : 'receive'),
+                    ),
                 ],
                 if (!widget.server.direct) ...[
                   const Divider(),

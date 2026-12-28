@@ -1,0 +1,333 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+
+import 'direct.dart';
+import 'hermes.dart';
+import 'peer_signal.dart';
+import 'rfb.dart';
+import 'transfers.dart' show fileBridge, validRelativeName;
+
+class PeerStream extends DesktopStream {
+  PeerStream(this.device, super.frame);
+  final DirectDevice device;
+  final renderer = RTCVideoRenderer();
+  late final _signal = PeerSignal(device.address, device.fingerprint);
+  final _done = Completer<void>(), _stopped = Completer<void>();
+  Future<void> get stopped => _stopped.future;
+  RTCPeerConnection? _peer;
+  RTCDataChannel? _input;
+  MediaStreamTrack? _track;
+  String? _ticket;
+  bool allowControl = false, _local = false, _visible = true;
+  bool get _enabled => allowControl && _local && _visible && !_done.isCompleted;
+  Timer? _timer;
+  int _lastRate = 0, _bytes = 0, _frames = 0;
+  bool _polling = false;
+  void _send(List<dynamic> event) {
+    final input = _input;
+    if (input?.state != RTCDataChannelState.RTCDataChannelOpen ||
+        _done.isCompleted) {
+      return;
+    }
+    unawaited(
+      input!.send(RTCDataChannelMessage(jsonEncode(event))).catchError((_) {
+        close();
+      }),
+    );
+  }
+
+  void _update() {
+    _send(['enable', _enabled]);
+    _lastRate = 0;
+    _pace();
+  }
+
+  void _pace() {
+    final rate = _visible ? (meter?.limit ?? 60) : 1;
+    if (rate == _lastRate) return;
+    _lastRate = rate;
+    _send(['rate', rate]);
+  }
+
+  Future<void> _stats() async {
+    _pace();
+    if (_polling || !_visible) return;
+    _polling = true;
+    try {
+      for (final report in await _peer!.getStats()) {
+        if (report.type != 'inbound-rtp') continue;
+        final n = report.values['framesDecoded'],
+            b = report.values['bytesReceived'];
+        if (n is! num || b is! num) continue;
+        meter?.received(max(0, b.toInt() - _bytes));
+        for (int i = 0; i < min(180, n.toInt() - _frames); i++) {
+          meter?.frame();
+          meter?.painted();
+        }
+        _frames = n.toInt();
+        _bytes = b.toInt();
+      }
+    } catch (_) {
+      /* Stats are optional on older WebRTC builds. */
+    } finally {
+      _polling = false;
+    }
+  }
+
+  @override
+  set visible(bool value) {
+    _visible = value;
+    _update();
+  }
+
+  @override
+  void localPointer(bool local) {
+    _local = local;
+    _update();
+  }
+
+  @override
+  void close() {
+    if (_done.isCompleted) return;
+    _send(['close']);
+    _done.complete();
+    _timer?.cancel();
+    _signal.close();
+  }
+
+  void _resize() {
+    final w = renderer.videoWidth, h = renderer.videoHeight;
+    if (_done.isCompleted || w <= 0 || h <= 0 || width == w && height == h) {
+      return;
+    }
+    width = w;
+    height = h;
+    frame(Uint8List(0), w, h);
+  }
+
+  @override
+  Future<void> run({String? password}) async {
+    try {
+      if (password == null) throw const Problem('Pair with the host first.');
+      await renderer.initialize();
+      if (_done.isCompleted) return;
+      renderer.onFirstFrameRendered = _resize;
+      renderer.onResize = _resize;
+      final peer = _peer = await newPeer();
+      if (_done.isCompleted) return;
+      peer.onConnectionState = (s) {
+        if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+            s == RTCPeerConnectionState.RTCPeerConnectionStateClosed ||
+            s == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+          close();
+        }
+      };
+      peer.onTrack = (event) {
+        if (event.streams.isEmpty ||
+            _done.isCompleted ||
+            event.track.kind != 'video') {
+          return;
+        }
+        _track = event.track;
+        renderer.srcObject = event.streams.first;
+      };
+      final tx = await peer.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+      );
+      try {
+        final codecs = (await getRtpSenderCapabilities('video')).codecs;
+        if (codecs != null && codecs.any((c) => c.mimeType == 'video/H264')) {
+          await tx.setCodecPreferences([
+            ...codecs.where((c) => c.mimeType == 'video/H264'),
+            ...codecs.where((c) => c.mimeType != 'video/H264'),
+          ]);
+        }
+      } catch (_) {
+        /* Use the platform's default codec order. */
+      }
+      if (_done.isCompleted) return;
+      final channel = _input = await peer.createDataChannel(
+        'input',
+        RTCDataChannelInit()..ordered = true,
+      );
+      channel.onDataChannelState = (s) {
+        if (s == RTCDataChannelState.RTCDataChannelOpen) _update();
+        if (s == RTCDataChannelState.RTCDataChannelClosed) close();
+      };
+      // The plugin defaults to asking for audio even for a video-only session.
+      final offer = await localDescription(
+        peer,
+        await peer.createOffer(const {}),
+      );
+      if (_done.isCompleted) return;
+      final answer = await _signal.request('/connect', {
+        'sdp': offer,
+      }, token: password);
+      if (_done.isCompleted) return;
+      _ticket = answer['session'] as String;
+      allowControl = answer['control'] == true;
+      await peer.setRemoteDescription(
+        RTCSessionDescription(answer['sdp'] as String, 'answer'),
+      );
+      if (!_done.isCompleted) {
+        _timer = Timer.periodic(const Duration(seconds: 1), (_) => _stats());
+      }
+      await _done.future;
+      if (width == 0) {
+        throw const Problem(
+          'WebRTC disconnected before the first frame. Check your LAN or VPN.',
+        );
+      }
+    } finally {
+      close();
+      try {
+        await _input?.close();
+      } catch (_) {}
+      try {
+        await renderer.dispose();
+      } catch (_) {}
+      try {
+        await _peer?.close();
+        await _peer?.dispose();
+      } catch (_) {}
+      _stopped.complete();
+    }
+  }
+
+  Future<Uint8List?> preview() async {
+    final track = _track;
+    if (track == null || _done.isCompleted) return null;
+    // The plugin's default capture path is shared by all viewer windows.
+    final tmp = await Directory.systemTemp.createTemp('rtc-frame-');
+    try {
+      final file = File('${tmp.path}/preview.jpg');
+      await WebRTC.invokeMethod('captureFrame', {
+        'trackId': track.id,
+        'peerConnectionId': (track as dynamic).peerConnectionId,
+        'path': file.path,
+      }).timeout(const Duration(seconds: 4));
+      return await file.readAsBytes();
+    } finally {
+      await tmp.delete(recursive: true);
+    }
+  }
+
+  @override
+  void pointer(int x, int y, int buttons) {
+    if (_enabled) {
+      _send([
+        'pointer',
+        (x / max(1, width - 1)).clamp(0.0, 1.0),
+        (y / max(1, height - 1)).clamp(0.0, 1.0),
+        buttons,
+      ]);
+    }
+  }
+
+  @override
+  void key(int keysym, bool down) {
+    if (_enabled) _send(['key', keysym, down]);
+  }
+
+  @override
+  void chord(int code, List<int> modifiers) {
+    for (final m in modifiers) {
+      key(m, true);
+    }
+    key(code, true);
+    key(code, false);
+    for (final m in modifiers.reversed) {
+      key(m, false);
+    }
+  }
+
+  @override
+  void typeKeys(Iterable<int> keys) {
+    for (final code in keys) {
+      chord(code, const []);
+    }
+  }
+
+  @override
+  void sendClipboard(String text) {
+    unawaited(transfer(text, null).then<void>((_) {}).catchError((_) {}));
+  }
+
+  Future<Object?> transfer(String? text, Uint8List? media) async {
+    if (!_enabled) throw const Problem('Take control first.');
+    final data = media ?? (text == null ? null : utf8.encode(text));
+    if ((data?.length ?? 0) > maxMedia) {
+      throw const Problem('Clipboard too large.');
+    }
+    final res = await _signal.post(
+      data == null ? '/copy' : '/paste',
+      token: _ticket,
+      data: data,
+      type: media == null ? 'text' : 'media',
+    );
+    final content = await bounded(res, maxMedia);
+    if (data != null || !_enabled) return null;
+    final kind = res.headers.value('X-Kind');
+    if (kind == 'text') return utf8.decode(content);
+    if (kind == null) throw const Problem('Unknown clipboard format.');
+    return Media(kind, content);
+  }
+
+  Future<bool> files(String op) async {
+    if (!_enabled) return false;
+    if (op == 'send') {
+      final paths = await fileBridge.invokeListMethod<String>('pickFiles');
+      if (paths == null || paths.isEmpty) return false;
+      try {
+        for (final path in paths) {
+          if (!_enabled) return false;
+          final file = File(path);
+          final res = await _signal.post(
+            '/send',
+            token: _ticket,
+            file: file,
+            name: file.uri.pathSegments.last,
+          );
+          await bounded(res, 1024);
+        }
+      } finally {
+        if (Platform.isIOS) {
+          for (final path in paths) {
+            await File(path).delete();
+          }
+        }
+      }
+    } else {
+      final temp = Platform.isIOS
+          ? await Directory.systemTemp.createTemp('receive-')
+          : null;
+      try {
+        final folder =
+            temp?.path ?? await fileBridge.invokeMethod<String>('destination');
+        if (folder == null || !_enabled) return false;
+        final res = await _signal.post('/receive', token: _ticket);
+        final name = utf8.decode(
+          base64Url.decode(res.headers.value('X-Name') ?? ''),
+        );
+        if (!validRelativeName(name) || name.contains('/')) {
+          throw const Problem('Invalid file name.');
+        }
+        final file = File('$folder/$name');
+        await savePeerFile(file, res, res.contentLength, () => _enabled);
+        await fileBridge.invokeMethod(
+          Platform.isIOS ? 'export' : 'reveal',
+          file.path,
+        );
+      } finally {
+        await temp?.delete(recursive: true);
+      }
+    }
+    return true;
+  }
+}

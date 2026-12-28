@@ -1,7 +1,7 @@
 name: hermes_screens
 description: A native viewer for Hermes Agent Screens
 publish_to: none
-version: 1.4.1+25
+version: 1.5.0+26
 environment:
   sdk: ^3.13.0
 dependencies:
@@ -16,6 +16,8 @@ dependencies:
   ffi: ^2.2.0
   dartssh2: ^4.5.1
   xterm: ^4.0.0
+  flutter_webrtc: ^1.8.0
+  basic_utils: ^5.8.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -24,3 +26,4 @@ flutter:
   uses-material-design: true
   assets:
     - native/rdp/NOTICES.txt
+    - native/webrtc/NOTICES.txt

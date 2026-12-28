@@ -3,6 +3,9 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'ssh.dart';
+import 'host_panel.dart';
+import 'peer_host.dart';
+import 'peer_signal.dart';
 import 'ssh_viewer.dart';
 import 'transfers.dart' show fileBridge;
 import 'vnc_transport.dart';
@@ -293,6 +296,12 @@ class _HomeState extends State<Home> {
     setState(() => releaseRevision++);
   }
 
+  final hostService = PeerHost();
+  void openHost() => showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => HostPanel(hostService),
+  );
   PhoneShare? activeShare;
   bool sharingAppOnly = false;
 
@@ -332,6 +341,7 @@ class _HomeState extends State<Home> {
     onSelected: (key) async {
       if (key == 'manage') await manageConnections();
       if (key == 'share') await sharePhone();
+      if (key == 'host') openHost();
       if (key == 'setup') await setup();
       if (key == 'release') handBackAll();
       if (key == 'restore') {
@@ -370,6 +380,7 @@ class _HomeState extends State<Home> {
         checked: alerts,
         child: const Text('Agent attention alerts'),
       ),
+      if (canHostDesktop) PopupMenuItem(value: 'host', child: Text(hostTitle)),
       if (Platform.isIOS && activeShare == null)
         const PopupMenuItem(value: 'share', child: Text('Share my screen')),
       const PopupMenuItem(value: 'setup', child: Text('Agent Screen setup')),
@@ -441,6 +452,7 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    hostService.dispose();
     final share = activeShare;
     activeShare = null;
     share?.close();
@@ -824,6 +836,7 @@ class _HomeState extends State<Home> {
       color: bg,
       child: Column(
         children: [
+          if (canHostDesktop) HostingBar(hostService, openHost),
           if (activeShare case final share?)
             SharingBar(share: share, appOnly: sharingAppOnly),
           Expanded(
@@ -1018,6 +1031,14 @@ class _HomeState extends State<Home> {
                                 child: const Text('Add your first server'),
                               ),
                             ),
+                            if (canHostDesktop)
+                              Center(
+                                child: TextButton.icon(
+                                  onPressed: openHost,
+                                  icon: const Icon(Icons.screen_share_outlined),
+                                  label: Text(hostTitle),
+                                ),
+                              ),
                             if (Platform.isIOS && activeShare == null)
                               Center(
                                 child: TextButton.icon(
@@ -1116,6 +1137,12 @@ class _HomeState extends State<Home> {
             ],
           ),
         ),
+        if (canHostDesktop && !small)
+          IconButton(
+            tooltip: hostTitle,
+            onPressed: openHost,
+            icon: const Icon(Icons.screen_share_outlined),
+          ),
         if (servers > 0) ...[
           actions(),
           if (!small)
@@ -1705,6 +1732,8 @@ class _HomeState extends State<Home> {
                   ? 'Remember credentials'
                   : kind == DeviceKind.rdp
                   ? 'Remember password'
+                  : kind == DeviceKind.rtc
+                  ? 'Remember pairing'
                   : 'Remember VNC password',
             ),
           ),
@@ -1719,6 +1748,8 @@ class _HomeState extends State<Home> {
         ? [
             s.ssh
                 ? 'SSH · ${s.device!.username}'
+                : kind == DeviceKind.rtc
+                ? 'WebRTC'
                 : kind == DeviceKind.rdp
                 ? 'RDP'
                 : kind.viewOnly
@@ -2047,13 +2078,15 @@ class _LoginState extends State<Login> {
   String? pin, error;
   bool get rdp => kind == DeviceKind.rdp;
   bool get ssh => kind == DeviceKind.ssh;
-  bool get vnc => kind != null && !rdp && !ssh;
+  bool get peer => kind == DeviceKind.rtc;
+  bool get vnc => kind != null && !rdp && !ssh && !peer;
   late String transport = vnc ? widget.server?.url.scheme ?? 'vnc' : 'vnc';
   late String? via = widget.server?.device?.via;
   late bool keyAuth = widget.server?.device?.keyAuth ?? false;
   String? privateKey;
   bool get ve => vnc && transport == 'vencrypt';
-  bool get pinTransport => ssh || rdp || ve || (vnc && transport == 'wss');
+  bool get pinTransport =>
+      peer || ssh || rdp || ve || (vnc && transport == 'wss');
   bool get editing => widget.editing;
   Future<void> pickKey() async {
     setState(() {
@@ -2224,7 +2257,16 @@ class _LoginState extends State<Login> {
         }
         final keep = existing != null && sameAccount && secret.isEmpty;
         final interactive = rdp && username.isEmpty && secret.isEmpty;
-        if (rdp && !interactive) {
+        if (peer) {
+          if (!keep || !editing) {
+            if (secret.trim().isEmpty) {
+              throw const Problem(
+                'Enter the one-time pairing code from the host.',
+              );
+            }
+            secret = await PeerSignal.pair(url, fingerprint, secret);
+          }
+        } else if (rdp && !interactive) {
           rdpAccount(username);
           if ((!keep && secret.isEmpty) || secret.contains('\x00')) {
             throw const Problem('Enter the account password.');
@@ -2365,7 +2407,9 @@ class _LoginState extends State<Login> {
             children: [
               if (initial) ...[
                 DropdownButtonFormField<String>(
-                  initialValue: ssh
+                  initialValue: peer
+                      ? 'rtc'
+                      : ssh
                       ? 'ssh'
                       : rdp
                       ? 'rdp'
@@ -2378,6 +2422,10 @@ class _LoginState extends State<Login> {
                     const DropdownMenuItem(
                       value: 'hermes',
                       child: Text('Hermes Agent Screens'),
+                    ),
+                    const DropdownMenuItem(
+                      value: 'rtc',
+                      child: Text('Hermes Screens · WebRTC'),
                     ),
                     if (rdpAvailable)
                       const DropdownMenuItem(
@@ -2401,6 +2449,7 @@ class _LoginState extends State<Login> {
                       ? null
                       : (value) => setState(() {
                           kind = switch (value) {
+                            'rtc' => DeviceKind.rtc,
                             'rdp' => DeviceKind.rdp,
                             'vnc' => DeviceKind.mac,
                             'ssh' => DeviceKind.ssh,
@@ -2413,7 +2462,7 @@ class _LoginState extends State<Login> {
                           keyAuth = false;
                           password.clear();
                           error = null;
-                          remember = false;
+                          remember = peer;
                         }),
                 ),
                 const SizedBox(height: 16),
@@ -2426,7 +2475,9 @@ class _LoginState extends State<Login> {
                     ),
                     items: [
                       for (final k in DeviceKind.values)
-                        if (k != DeviceKind.rdp && k != DeviceKind.ssh)
+                        if (k != DeviceKind.rdp &&
+                            k != DeviceKind.ssh &&
+                            k != DeviceKind.rtc)
                           DropdownMenuItem(value: k, child: Text(k.label)),
                     ],
                     onChanged: busy
@@ -2436,7 +2487,7 @@ class _LoginState extends State<Login> {
                             via = null;
                             transport = "vnc";
                             password.clear();
-                            remember = false;
+                            remember = peer;
                             error = null;
                           }),
                   ),
@@ -2676,7 +2727,9 @@ class _LoginState extends State<Login> {
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: ssh && keyAuth
+                      labelText: peer
+                          ? "Pairing code"
+                          : ssh && keyAuth
                           ? "Key passphrase (optional)"
                           : ssh || (ve && user.text.trim().isNotEmpty) || rdp
                           ? 'Password'
@@ -2685,7 +2738,11 @@ class _LoginState extends State<Login> {
                           : 'VNC password',
                       suffixIcon: visibilityButton(),
                       helperMaxLines: 3,
-                      helperText: ssh && keyAuth
+                      helperText: peer
+                          ? (hasPassword
+                                ? "Leave blank to keep this pairing."
+                                : "Enter the one-time code from the host.")
+                          : ssh && keyAuth
                           ? null
                           : hasPassword
                           ? 'Leave blank to keep this account’s password.'
@@ -2708,6 +2765,8 @@ class _LoginState extends State<Login> {
                             ? 'Remember key and passphrase'
                             : ssh || rdp || ve
                             ? 'Remember password'
+                            : kind == DeviceKind.rtc
+                            ? 'Remember pairing'
                             : 'Remember VNC password',
                       ),
                       subtitle: Text(

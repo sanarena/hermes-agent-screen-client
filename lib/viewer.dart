@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'desktop_cursor.dart';
 import 'direct.dart';
 import 'remote_cursor.dart';
+import 'peer_stream.dart';
 import 'rfb.dart' show CursorShape;
 import 'hermes.dart';
 import 'library.dart';
@@ -348,7 +349,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             swapButtons: () => widget.server.swapsButtons(widget.name),
           )
           ..showPointer = mobile
-          ..positionOnTouch = widget.server.device?.kind == DeviceKind.mac;
+          ..positionOnTouch =
+              widget.server.device?.kind == DeviceKind.mac ||
+              widget.server.device?.peer == true;
     session = Session(
       widget.server.api,
       widget.server.gateway,
@@ -381,6 +384,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     unawaited(settings());
     pulse = Timer.periodic(const Duration(seconds: 1), (_) {
       session.meter.sample();
+      if (session.active && session.rfb is PeerStream) {
+        unawaited(peerPreview(session.rfb as PeerStream));
+      }
       if (session.active &&
           widget.selected &&
           visible &&
@@ -490,7 +496,61 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     }
   }
 
+  final _previewAge = Stopwatch();
+  bool _grabbing = false;
+  Future<void> peerPreview(PeerStream source) async {
+    if (_grabbing ||
+        leaving ||
+        !appActive && mobile ||
+        widget.thumbnail == null && widget.libraryPreview == null) {
+      return;
+    }
+    final seconds = Processor.local.load.limit <= 30
+        ? 18
+        : widget.libraryVisible || widget.thumbnail != null
+        ? 5
+        : 15;
+    if (_previewAge.isRunning && _previewAge.elapsed.inSeconds < seconds) {
+      return;
+    }
+    _grabbing = true;
+    _previewAge
+      ..reset()
+      ..start();
+    try {
+      final bytes = await source.preview();
+      if (bytes == null || !mounted || leaving) return;
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: source.width.clamp(1, 1200),
+      );
+      try {
+        final still = (await codec.getNextFrame()).image;
+        if (!mounted || leaving || session.rfb != source) {
+          still.dispose();
+          return;
+        }
+        final old = image.value;
+        image.value = DesktopFrame(source, still, {});
+        latestFrame = DateTime.now();
+        scheduleCard(immediate: old?.owner != source);
+        scheduleSnapshot();
+        old?.dispose();
+      } finally {
+        codec.dispose();
+      }
+    } catch (_) {
+      /* Keep the last preview if no new video frame arrived. */
+    } finally {
+      _grabbing = false;
+    }
+  }
+
   void frame(Uint8List bytes, int w, int h) {
+    if (mounted && !leaving && session.rfb is PeerStream) {
+      setState(() {});
+      return;
+    }
     if (!mounted || leaving) return;
     if (decoding) {
       pending = true;
@@ -643,7 +703,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         toast('Copied to this device');
       } else {
         Uint8List? media;
-        if (!widget.server.direct &&
+        if ((!widget.server.direct || widget.server.device?.peer == true) &&
             text == null &&
             (Platform.isMacOS || Platform.isIOS)) {
           try {
@@ -802,10 +862,13 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   int mask(int b) => (b & 1) | ((b & 2) << 1) | ((b & 4) >> 1);
 
-  Widget surface(DesktopFrame img) => LayoutBuilder(
+  Widget surface(DesktopFrame? img, {PeerStream? peer}) => LayoutBuilder(
     builder: (_, box) {
       pad.layout(
-        Size(img.width.toDouble(), img.height.toDouble()),
+        Size(
+          (peer?.width ?? img!.width).toDouble(),
+          (peer?.height ?? img!.height).toDouble(),
+        ),
         box.biggest,
       );
       final zoomed = session.canSend && pad.zoom > 1;
@@ -862,9 +925,28 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           fit: StackFit.expand,
           children: [
             RepaintBoundary(
-              child: CustomPaint(painter: ScreenPainter(img, pad)),
+              child: peer == null
+                  ? CustomPaint(painter: ScreenPainter(img!, pad))
+                  : ListenableBuilder(
+                      listenable: pad.camera,
+                      builder: (_, _) => Stack(
+                        clipBehavior: Clip.hardEdge,
+                        children: [
+                          if (peer.renderer.textureId case final id?)
+                            Positioned.fromRect(
+                              rect: pad.destination,
+                              child: Texture(
+                                textureId: id,
+                                filterQuality: FilterQuality.low,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
             ),
-            if (session.canSend && (mobile || zoomed || foreground))
+            if (peer == null &&
+                session.canSend &&
+                (mobile || zoomed || foreground))
               RemoteCursorLayer(
                 cursor: cursor,
                 pad: pad,
@@ -874,7 +956,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         ),
       );
       if (Platform.isMacOS && widget.onClose == null) {
-        return DesktopCursor(zoomed: zoomed, child: canvas);
+        return DesktopCursor(
+          zoomed: zoomed || peer != null && session.canSend,
+          child: canvas,
+        );
       }
       return MouseRegion(
         cursor: zoomed ? SystemMouseCursors.none : SystemMouseCursors.basic,
@@ -905,7 +990,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         : s.control
         ? 'Hand back'
         : 'Take over';
-    final format = s.viewOnly
+    final format = s.rfb is PeerStream
+        ? "WebRTC"
+        : s.viewOnly
         ? 'JPEG'
         : s.meter.reduced
         ? '16 bit'
@@ -1064,6 +1151,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 ),
                               ),
                             )
+                          : s.rfb is PeerStream
+                          ? surface(null, peer: s.rfb as PeerStream)
                           : RepaintBoundary(
                               child: ValueListenableBuilder(
                                 valueListenable: image,

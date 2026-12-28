@@ -7,6 +7,10 @@ import 'package:pointycastle/block/des_base.dart';
 import 'hermes.dart';
 
 enum DeviceKind {
+  rtc(
+    'WebRTC',
+    'On the remote desktop, open Hermes Screens → Host this Mac or Host this computer. Compare the fingerprint and enter the pairing code.',
+  ),
   ssh(
     'SSH',
     'Open a terminal and transfer files using SFTP. Verify the host key fingerprint with the administrator before signing in.',
@@ -39,7 +43,9 @@ enum DeviceKind {
   const DeviceKind(this.label, this.guide);
   final String label, guide;
   bool get viewOnly => this == ios;
-  int get port => this == ssh
+  int get port => this == rtc
+      ? 5943
+      : this == ssh
       ? 22
       : this == rdp
       ? 3389
@@ -52,7 +58,9 @@ Uri deviceAddress(String input, DeviceKind kind) {
   final text = input.trim();
   final rdp = kind == DeviceKind.rdp;
   final ssh = kind == DeviceKind.ssh;
-  final scheme = ssh
+  final scheme = kind == DeviceKind.rtc
+      ? 'rtc'
+      : ssh
       ? 'ssh'
       : rdp
       ? 'rdp'
@@ -60,7 +68,7 @@ Uri deviceAddress(String input, DeviceKind kind) {
   final u = Uri.tryParse(text.contains('://') ? text : '$scheme://$text');
   if (RegExp(r':0*/?$').hasMatch(text) ||
       u == null ||
-      (rdp || ssh
+      (rdp || ssh || kind == DeviceKind.rtc
           ? u.scheme != scheme
           : !['vnc', 'vncs', 'vencrypt', 'wss'].contains(u.scheme)) ||
       u.host.isEmpty ||
@@ -70,6 +78,9 @@ Uri deviceAddress(String input, DeviceKind kind) {
       (u.scheme != 'wss' && !['', '/'].contains(u.path)) ||
       u.host.contains('%') ||
       (u.hasPort && (u.port < 1 || u.port > 65535))) {
+    if (kind == DeviceKind.rtc) {
+      throw const Problem('Enter the address shown on the host.');
+    }
     if (ssh) {
       throw const Problem('Enter an SSH hostname or IP and optional port.');
     }
@@ -118,6 +129,7 @@ class DirectDevice {
   bool keyAuth;
   final String? via;
   DirectDevice? gateway;
+  bool get peer => kind == DeviceKind.rtc;
   bool get ssh => kind == DeviceKind.ssh;
   Map<String, dynamic> gatewayParams() => {
     'address': address.toString(),

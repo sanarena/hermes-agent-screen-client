@@ -92,6 +92,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   }
   private var subscribed = false
   private var swapButtons = false
+  private var screenHost: MacScreenHost?
   private static var tabOrder = [String]()
   private static var previews = true
   private static var enabled: Bool {
@@ -179,6 +180,14 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     tabbingMode = .disallowed
     RegisterGeneratedPlugins(registry: controller)
     let messenger = controller.engine.binaryMessenger
+    if self === Self.library {
+      screenHost = MacScreenHost(messenger)
+      screenHost?.onStatus = { [weak self] status in
+        let button = self?.statusItem?.button
+        button?.toolTip = status ?? "Hermes Screens"
+        button?.contentTintColor = status == nil ? nil : .systemOrange
+      }
+    }
     keys = FlutterMethodChannel(name: "dev.hermesscreens/keys", binaryMessenger: messenger)
     keys.setMethodCallHandler { [weak self] call, result in
       let enabled = call.arguments as? Bool ?? false
@@ -661,6 +670,7 @@ extension MainFlutterWindow: NSMenuDelegate {
       windows.invokeMethod("favorite", arguments: id)
     }
   }
+  @objc private func stopHosting() { screenHost?.stop() }
   @objc private func releaseScreens() { Self.handBackAll() }
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
@@ -671,6 +681,11 @@ extension MainFlutterWindow: NSMenuDelegate {
       return row
     }
     _ = add(hotKey == nil ? "Find a screen" : "Find a screen     ⌃⌥H", #selector(showLibrary))
+    if let status = screenHost?.status {
+      menu.addItem(.separator())
+      _ = add(status, #selector(showLibrary))
+      _ = add("Stop hosting", #selector(stopHosting))
+    }
     if !Self.tabOrder.isEmpty {
       menu.addItem(.separator())
       for (i, id) in Self.tabOrder.enumerated() {
@@ -697,5 +712,253 @@ extension MainFlutterWindow: NSMenuDelegate {
     menu.addItem(
       withTitle: "Quit Hermes Screens", action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q")
+  }
+}
+// Only the library engine can host. Release all held inputs on session loss.
+final class MacScreenHost {
+  private let channel: FlutterMethodChannel
+  var onStatus: ((String?) -> Void)?
+  private(set) var status: String? { didSet { onStatus?(status) } }
+  private var armed = false
+  private var held = Set<Int>()
+  private var buttons = 0
+  private var last = CGPoint.zero
+  private var previousClick: (Int, CGPoint, TimeInterval, Int)?
+  private var observers = [NSObjectProtocol]()
+
+  init(_ messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "dev.hermesscreens/host", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
+    for name in [
+      NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification,
+      NSWorkspace.screensDidSleepNotification,
+    ] {
+      observers.append(
+        NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main)
+        { [weak self] _ in self?.stop() })
+    }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(stop), name: NSApplication.willTerminateNotification, object: nil)
+    DistributedNotificationCenter.default().addObserver(
+      self, selector: #selector(stop), name: NSNotification.Name("com.apple.screenIsLocked"),
+      object: nil)
+  }
+  deinit {
+    for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+    DistributedNotificationCenter.default().removeObserver(self)
+    NotificationCenter.default.removeObserver(self)
+  }
+  @objc func stop() {
+    status = nil
+    releaseInput()
+    armed = false
+    channel.invokeMethod("stop", arguments: nil)
+  }
+  private let error = FlutterError(
+    code: "access", message: "Remote control is unavailable.", details: nil)
+  private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    switch call.method {
+    case "status":
+      status = call.arguments as? String
+    case "authorize":
+      let requested = call.arguments as? Bool == true
+      let screen = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+      let input =
+        requested && screen && (CGPreflightPostEventAccess() || CGRequestPostEventAccess())
+      result(["screen": screen, "input": input])
+      return
+    case "arm":
+      guard status != nil && CGPreflightPostEventAccess() && CGPreflightScreenCaptureAccess() else {
+        result(error)
+        return
+      }
+      armed = true
+    case "disarm", "release":
+      releaseInput()
+      if call.method == "disarm" { armed = false }
+    default:
+      guard armed else {
+        result(error)
+        return
+      }
+      switch call.method {
+      case "input":
+        if let a = call.arguments as? [Any], let op = a.first as? String {
+          if op == "pointer", a.count == 4, let x = a[1] as? Double, let y = a[2] as? Double,
+            let b = a[3] as? Int, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y),
+            (0...127).contains(b)
+          {
+            let frame = CGDisplayBounds(CGMainDisplayID())
+            pointer(
+              CGPoint(
+                x: frame.minX + x * (frame.width - 1), y: frame.minY + y * (frame.height - 1)), b)
+          } else if op == "key", a.count == 3, let code = a[1] as? Int, let down = a[2] as? Bool {
+            key(code, down)
+          }
+        }
+      case "shortcut":
+        let k: CGKeyCode = call.arguments as? String == "c" ? 8 : 9
+        for down in [true, false] {
+          let event = CGEvent(keyboardEventSource: nil, virtualKey: k, keyDown: down)
+          event?.flags = .maskCommand
+          event?.post(tap: .cghidEventTap)
+        }
+      case "copied":
+        let board = NSPasteboard.general
+        ScreenClipboard.handle(
+          FlutterMethodCall(methodName: "readMedia", arguments: nil),
+          { value in
+            if let bytes = value as? FlutterStandardTypedData, let kind = Self.mediaType(bytes.data)
+            {
+              result(["kind": kind, "bytes": bytes])
+            } else if let text = board.string(forType: .string),
+              text.utf8.count <= ScreenClipboard.limit
+            {
+              result(["kind": "text", "bytes": FlutterStandardTypedData(bytes: Data(text.utf8))])
+            } else {
+              result(nil)
+            }
+          }, board)
+        return
+      case "pasteMedia":
+        guard let bytes = call.arguments as? FlutterStandardTypedData,
+          let kind = Self.mediaType(bytes.data)
+        else {
+          result(error)
+          return
+        }
+        ScreenClipboard.handle(
+          FlutterMethodCall(methodName: "writeMedia", arguments: ["kind": kind, "bytes": bytes]),
+          result, .general)
+        return
+      default:
+        result(FlutterMethodNotImplemented)
+        return
+      }
+    }
+    result(nil)
+  }
+  private static func mediaType(_ data: Data) -> String? {
+    let a = Array(data.prefix(12))
+    guard a.count >= 12 else { return nil }
+    if a.starts(with: [137, 80, 78, 71]) { return "png" }
+    if a.starts(with: [255, 216, 255]) { return "jpg" }
+    if a.starts(with: "GIF8".utf8) { return "gif" }
+    if a.starts(with: "RIFF".utf8) {
+      if a[8...].starts(with: "WEBP".utf8) { return "webp" }
+      if a[8...].starts(with: "WAVE".utf8) { return "wav" }
+    }
+    if a[4...].starts(with: "ftyp".utf8) {
+      if a[8...].starts(with: "qt".utf8) { return "mov" }
+      if a[8...].starts(with: "M4A".utf8) { return "m4a" }
+      return "mp4"
+    }
+    if a.starts(with: "ID3".utf8) || (a[0] == 255 && a[1] & 224 == 224) { return "mp3" }
+    return nil
+  }
+  private func releaseInput() {
+    if buttons != 0 { pointer(last, 0) }
+    for code in Array(held) { key(code, false) }
+    previousClick = nil
+  }
+  private var flags: CGEventFlags {
+    var f = CGEventFlags()
+    for c in held {
+      switch c {
+      case 0xffe1, 0xffe2: f.insert(.maskShift)
+      case 0xffe3, 0xffe4: f.insert(.maskControl)
+      case 0xffe9, 0xffea: f.insert(.maskAlternate)
+      case 0xffeb, 0xffec: f.insert(.maskCommand)
+      default: break
+      }
+    }
+    return f
+  }
+  private func pointer(_ position: CGPoint, _ mask: Int) {
+    let specs: [(Int, CGMouseButton, CGEventType, CGEventType, CGEventType)] = [
+      (1, .left, .leftMouseDown, .leftMouseUp, .leftMouseDragged),
+      (4, .right, .rightMouseDown, .rightMouseUp, .rightMouseDragged),
+      (2, .center, .otherMouseDown, .otherMouseUp, .otherMouseDragged),
+    ]
+    func post(_ type: CGEventType, _ button: CGMouseButton, _ count: Int) {
+      let e = CGEvent(
+        mouseEventSource: nil, mouseType: type, mouseCursorPosition: position, mouseButton: button)
+      e?.flags = flags
+      if count > 0 { e?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
+      e?.post(tap: .cghidEventTap)
+    }
+    if position != last {
+      if let spec = specs.first(where: { buttons & $0.0 != 0 }) {
+        post(spec.4, spec.1, previousClick?.3 ?? 1)
+      } else {
+        post(.mouseMoved, .left, 0)
+      }
+      last = position
+    }
+    for (bit, button, down, up, _) in specs where (buttons ^ mask) & bit != 0 {
+      if mask & bit != 0 {
+        let now = ProcessInfo.processInfo.systemUptime
+        var n = 1
+        if let prior = previousClick, prior.0 == bit, now - prior.2 < NSEvent.doubleClickInterval,
+          hypot(position.x - prior.1.x, position.y - prior.1.y) < 5
+        {
+          n = min(3, prior.3 + 1)
+        }
+        previousClick = (bit, position, now, n)
+        post(down, button, n)
+      } else {
+        post(up, button, previousClick?.3 ?? 1)
+      }
+    }
+    buttons = mask & 7
+    if mask & 120 != 0 {
+      let v: Int32 = mask & 8 != 0 ? 1 : mask & 16 != 0 ? -1 : 0
+      let h: Int32 = mask & 32 != 0 ? 1 : mask & 64 != 0 ? -1 : 0
+      let e = CGEvent(
+        scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: v, wheel2: h, wheel3: 0)
+      e?.flags = flags
+      e?.post(tap: .cghidEventTap)
+    }
+  }
+  private static let codes: [Int: CGKeyCode] = {
+    var keys: [Int: CGKeyCode] = [
+      0xff08: 51, 0xff09: 48, 0xff0d: 36, 0xff1b: 53, 0xffff: 117, 0xff50: 115, 0xff51: 123,
+      0xff52: 126, 0xff53: 124, 0xff54: 125, 0xff55: 116, 0xff56: 121, 0xff57: 119, 0xffe1: 56,
+      0xffe2: 60, 0xffe3: 59, 0xffe4: 62, 0xffe9: 58, 0xffea: 61, 0xffeb: 55, 0xffec: 54,
+      0xff8d: 76, 32: 49, 96: 50,
+    ]
+    let fn: [CGKeyCode] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+    for (i, key) in fn.enumerated() { keys[0xffbe + i] = key }
+    for (i, s) in "asdfhgzxcv_bqwerty123465=97-80]ou[ip_lj'k;\\,/nm.".unicodeScalars.enumerated()
+    where s.value != 95 {
+      keys[Int(s.value)] = CGKeyCode(i)
+    }
+    return keys
+  }()
+  private func key(_ code: Int, _ down: Bool) {
+    guard code >= 0, code <= 0x0110_ffff else { return }
+    if down {
+      if held.count >= 128 { return }
+      held.insert(code)
+    } else if held.remove(code) == nil {
+      return
+    }
+    let normalized = (65...90).contains(code) ? code + 32 : code
+    let physical = Self.codes[normalized]
+    let scalar = Unicode.Scalar(code & 0x00ff_ffff)
+    if physical == nil && (code < 32 || (0xff00...0xffff).contains(code) || scalar == nil) {
+      return
+    }
+    guard let e = CGEvent(keyboardEventSource: nil, virtualKey: physical ?? 0, keyDown: down) else {
+      return
+    }
+    e.flags = flags
+    if let scalar, code < 0xff00 || code >= 0x1000000,
+      flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
+    {
+      let chars = Array(String(scalar).utf16)
+      e.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: chars)
+    }
+    e.post(tap: .cghidEventTap)
   }
 }
