@@ -10,6 +10,10 @@ On Mac, iPhone or iPad, choose **Add server → RDP · Windows / xrdp**. Enter t
 2. Select **Continue**. Compare the displayed SHA-256 certificate fingerprint with the one supplied by the administrator through a trusted channel. Cancel if you cannot verify it.
 3. Enter your username, `DOMAIN\user` or `user@domain` and your account password. **Remember password** is optional and uses Keychain. Select **Save & connect**. The app checks the pinned certificate on every connection. If it changes, verify the replacement before removing and adding the server again.
 
+**Sign-in method** defaults to **Automatic (prefer NLA)**. If the host accepts TLS without requiring Network Level Authentication (NLA), you can choose **Password over TLS** to sign in from the app or **Windows sign-in screen** to enter credentials on the remote desktop. Each mode checks the pinned certificate. The app never retries a failed password with another sign-in method.
+
+To change an existing connection, select **… → RDP sign-in**, save the change, then close and reopen its viewer. Leaving the password blank keeps the saved password for the same username.
+
 The [FreeRDP](https://github.com/FreeRDP/FreeRDP) client connects directly inside the viewer. It supports TLS, password-based NLA, the app’s keyboard and touchpad, open-screen switching, and Unicode text clipboard when the host permits it. The initial desktop request is 1600 × 1000. Remote Desktop can start a separate desktop or lock the physical console according to the host configuration. Watch mode suppresses local input but still starts an RDP login.
 
 This first RDP integration covers macOS and physical iOS devices. It excludes RD Gateway, Microsoft Entra web sign-in, smart cards, audio, drives and file or image redirection. Windows, Linux and Android clients still offer Hermes and VNC.

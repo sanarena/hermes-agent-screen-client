@@ -41,6 +41,32 @@ class Server extends ChangeNotifier {
     if (!removed) notifyListeners();
   }
 
+  Future<void> configureRdp(
+    RdpSignIn method,
+    String username,
+    String password, {
+    required bool remember,
+  }) async {
+    final d = device!;
+    if (d.kind != DeviceKind.rdp) throw StateError('Expected RDP');
+    if (method != RdpSignIn.windowsScreen) {
+      // A blank field preserves an existing password only for the same account.
+      final reuse = password.isEmpty && username == d.username;
+      final value = reuse ? d.password : password;
+      if (value == null || value.isEmpty || value.contains('\x00')) {
+        throw const Problem('Enter the account password.');
+      }
+      if (!reuse || remember != remembersPassword) {
+        await unlockDevice(value, remember: remember);
+      }
+      d.username = username;
+    }
+    d.signIn = method;
+    locked = false;
+    cache();
+    notifyListeners();
+  }
+
   final Uri url;
   final String pin;
   final Map<String, String> names;
@@ -107,7 +133,7 @@ class Server extends ChangeNotifier {
     api = Hermes(url, pin, {}, _save);
     if (direct) {
       names[desktop] = label;
-      locked = device!.password == null;
+      locked = !device!.interactive && device!.password == null;
       fresh = true;
     }
   }
@@ -115,7 +141,10 @@ class Server extends ChangeNotifier {
     'label': label,
     'url': endpoint,
     if (direct) 'device': device!.kind.name,
-    if (device?.kind == DeviceKind.rdp) 'username': device!.username,
+    if (device?.kind == DeviceKind.rdp) ...{
+      'username': device!.username,
+      'rdpSignIn': device!.signIn.name,
+    },
     'pin': pin,
     'names': names,
     'running': running.toList(),
@@ -126,7 +155,10 @@ class Server extends ChangeNotifier {
       if (!device!.kind.viewOnly) {
         try {
           final saved = await storage.read(key: key);
-          if (!removed && locked && saved != null && saved.isNotEmpty) {
+          if (!removed &&
+              (locked || device!.interactive) &&
+              saved != null &&
+              saved.isNotEmpty) {
             device!.password = saved;
             remembersPassword = true;
             locked = false;
@@ -393,6 +425,7 @@ class Library extends ChangeNotifier {
                   kind,
                   deviceAddress(uri.toString(), kind),
                   username: data['username'] ?? '',
+                  signIn: RdpSignIn.saved(data['rdpSignIn']),
                   fingerprint: data['pin'],
                 ),
         );

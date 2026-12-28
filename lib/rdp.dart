@@ -20,8 +20,8 @@ typedef _Text = Pointer<Utf8>;
 typedef _Handle = Pointer<Void>;
 final _open = _lib
     .lookupFunction<
-      _Handle Function(_Text, Int32, _Text, _Text, _Text, _Text),
-      _Handle Function(_Text, int, _Text, _Text, _Text, _Text)
+      _Handle Function(_Text, Int32, _Text, _Text, _Text, _Text, Int32),
+      _Handle Function(_Text, int, _Text, _Text, _Text, _Text, int)
     >('hs_open');
 final _error = _lib
     .lookupFunction<_Text Function(_Handle), _Text Function(_Handle)>(
@@ -60,31 +60,39 @@ final _paste = _lib
   return (parts.length == 2 ? parts.first : '', parts.last);
 }
 
-_Handle _start(Uri uri, String account, String password, String pin) =>
-    using((arena) {
-      final (domain, user) = rdpAccount(account);
-      _Text utf(String v) => v.toNativeUtf8(allocator: arena);
-      final secret = utf(password);
-      try {
-        return _open(
-          utf(uri.host),
-          uri.port,
-          utf(user),
-          utf(domain),
-          secret,
-          utf(pin),
-        );
-      } finally {
-        final n = secret.length;
-        secret.cast<Uint8>().asTypedList(n).fillRange(0, n, 0);
-      }
-    });
+_Handle _start(
+  Uri uri,
+  String account,
+  String password,
+  String pin,
+  RdpSignIn method,
+) => using((arena) {
+  final (domain, user) = method == RdpSignIn.windowsScreen
+      ? ('', '')
+      : rdpAccount(account);
+  _Text utf(String v) => v.toNativeUtf8(allocator: arena);
+  final secret = utf(password);
+  try {
+    return _open(
+      utf(uri.host),
+      uri.port,
+      utf(user),
+      utf(domain),
+      secret,
+      utf(pin),
+      method.id,
+    );
+  } finally {
+    final n = secret.length;
+    secret.cast<Uint8>().asTypedList(n).fillRange(0, n, 0);
+  }
+});
 
 // Probe without sending the user's credentials. The native verification
 // callback always rejects an empty pin before authentication can start.
 Future<String> inspectRdp(Uri uri) => Isolate.run(() {
   if (!rdpAvailable) throw const Problem('RDP is unavailable in this build.');
-  final handle = _start(uri, 'guest', '', '');
+  final handle = _start(uri, 'guest', '', '', RdpSignIn.automatic);
   try {
     final result = _error(handle);
     final value = result == nullptr ? '' : result.toDartString();
@@ -171,6 +179,7 @@ typedef _Config = ({
   String account,
   String password,
   String pin,
+  RdpSignIn signIn,
   SendPort results,
 });
 Future<void> _worker(_Config config) async {
@@ -181,7 +190,13 @@ Future<void> _worker(_Config config) async {
   final buf = calloc<Pointer<Uint8>>();
   _Handle h = nullptr;
   try {
-    h = _start(config.uri, config.account, config.password, config.pin);
+    h = _start(
+      config.uri,
+      config.account,
+      config.password,
+      config.pin,
+      config.signIn,
+    );
     final err = _error(h);
     if (err != nullptr) {
       port.send(err.toDartString());
@@ -321,9 +336,11 @@ class RdpStream extends DesktopStream {
       _run(password).whenComplete(_stopped.complete);
   Future<void> _run(String? password) async {
     if (!rdpAvailable) throw const Problem('RDP is unavailable in this build.');
-    if (password == null ||
-        password.isEmpty ||
-        password.contains('\x00') ||
+    final interactive = device.interactive;
+    if ((!interactive &&
+            (password == null ||
+                password.isEmpty ||
+                password.contains('\x00'))) ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(device.fingerprint)) {
       throw const Problem('Verify the RDP certificate and login first.');
     }
@@ -331,8 +348,9 @@ class RdpStream extends DesktopStream {
     try {
       await Isolate.spawn(_worker, (
         uri: device.address,
-        account: device.username,
-        password: password,
+        account: interactive ? '' : device.username,
+        password: interactive ? '' : password!,
+        signIn: device.signIn,
         pin: device.fingerprint,
         results: messages.sendPort,
       ), onExit: messages.sendPort);

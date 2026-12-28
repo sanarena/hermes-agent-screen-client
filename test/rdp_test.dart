@@ -89,11 +89,137 @@ void main() {
     expect(restored.locked, isFalse);
   });
 
+  test(
+    'Existing profiles keep automatic negotiation until explicitly edited',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final uri = deviceAddress('test.invalid', DeviceKind.rdp);
+      final server = Library(prefs).add(
+        'Desk',
+        uri,
+        'a' * 64,
+        device: DirectDevice(
+          DeviceKind.rdp,
+          uri,
+          username: r'AzureAD\shortname',
+          fingerprint: 'a' * 64,
+        ),
+      );
+      await server.unlockDevice('private-value', remember: true);
+      expect(RdpSignIn.saved(null), RdpSignIn.automatic);
+      expect(RdpSignIn.saved('unknown'), RdpSignIn.automatic);
+      await server.configureRdp(
+        RdpSignIn.tlsPassword,
+        r'AzureAD\shortname',
+        '',
+        remember: true,
+      );
+      final restored = Library(prefs).servers.single;
+      await restored.restoringPassword;
+      expect(restored.device!.signIn, RdpSignIn.tlsPassword);
+      expect(restored.device!.password, 'private-value');
+      expect(prefs.getString('servers'), isNot(contains('private-value')));
+      await expectLater(
+        restored.configureRdp(
+          RdpSignIn.tlsPassword,
+          'another',
+          '',
+          remember: true,
+        ),
+        throwsA(isA<Problem>()),
+      );
+      expect(restored.device!.username, r'AzureAD\shortname');
+      await restored.configureRdp(
+        RdpSignIn.windowsScreen,
+        '',
+        '',
+        remember: false,
+      );
+      final screen = Library(prefs).servers.single;
+      await screen.restoringPassword;
+      expect(screen.locked, false);
+      expect(screen.device!.interactive, true);
+      expect(screen.remembersPassword, true);
+    },
+  );
+
+  testWidgets(
+    'Edit a saved RDP sign-in without re-entering the same password',
+    (t) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final library = Library(await SharedPreferences.getInstance());
+      final uri = deviceAddress('test.invalid', DeviceKind.rdp);
+      final server = library.add(
+        'Desk',
+        uri,
+        'a' * 64,
+        device: DirectDevice(
+          DeviceKind.rdp,
+          uri,
+          username: r'AzureAD\shortname',
+          fingerprint: 'a' * 64,
+        ),
+      );
+      await server.unlockDevice('private-value', remember: true);
+      await t.pumpWidget(Screens(library));
+      await t.pumpAndSettle();
+      for (final action in [
+        'Device options',
+        'RDP sign-in',
+        'Automatic (prefer NLA)',
+        'Password over TLS',
+        'Save',
+      ]) {
+        final target = action == 'Device options'
+            ? find.byTooltip(action)
+            : find.text(action).last;
+        await t.ensureVisible(target);
+        await t.tap(target);
+        await t.pumpAndSettle();
+      }
+      expect(server.device!.signIn, RdpSignIn.tlsPassword);
+      expect(server.device!.password, 'private-value');
+      await t.pumpWidget(const SizedBox());
+    },
+  );
   // Optional real FreeRDP Sample server on loopback. Supply the test bridge
   // path and fixture port with --dart-define when running this suite.
   const port = int.fromEnvironment('RDP_LOOPBACK_PORT');
   if (port == 0) return;
   final uri = deviceAddress('127.0.0.1:$port', DeviceKind.rdp);
+  test(
+    'Pinned TLS modes work with a domain logon and an interactive logon',
+    () async {
+      final pin = await inspectRdp(uri);
+      for (final method in [RdpSignIn.tlsPassword, RdpSignIn.windowsScreen]) {
+        final device = DirectDevice(
+          DeviceKind.rdp,
+          uri,
+          username: r'AzureAD\shortname',
+          password: 'test-value',
+          fingerprint: pin,
+          signIn: method,
+        );
+        final session = Session(
+          Hermes(uri, pin, {}, (_) async {}),
+          () => throw StateError('unexpected gateway'),
+          'desktop',
+          (_, _, _) {},
+          () {},
+          device: device,
+        );
+        try {
+          await session.connect();
+          expect(session.canSend, isTrue, reason: session.failure);
+        } finally {
+          await session.close();
+        }
+      }
+    },
+  );
   test('Live RDP rejects a changed certificate and delivers the desktop and input updates', () async {
     final pin = await inspectRdp(uri);
     expect(pin.length, 64);

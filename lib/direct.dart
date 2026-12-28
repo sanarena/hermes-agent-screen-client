@@ -69,17 +69,36 @@ Uri deviceAddress(String input, DeviceKind kind) {
   );
 }
 
+// The numeric IDs form part of the native bridge ABI. Saved profiles use names.
+enum RdpSignIn {
+  automatic(0, 'Automatic (prefer NLA)'),
+  tlsPassword(1, 'Password over TLS'),
+  windowsScreen(2, 'Windows sign-in screen');
+
+  const RdpSignIn(this.id, this.label);
+  final int id;
+  final String label;
+
+  static RdpSignIn saved(Object? name) =>
+      values.where((v) => v.name == name).firstOrNull ?? automatic;
+}
+
 class DirectDevice {
   final DeviceKind kind;
   final Uri address;
   String? password;
-  final String username, fingerprint;
+  String username;
+  final String fingerprint;
+  RdpSignIn signIn;
+  bool get interactive =>
+      kind == DeviceKind.rdp && signIn == RdpSignIn.windowsScreen;
   DirectDevice(
     this.kind,
     this.address, {
     this.password,
     this.username = '',
     this.fingerprint = '',
+    this.signIn = RdpSignIn.automatic,
   });
 
   Future<Socket> connect() async {

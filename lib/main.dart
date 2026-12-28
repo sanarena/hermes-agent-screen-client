@@ -45,6 +45,7 @@ Future<void> main() async {
                 Uri.parse(item['url']),
                 password: item['devicePassword'],
                 username: item['deviceUser'] ?? '',
+                signIn: RdpSignIn.saved(item['rdpSignIn']),
                 fingerprint: item['pin'],
               ),
       )..locked = false;
@@ -460,7 +461,10 @@ class _HomeState extends State<Home> {
           'url': s.endpoint,
           if (s.direct) 'device': s.device!.kind.name,
           if (s.direct) 'deviceUser': s.device!.username,
-          if (s.direct) 'devicePassword': s.device!.password,
+          if (s.device?.kind == DeviceKind.rdp)
+            'rdpSignIn': s.device!.signIn.name,
+          if (s.direct && !s.device!.interactive)
+            'devicePassword': s.device!.password,
           'name': name,
           'label': s.label,
           'title': s.direct
@@ -1589,7 +1593,18 @@ class _HomeState extends State<Home> {
                               .showSnackBar(SnackBar(content: Text(result)));
                         }
                       case 'password':
-                        signin(s);
+                        final edited = await signin(s);
+                        if (mounted &&
+                            edited != null &&
+                            kind == DeviceKind.rdp) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'RDP settings saved. Close any open viewer for this PC and reconnect to use them.',
+                              ),
+                            ),
+                          );
+                        }
                       case 'remove':
                         forget(s);
                       case 'watch':
@@ -1618,9 +1633,13 @@ class _HomeState extends State<Home> {
                               : 'Remember VNC password',
                         ),
                       ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'password',
-                      child: Text('Update password'),
+                      child: Text(
+                        kind == DeviceKind.rdp
+                            ? 'RDP sign-in'
+                            : 'Update password',
+                      ),
                     ),
                     const PopupMenuItem(
                       value: 'remove',
@@ -1892,6 +1911,15 @@ class _LoginState extends State<Login> {
       password = TextEditingController();
   String? pin, error;
   bool get rdp => kind == DeviceKind.rdp;
+  late RdpSignIn method = widget.server?.device?.signIn ?? RdpSignIn.automatic;
+  bool get interactive => rdp && method == RdpSignIn.windowsScreen;
+  bool get hasPassword => widget.server?.device?.password != null;
+  @override
+  void initState() {
+    super.initState();
+    if (rdp) user.text = widget.server!.device!.username;
+  }
+
   late DeviceKind? kind = widget.server?.device?.kind;
   late bool remember = widget.server?.remembersPassword ?? false;
   bool busy = false;
@@ -1923,9 +1951,12 @@ class _LoginState extends State<Login> {
             pin = await inspectRdp(url);
             return;
           }
-          if (old == null) rdpAccount(user.text);
-          if (password.text.isEmpty || password.text.contains('\x00')) {
-            throw const Problem('Enter the account password.');
+          if (!interactive) {
+            rdpAccount(user.text);
+            if ((password.text.isEmpty && !hasPassword) ||
+                password.text.contains('\x00')) {
+              throw const Problem('Enter the account password.');
+            }
           }
         } else if (password.text.isEmpty ||
             password.text.length > 8 ||
@@ -1943,11 +1974,21 @@ class _LoginState extends State<Login> {
               device: DirectDevice(
                 kind!,
                 url,
-                username: rdp ? user.text.trim() : '',
+                username: rdp && !interactive ? user.text.trim() : '',
+                signIn: method,
                 fingerprint: pin ?? '',
               ),
             );
-        await server.unlockDevice(password.text, remember: remember);
+        if (rdp) {
+          await server.configureRdp(
+            method,
+            user.text.trim(),
+            password.text,
+            remember: remember,
+          );
+        } else {
+          await server.unlockDevice(password.text, remember: remember);
+        }
         if (mounted) Navigator.pop(context, server);
         return;
       }
@@ -2116,9 +2157,44 @@ class _LoginState extends State<Login> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                ],
+                if (rdp && !initial) ...[
+                  DropdownButtonFormField<RdpSignIn>(
+                    decoration: const InputDecoration(
+                      labelText: 'Sign-in method',
+                    ),
+                    initialValue: method,
+                    isExpanded: true,
+                    items: [
+                      for (final option in RdpSignIn.values)
+                        DropdownMenuItem(
+                          value: option,
+                          child: Text(
+                            option.label,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() {
+                            method = v!;
+                            error = null;
+                          }),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(switch (method) {
+                    RdpSignIn.automatic =>
+                      'Use Network Level Authentication when available.',
+                    RdpSignIn.tlsPassword => 'For PCs that allow connections without NLA. Send your login over certificate-verified TLS.',
+                    RdpSignIn.windowsScreen => 'Requires a PC that allows connections without NLA. Sign in on the remote screen over TLS. Saved credentials stay on this device.',
+                  }, style: caption),
+                  const SizedBox(height: 16),
+                ],
+                if (rdp && !initial && !interactive) ...[
                   TextField(
                     controller: user,
-                    autofocus: true,
+                    autofocus: widget.server == null,
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: const InputDecoration(
@@ -2129,9 +2205,7 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (rdp && widget.server != null)
-                  Text(widget.server!.device!.username),
-                if (!rdp || !initial) ...[
+                if (!rdp || (!initial && !interactive)) ...[
                   TextField(
                     controller: password,
                     autofocus: !initial && pin == null,
@@ -2144,8 +2218,11 @@ class _LoginState extends State<Login> {
                           : kind!.viewOnly
                           ? 'Temporary password'
                           : 'VNC password',
+                      helperMaxLines: 2,
                       helperText: rdp
-                          ? null
+                          ? (hasPassword
+                                ? 'Leave blank to keep this account’s password.'
+                                : null)
                           : '1–8 characters · separate from your login',
                     ),
                     onSubmitted: (_) => submit(),

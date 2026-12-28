@@ -3,6 +3,7 @@
 #include <freerdp/channels/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/codec/color.h>
+#include <freerdp/error.h>
 #include <freerdp/event.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
@@ -229,8 +230,13 @@ static void cleanup(freerdp *f) {
     gdi_free(f);
 }
 
+// Wire values are shared with RdpSignIn. Never retry a rejected password
+// with another security mode. TLS and the certificate pin apply to all modes.
+enum SignIn { NEGOTIATE = 0, TLS_PASSWORD = 1, WINDOWS_SCREEN = 2 };
+
 EXPORT Screen *hs_open(const char *host, int port, const char *user,
-                       const char *domain, const char *pass, const char *pin) {
+                       const char *domain, const char *pass, const char *pin,
+                       int mode) {
   freerdp *f = freerdp_new();
   if (!f)
     return NULL;
@@ -242,7 +248,7 @@ EXPORT Screen *hs_open(const char *host, int port, const char *user,
   Screen *s = (Screen *)f->context;
   pthread_mutex_init(&s->lock, NULL);
   s->error = "Could not configure Remote Desktop.";
-  if (*pin && strlen(pin) != 64)
+  if (mode < NEGOTIATE || mode > WINDOWS_SCREEN || (*pin && strlen(pin) != 64))
     return s;
   memcpy(s->expected, pin, strlen(pin) + 1);
   rdpSettings *cfg = f->context->settings;
@@ -257,14 +263,20 @@ EXPORT Screen *hs_open(const char *host, int port, const char *user,
   return s
   STR_OPT(ServerHostname, host);
   NUM_OPT(ServerPort, port);
-  STR_OPT(Username, user);
-  STR_OPT(Domain, domain);
-  STR_OPT(Password, pass);
+  // FreeRDP enables automatic logon when both pointers are non-null,
+  // even when the strings are empty. Omit them for interactive sign-in.
+  if (mode != WINDOWS_SCREEN) {
+    STR_OPT(Username, user);
+    STR_OPT(Domain, domain);
+    STR_OPT(Password, pass);
+  }
   BOOL_OPT(ExternalCertificateManagement, TRUE);
   BOOL_OPT(RdpSecurity, FALSE);
   BOOL_OPT(TlsSecurity, TRUE);
-  BOOL_OPT(NlaSecurity, TRUE);
-  BOOL_OPT(AutoLogonEnabled, TRUE);
+  // HYBRID_EX can still select CredSSP if only NlaSecurity is cleared.
+  BOOL_OPT(NlaSecurity, mode == NEGOTIATE);
+  BOOL_OPT(ExtSecurity, mode == NEGOTIATE);
+  BOOL_OPT(AutoLogonEnabled, mode != WINDOWS_SCREEN);
   BOOL_OPT(SoftwareGdi, TRUE);
   BOOL_OPT(SupportGraphicsPipeline, FALSE);
   BOOL_OPT(RemoteFxCodec, TRUE);
@@ -290,9 +302,14 @@ EXPORT Screen *hs_open(const char *host, int port, const char *user,
                         "removing and adding it again."
                       : s->actual;
     } else {
-      const char *reason =
-          freerdp_get_last_error_string(freerdp_get_last_error(f->context));
-      s->error = reason ? reason : "Remote Desktop connection failed.";
+      const UINT32 code = freerdp_get_last_error(f->context);
+      const char *reason = freerdp_get_last_error_string(code);
+      if (code == FREERDP_ERROR_CONNECT_LOGON_FAILURE ||
+          code == FREERDP_ERROR_AUTHENTICATION_FAILED)
+        s->error = "Sign-in failed. Check the account and sign-in method in "
+                   "the library under Device options → RDP sign-in.";
+      else
+        s->error = reason ? reason : "Remote Desktop connection failed.";
     }
   } else
     s->error = NULL;
