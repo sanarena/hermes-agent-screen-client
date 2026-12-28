@@ -72,6 +72,24 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   private var profileTitle = ""
   private var hostTitle = ""
   private var still: FlutterStandardTypedData?
+  private var previewID: String?
+  private static var libraryVisible: Bool {
+    library?.occlusionState.contains(.visible) == true
+  }
+  // The library alone receives the card image. Sibling windows only receive
+  // the small switcher thumbnail, irrespective of how many viewers are open.
+  private func deviceFrame(_ frame: [String: Any]? = nil) {
+    guard let id = previewID, Self.children[tabID] === self else { return }
+    var payload: [String: Any] = ["id": id]
+    if let frame = frame {
+      guard Self.previews, let bytes = frame["bytes"] as? FlutterStandardTypedData,
+        bytes.data.count <= 5 * 1024 * 1024, let taken = frame["taken"] as? NSNumber
+      else { return }
+      payload["bytes"] = bytes
+      payload["taken"] = taken
+    }
+    Self.library?.windows.invokeMethod("deviceFrame", arguments: payload)
+  }
   private var subscribed = false
   private static var tabOrder = [String]()
   private static var previews = true
@@ -94,7 +112,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       if previews && enabled { item["bytes"] = window.still }
       return item
     }
-    return ["enabled": enabled, "previews": previews, "items": items]
+    return ["enabled": enabled, "previews": previews, "items": items, "libraryVisible": libraryVisible]
   }
 
   private static func publishStrip() {
@@ -145,7 +163,10 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       syncFocus()
       return
     }
-    windows.invokeMethod("visibility", arguments: occlusionState.contains(.visible))
+    windows.invokeMethod("visibility", arguments: Self.libraryVisible)
+    for window in Self.children.values where window.previewID != nil && window.subscribed {
+      window.windows.invokeMethod("libraryVisible", arguments: Self.libraryVisible)
+    }
   }
 
   private func setup() {
@@ -238,9 +259,13 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
         Self.handBackAll()
         result(nil)
       case "restore": result(UserDefaults.standard.stringArray(forKey: "LastScreens") ?? [])
+      case "deviceFrame":
+        if let frame = call.arguments as? [String: Any] { self.deviceFrame(frame) }
+        result(nil)
       case "status":
         if let value = call.arguments as? String, value != self.mode {
           self.mode = value
+          if value == "Connecting" || value == "Offline" { self.deviceFrame() }
           Self.publishStrip()
         }
         result(nil)
@@ -328,6 +353,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     child.initial = config
     child.initial?["id"] = id
     child.tabID = id
+    child.previewID = config["previewID"] as? String
     child.profileTitle = config["display"] as? String ?? ""
     child.hostTitle = config["label"] as? String ?? ""
     previews = config["previews"] as? Bool ?? true
@@ -413,6 +439,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       return
     }
     saveFrame(usingName: frameKey)
+    deviceFrame()
     Self.children.removeValue(forKey: tabID)
     Self.tabOrder.removeAll { $0 == tabID }
     Self.saveTabs()

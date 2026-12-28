@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import 'device_preview_store.dart';
 import 'hermes.dart';
 import 'library.dart';
 
@@ -16,6 +18,8 @@ class _Snapshot extends ChangeNotifier {
   DateTime due = DateTime(0);
   String? tag;
   bool failed = false;
+  bool current = false, restored = false;
+  DateTime? written;
   int failures = 0;
   int idle = 0;
   static const interval = Duration(seconds: 3);
@@ -25,6 +29,7 @@ class _Snapshot extends ChangeNotifier {
       clock.now().difference(checked!) >= interval;
   Future<void>? pending;
   void publish() => notifyListeners();
+  bool get attached => hasListeners;
   void evict() {
     image?.evict();
     image = null;
@@ -34,14 +39,112 @@ class _Snapshot extends ChangeNotifier {
 /// One bounded in-memory cache for the library. Images never go to preferences.
 /// Re-check membership and visibility *after* waiting for the host's queue.
 class PreviewCache {
+  final DevicePreviewStore store;
+  PreviewCache({DevicePreviewStore? store})
+    : store = store ?? DevicePreviewStore();
+  final _devices = <Server, String>{};
+
+  // Track even cards that have never scrolled into view. A forgotten server
+  // or a changed account must discard its old file, including pending writes.
+  void track(Iterable<Server> servers) {
+    _devices.removeWhere((s, id) {
+      if (!s.removed && s.previewId == id) return false;
+      final old = _images.remove((s, Server.desktop));
+      old?.evict();
+      old?.publish();
+      unawaited(store.forget(id));
+      return true;
+    });
+    for (final s in servers.where((s) => s.direct)) {
+      _devices.putIfAbsent(s, () => s.previewId);
+    }
+    prune();
+  }
+
+  void _save(Server s, _Snapshot entry) {
+    if (s.device!.kind.viewOnly ||
+        entry.image == null ||
+        entry.taken == null ||
+        entry.written == entry.taken) {
+      return;
+    }
+    entry.written = entry.taken;
+    unawaited(
+      store.write(s.previewId, (
+        taken: entry.taken!,
+        bytes: entry.image!.bytes,
+      )),
+    );
+  }
+
+  void frame(Server s, String id, Uint8List bytes, DateTime taken) {
+    if (disposed ||
+        s.removed ||
+        !s.direct ||
+        id != s.previewId ||
+        bytes.isEmpty ||
+        bytes.length > DevicePreviewStore.maxBytes) {
+      return;
+    }
+    final entry = _at((s, Server.desktop));
+    entry.evict();
+    entry.image = MemoryImage(bytes);
+    entry.taken = taken;
+    entry.current = true;
+    entry.restored = true;
+    if (entry.written == null ||
+        taken.difference(entry.written!).inSeconds >= 45) {
+      _save(s, entry);
+    }
+    entry.publish();
+  }
+
+  void disconnected(Server s) {
+    final entry = _images[(s, Server.desktop)];
+    if (entry == null || !entry.current) return;
+    entry.current = false;
+    if (s.device!.kind.viewOnly) {
+      entry.evict();
+    } else {
+      _save(s, entry);
+    }
+    entry.publish();
+  }
+
+  Future<void> _restore(_Key key, _Snapshot entry) async {
+    final s = key.$1;
+    if (entry.restored || s.device!.kind.viewOnly) return;
+    entry.restored = true;
+    final id = s.previewId;
+    final saved = await store.read(id);
+    if (disposed ||
+        saved == null ||
+        _images[key] != entry ||
+        entry.image != null ||
+        s.removed ||
+        s.previewId != id) {
+      return;
+    }
+    entry.image = MemoryImage(saved.bytes);
+    entry.written = entry.taken = saved.taken;
+    entry.publish();
+  }
+
   final _images = <_Key, _Snapshot>{};
   final _queues = <Server, Future<void>>{};
   bool disposed = false;
   _Snapshot _at(_Key k) {
     final item = _images.remove(k) ?? _Snapshot();
     _images[k] = item;
-    if (_images.length > 32) {
-      _images.remove(_images.keys.first)!.evict();
+    while (_images.length > 32) {
+      // A mounted surface must keep its notifier until it leaves the tree.
+      final victim = _images.keys
+          .where(
+            (id) => id != k && !_images[id]!.current && !_images[id]!.attached,
+          )
+          .firstOrNull;
+      if (victim == null) break;
+      _images.remove(victim)!.evict();
     }
     return item;
   }
@@ -50,13 +153,16 @@ class PreviewCache {
     _images.removeWhere((key, entry) {
       final s = key.$1;
       final drop =
-          disposed || s.removed || s.locked || !s.running.contains(key.$2);
+          disposed ||
+          s.removed ||
+          (!s.direct && (s.locked || !s.running.contains(key.$2)));
       if (drop) entry.evict();
       return drop;
     });
   }
 
   void clear() {
+    unawaited(store.clear());
     for (final item in _images.values) {
       item.evict();
     }
@@ -64,6 +170,10 @@ class PreviewCache {
   }
 
   void dispose() {
+    for (final s in _devices.keys) {
+      final item = _images[(s, Server.desktop)];
+      if (item != null && item.current) _save(s, item);
+    }
     disposed = true;
     prune();
   }
@@ -180,9 +290,10 @@ class _PreviewSurfaceState extends State<PreviewSurface>
       mounted &&
       enabled &&
       foreground &&
-      widget.server.fresh &&
-      widget.server.running.contains(widget.profile) &&
-      !widget.server.locked &&
+      (widget.server.direct ||
+          (widget.server.fresh &&
+              widget.server.running.contains(widget.profile) &&
+              !widget.server.locked)) &&
       !widget.server.removed;
 
   bool windowVisible(AppLifecycleState state) =>
@@ -275,6 +386,10 @@ class _PreviewSurfaceState extends State<PreviewSurface>
     if (!identical(current, entry)) {
       setState(() => entry = current);
     }
+    if (widget.server.direct) {
+      await widget.cache._restore(id, entry);
+      return;
+    }
     if (!onscreen && entry.stale) force = true;
     onscreen = true;
     if (force || !clock.now().isBefore(entry.due)) {
@@ -320,16 +435,24 @@ class _PreviewSurfaceState extends State<PreviewSurface>
                   const SizedBox(width: 16),
                   Expanded(
                     child: Text(
-                      '$name · ${s.label}',
+                      s.direct ? name : '$name · ${s.label}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    stamp,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ListenableBuilder(
+                    listenable: entry,
+                    builder: (_, _) => Text(
+                      s.direct
+                          ? '${entry.current ? "Snapshot" : "Cached"} · $stamp'
+                          : stamp,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Close preview',
@@ -340,9 +463,12 @@ class _PreviewSurfaceState extends State<PreviewSurface>
               ),
               Expanded(
                 child: ListenableBuilder(
-                  listenable: s,
+                  listenable: Listenable.merge([s, entry]),
                   builder: (_, _) =>
-                      s.removed || s.locked || !s.running.contains(profile)
+                      s.removed ||
+                          (s.direct
+                              ? entry.image == null
+                              : s.locked || !s.running.contains(profile))
                       ? const Center(child: Text('Preview unavailable'))
                       : InteractiveViewer(
                           maxScale: 6,
@@ -366,9 +492,10 @@ class _PreviewSurfaceState extends State<PreviewSurface>
   Widget render() {
     final taken = entry.taken;
     final image =
-        widget.server.locked ||
-            widget.server.removed ||
-            !widget.server.running.contains(widget.profile)
+        widget.server.removed ||
+            (!widget.server.direct &&
+                (widget.server.locked ||
+                    !widget.server.running.contains(widget.profile)))
         ? null
         : entry.image;
     if (image == null) {
@@ -386,9 +513,18 @@ class _PreviewSurfaceState extends State<PreviewSurface>
         ],
       );
     }
+    final direct = widget.server.direct;
+    final cached = direct && !entry.current;
     final stamp = widget.miniature || taken == null
         ? ''
-        : TimeOfDay.fromDateTime(taken).format(context);
+        : [
+            if (direct && !DateUtils.isSameDay(taken, clock.now()))
+              MaterialLocalizations.of(context).formatShortDate(taken),
+            TimeOfDay.fromDateTime(taken).format(context),
+          ].join(' ');
+    final badge = direct
+        ? '${cached ? "Cached" : "Connected"} · $stamp'
+        : '${entry.failed || !widget.server.fresh ? "Last seen " : ""}$stamp';
     final picture = ColoredBox(
       color: const Color(0xff080d15),
       child: Image(
@@ -399,7 +535,7 @@ class _PreviewSurfaceState extends State<PreviewSurface>
         excludeFromSemantics: widget.miniature,
         semanticLabel: widget.miniature
             ? null
-            : '${widget.profile} preview at $stamp',
+            : '${widget.server.names[widget.profile] ?? widget.profile} preview · $badge',
         errorBuilder: (_, _, _) => widget.fallback,
       ),
     );
@@ -445,15 +581,21 @@ class _PreviewSurfaceState extends State<PreviewSurface>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    entry.failed || !widget.server.fresh
+                    cached || entry.failed || !widget.server.fresh
                         ? Icons.history
+                        : direct
+                        ? Icons.circle
                         : Icons.schedule_rounded,
-                    size: 12,
-                    color: Colors.white70,
+                    size: direct && !cached ? 8 : 13,
+                    color: cached
+                        ? const Color(0xffffcc83)
+                        : direct
+                        ? const Color(0xff70ead1)
+                        : Colors.white70,
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    '${entry.failed || !widget.server.fresh ? "Last seen " : ""}$stamp',
+                    badge,
                     style: const TextStyle(
                       fontSize: 11,
                       color: Colors.white,

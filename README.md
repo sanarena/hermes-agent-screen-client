@@ -44,7 +44,7 @@ After capture starts, choose **Continue in app** to show the viewer your library
 
 Each iPhone invitation accepts one viewer, expires after two minutes without a connection, and closes after three wrong passwords. The next broadcast requires a fresh invitation. The iPhone client can still control other supported hosts. No system-wide iPhone input is sent.
 
-The app connects to a saved direct device only when requested. Watch disables local input. VNC control shares the existing desktop with the person at that device, subject to the host’s permissions. Direct sessions can share Latin-1 text when the VNC server supports clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. With previews and the switcher enabled, the mobile library reuses the switcher’s in-memory thumbnail for each open direct connection. No second stream is opened. Optional remembered passwords use platform secure storage. Invitations are never saved.
+The app connects to a saved direct device only when requested. Watch disables local input. VNC control shares the existing desktop with the person at that device, subject to the host’s permissions. Direct sessions can share Latin-1 text when the VNC server supports clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. The library and switcher take their previews from the open viewer. Browsing the library never opens a VNC or RDP connection. Optional remembered passwords use platform secure storage. Invitations are never saved.
 
 ## Connect with Hermes
 
@@ -77,7 +77,7 @@ You can reopen the guide from **Session options → Agent Screen setup** or **Wh
 - On Mac the strip brings the selected window forward and restores minimized windows. The grid button opens the library. Each window generates a tiny preview from its existing stream at most once every three seconds, only when new frames arrive. Windows share these previews in memory.
 - On iPhone the grid button opens the library without closing your screens. When the strip is hidden, the grid moves to the top toolbar. Hidden screens keep their connections and stop requesting frames until selected.
 - **Hand back** lets the agent resume while you watch. **×** disconnects. The default grace period for switching screens or leaving a Mac window is 20 seconds.
-- The library immediately displays cached profile names, favorites and the most recent screen list. It refreshes in the background. Session cookies use Apple Keychain. Passwords and remote frames are not saved to the library.
+- The library immediately displays cached profile names, favorites and the most recent screen list. It refreshes in the background. Session cookies use Apple Keychain. Saved passwords and device previews stay outside the library database.
 
 ## Sessions and shortcuts
 
@@ -103,6 +103,16 @@ Mac, iOS, Windows and Linux viewers use local CPU counters. Android uses app CPU
 iPhone sharing targets 60 fps during motion. The broadcaster waits for a new sample when idle. At 60 fps the viewer requests the next capture while the current JPEG arrives, with at most one extra request in flight.
 
 ## Screen previews
+
+### VNC and RDP
+
+A new device shows **Connect to see a preview** until its first session. **Connected** and a capture time identify a snapshot from the current session. After disconnection the card shows **Cached** with the last capture time and, for earlier days, the date. Cached images do not indicate whether a device is online.
+
+Cards use the existing desktop stream at up to 1280 × 900 pixels. They capture changes about every 3.5 seconds while the library is visible, less often when hidden or under CPU pressure. Turning off the switcher keeps the library previews enabled.
+
+Only the latest thumbnail per device and account is cached locally. The encrypted cache holds up to 32 files or 32 MiB and uses a key in secure storage. Previews can be seen by anyone who opens the library, even when a password is required to reconnect. **Hide previews** clears saved thumbnails and stops capture. Removing a device or changing its address or account clears the old image. Temporary iPhone broadcasts use memory only.
+
+### Hermes Agent Screens
 
 The library shows a time-stamped snapshot for each visible running screen. Select the eye to watch, or click the preview or Connect to control it. Toggle the grid/list icon to hide all previews and stop requesting images. This preference is saved locally. Use Refresh or pull down to recheck the cards. Press and hold a preview to inspect the still image, pinch to zoom and drag to pan. Close the preview to return to the library.
 

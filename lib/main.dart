@@ -138,8 +138,10 @@ class _Tab {
   final bool start;
   int connectRevision = 0;
   final still = ValueNotifier<Uint8List?>(null);
+  final String? previewId;
   String status = 'Connecting';
-  _Tab(this.server, this.profile, this.watch, this.start);
+  _Tab(this.server, this.profile, this.watch, this.start)
+    : previewId = server.direct ? server.previewId : null;
 }
 
 class _HomeState extends State<Home> {
@@ -156,6 +158,24 @@ class _HomeState extends State<Home> {
 
   Future<void> watchVisibility() async {
     windows.setMethodCallHandler((call) async {
+      if (call.method == 'deviceFrame' && showPreviews) {
+        final data = call.arguments as Map;
+        final id = data['id'];
+        final host = lib.servers
+            .where((s) => s.direct && s.previewId == id)
+            .firstOrNull;
+        if (host == null) return;
+        if (data['bytes'] == null) {
+          previews.disconnected(host);
+        } else {
+          previews.frame(
+            host,
+            id,
+            data['bytes'],
+            DateTime.fromMillisecondsSinceEpoch(data['taken']),
+          );
+        }
+      }
       if (call.method == 'favorite') quick(call.arguments);
       if (call.method == 'search') focus.requestFocus();
       if (call.method == 'visibility') visibility(call.arguments as bool);
@@ -347,6 +367,7 @@ class _HomeState extends State<Home> {
     if (!mounted) return;
     setState(() {
       tabs.remove(tab);
+      if (tab.server.direct) previews.disconnected(tab.server);
       tab.still.dispose();
       if (tab.server.device?.kind.viewOnly == true) {
         tab.server.device!.password = null;
@@ -376,7 +397,8 @@ class _HomeState extends State<Home> {
     }
     if (native) unawaited(watchVisibility());
     lib.addListener(monitor);
-    lib.addListener(previews.prune);
+    trackPreviews();
+    lib.addListener(trackPreviews);
     timer = Timer.periodic(const Duration(seconds: 25), (_) {
       if ((libraryVisible || alerts) &&
           (Platform.isMacOS ||
@@ -405,7 +427,7 @@ class _HomeState extends State<Home> {
     if (native) {
       windows.setMethodCallHandler(null);
     }
-    lib.removeListener(previews.prune);
+    lib.removeListener(trackPreviews);
     previews.dispose();
     timer.cancel();
     life.dispose();
@@ -464,6 +486,7 @@ class _HomeState extends State<Home> {
           'url': s.endpoint,
           if (s.direct) 'device': s.device!.kind.name,
           if (s.direct) 'deviceUser': s.device!.username,
+          if (s.direct) 'previewID': s.previewId,
           if (s.device?.kind == DeviceKind.rdp)
             'rdpSignIn': s.device!.signIn.name,
           if (s.direct && !s.device!.interactive)
@@ -657,8 +680,8 @@ class _HomeState extends State<Home> {
 
   bool hasPreview(_Screen item) =>
       showPreviews &&
-      !item.server.locked &&
-      item.server.running.contains(item.name);
+      (item.server.direct ||
+          (!item.server.locked && item.server.running.contains(item.name)));
   void first() {
     final groups = merging
         ? [lib.servers]
@@ -771,9 +794,27 @@ class _HomeState extends State<Home> {
                                 }
                               }
                             : null,
+                        libraryVisible: !viewing && libraryVisible,
+                        libraryPreview: tab.server.direct && showPreviews
+                            ? (bytes, taken) async {
+                                if (mounted &&
+                                    showPreviews &&
+                                    tabs.contains(tab)) {
+                                  previews.frame(
+                                    tab.server,
+                                    tab.previewId!,
+                                    bytes,
+                                    taken,
+                                  );
+                                }
+                              }
+                            : null,
                         handBackAll: handBackAll,
                         releaseRevision: releaseRevision,
                         onStatus: (s) {
+                          if (mounted && tab.server.direct && !s.active) {
+                            previews.disconnected(tab.server);
+                          }
                           if (mounted && s.status != tab.status) {
                             setState(() => tab.status = s.status);
                           }
@@ -801,6 +842,7 @@ class _HomeState extends State<Home> {
   }
 
   final previews = PreviewCache();
+  void trackPreviews() => previews.track(lib.servers);
   int revision = 0;
   late bool showPreviews = lib.prefs.getBool('showPreviews') ?? true;
   Future<void> reload() async {
@@ -1504,195 +1546,90 @@ class _HomeState extends State<Home> {
             : muted,
       ),
     );
-    if (s.direct) {
-      final kind = s.device!.kind;
-      final smallDevice = MediaQuery.sizeOf(context).width < 650;
-      final icon = Icon(
-        switch (kind) {
-          DeviceKind.ios => Icons.phone_iphone_rounded,
-          DeviceKind.android => Icons.phone_android_rounded,
-          DeviceKind.mac => Icons.desktop_mac_rounded,
-          _ => Icons.desktop_windows_rounded,
-        },
-        color: mint,
-        size: 24,
-      );
-      final status =
-          tab?.status ??
-          (kind.viewOnly
-              ? 'View only'
-              : kind == DeviceKind.rdp
-              ? 'RDP'
-              : 'VNC');
-      return Material(
-        key: ValueKey((s, n)),
-        color: panel,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => open(s, n),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
-            child: Row(
-              children: [
-                if (tab != null && showPreviews)
-                  ValueListenableBuilder<Uint8List?>(
-                    valueListenable: tab.still,
-                    builder: (_, bytes, _) => bytes == null
-                        ? icon
-                        : ClipRRect(
-                            borderRadius: BorderRadius.circular(7),
-                            child: ColoredBox(
-                              color: Colors.black,
-                              child: Image.memory(
-                                bytes,
-                                width: smallDevice ? 58 : 78,
-                                height: smallDevice ? 42 : 50,
-                                fit: BoxFit.contain,
-                                gaplessPlayback: true,
-                              ),
-                            ),
-                          ),
+    final kind = s.device?.kind;
+    final options = kind == null
+        ? null
+        : PopupMenuButton<String>(
+            tooltip: 'Device options',
+            icon: const Icon(Icons.more_horiz_rounded),
+            style: expanded
+                ? IconButton.styleFrom(
+                    backgroundColor: const Color(0xc00a111c),
+                    minimumSize: const Size(34, 34),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   )
-                else
-                  icon,
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        s.label,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 16,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        '${kind.label} · $status',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: opened ? caption.copyWith(color: mint) : caption,
-                      ),
-                      Text(
-                        s.url.authority,
-                        style: caption,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (s.temporary)
-                        const Text('Password kept until quit', style: caption),
-                    ],
+                : null,
+            onSelected: (action) async {
+              switch (action) {
+                case 'remember':
+                  final password = s.device?.password;
+                  if (password == null || kind.viewOnly) return;
+                  final remember = !s.remembersPassword;
+                  String result;
+                  try {
+                    await s.unlockDevice(password, remember: remember);
+                    result = s.remembersPassword
+                        ? 'Password saved securely.'
+                        : remember
+                        ? 'Secure storage unavailable. Password kept until quit.'
+                        : 'Saved password deleted. Available until you quit.';
+                  } on Problem catch (error) {
+                    result = error.message;
+                  }
+                  if (mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(result)));
+                  }
+                case 'edit':
+                  await edit(s);
+                case 'remove':
+                  forget(s);
+                case 'watch':
+                  open(s, n, watch: true);
+                case 'star':
+                  s.star(n);
+              }
+            },
+            itemBuilder: (_) => [
+              if (!expanded && !kind.viewOnly)
+                const PopupMenuItem(value: 'watch', child: Text('Watch')),
+              if (!expanded)
+                PopupMenuItem(
+                  value: 'star',
+                  child: Text(starred ? 'Unstar' : 'Star'),
+                ),
+              if (!kind.viewOnly && !s.locked && s.device?.password != null)
+                CheckedPopupMenuItem(
+                  value: 'remember',
+                  checked: s.remembersPassword,
+                  child: Text(
+                    kind == DeviceKind.rdp
+                        ? 'Remember password'
+                        : 'Remember VNC password',
                   ),
                 ),
-                if (!smallDevice) star,
-                if (!kind.viewOnly && !smallDevice)
-                  IconButton(
-                    tooltip: 'Watch',
-                    onPressed: () => open(s, n, watch: true),
-                    icon: const Icon(Icons.visibility_outlined),
-                  ),
-                if (smallDevice)
-                  IconButton.filled(
-                    tooltip: opened
-                        ? 'Return'
-                        : kind.viewOnly
-                        ? 'Watch'
-                        : 'Connect',
-                    onPressed: () => open(s, n),
-                    icon: Icon(
-                      opened
-                          ? Icons.open_in_new_rounded
-                          : kind.viewOnly
-                          ? Icons.visibility_outlined
-                          : Icons.north_east_rounded,
-                      size: 19,
-                    ),
-                  )
-                else
-                  FilledButton(
-                    onPressed: () => open(s, n),
-                    child: Text(
-                      opened
-                          ? 'Return'
-                          : kind.viewOnly
-                          ? 'Watch'
-                          : 'Connect',
-                    ),
-                  ),
-                PopupMenuButton<String>(
-                  tooltip: 'Device options',
-                  onSelected: (action) async {
-                    switch (action) {
-                      case 'remember':
-                        final password = s.device?.password;
-                        if (password == null || kind.viewOnly) return;
-                        final remember = !s.remembersPassword;
-                        String result;
-                        try {
-                          await s.unlockDevice(password, remember: remember);
-                          result = s.remembersPassword
-                              ? 'Password saved securely.'
-                              : remember
-                              ? 'Secure storage unavailable. Password kept until quit.'
-                              : 'Saved password deleted. Available until you quit.';
-                        } on Problem catch (error) {
-                          result = error.message;
-                        }
-                        if (mounted) {
-                          ScaffoldMessenger.of(context)
-                              .showSnackBar(SnackBar(content: Text(result)));
-                        }
-                      case 'edit':
-                        await edit(s);
-                      case 'remove':
-                        forget(s);
-                      case 'watch':
-                        open(s, n, watch: true);
-                      case 'star':
-                        s.star(n);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    if (smallDevice && !kind.viewOnly)
-                      const PopupMenuItem(value: 'watch', child: Text('Watch')),
-                    if (smallDevice)
-                      PopupMenuItem(
-                        value: 'star',
-                        child: Text(starred ? 'Unstar' : 'Star'),
-                      ),
-                    if (!kind.viewOnly &&
-                        !s.locked &&
-                        s.device?.password != null)
-                      CheckedPopupMenuItem(
-                        value: 'remember',
-                        checked: s.remembersPassword,
-                        child: Text(
-                          kind == DeviceKind.rdp
-                              ? 'Remember password'
-                              : 'Remember VNC password',
-                        ),
-                      ),
-                    const PopupMenuItem(
-                      value: 'edit',
-                      child: Text('Edit connection'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'remove',
-                      child: Text('Forget device'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
+              const PopupMenuItem(
+                value: 'edit',
+                child: Text('Edit connection'),
+              ),
+              const PopupMenuItem(
+                value: 'remove',
+                child: Text('Forget device'),
+              ),
+            ],
+          );
     final unavailable = s.unavailable(n);
-    final status = unavailable == ScreenSupport.missing
+    final status = kind != null
+        ? [
+            kind == DeviceKind.rdp
+                ? 'RDP'
+                : kind.viewOnly
+                ? 'View only'
+                : 'VNC · ${kind.label}',
+            s.url.authority,
+          ].join(' · ')
+        : unavailable == ScreenSupport.missing
         ? 'Not installed'
         : unavailable == ScreenSupport.unsupported
         ? 'Not supported'
@@ -1705,7 +1642,13 @@ class _HomeState extends State<Home> {
         : running
         ? 'Running'
         : 'Stopped';
-    final action = s.locked
+    final action = kind != null
+        ? (opened
+              ? 'Return'
+              : kind.viewOnly
+              ? 'Watch'
+              : 'Connect')
+        : s.locked
         ? 'Sign in'
         : opened
         ? 'Return'
@@ -1738,10 +1681,43 @@ class _HomeState extends State<Home> {
                         n,
                         previews,
                         revision,
-                        key: ValueKey((s, n)),
-                        fallback: CustomPaint(painter: Waves(n)),
+                        key: ValueKey((s, n, s.direct ? s.previewId : null)),
+                        fallback: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            CustomPaint(painter: Waves(s.direct ? s.label : n)),
+                            if (kind != null)
+                              Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      switch (kind) {
+                                        DeviceKind.ios =>
+                                          Icons.phone_iphone_rounded,
+                                        DeviceKind.android =>
+                                          Icons.phone_android_rounded,
+                                        DeviceKind.mac =>
+                                          Icons.desktop_mac_rounded,
+                                        _ => Icons.desktop_windows_rounded,
+                                      },
+                                      size: 32,
+                                      color: mint,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    const Text(
+                                      'Connect to see a preview',
+                                      style: caption,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
+                    if (options != null)
+                      Positioned(top: 8, left: 8, child: options),
                     Positioned(top: 8, right: 8, child: star),
                   ],
                 ),
@@ -1760,7 +1736,7 @@ class _HomeState extends State<Home> {
                     children: [
                       if (!expanded && !narrow) ...[
                         Icon(
-                          running
+                          running || s.direct
                               ? Icons.desktop_windows_outlined
                               : Icons.power_settings_new_rounded,
                           color: running ? mint : muted,
@@ -1785,25 +1761,28 @@ class _HomeState extends State<Home> {
                             const SizedBox(height: 4),
                             Row(
                               children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(
-                                    color: s.fresh && s.api.waiting.contains(n)
-                                        ? Colors.amber
-                                        : running && s.fresh && !s.locked
-                                        ? mint
-                                        : muted,
-                                    shape: BoxShape.circle,
+                                if (!s.direct) ...[
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          s.fresh && s.api.waiting.contains(n)
+                                          ? Colors.amber
+                                          : running && s.fresh && !s.locked
+                                          ? mint
+                                          : muted,
+                                      shape: BoxShape.circle,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 6),
+                                  const SizedBox(width: 6),
+                                ],
                                 Expanded(
                                   child: Text(
                                     [
-                                      if (merging) source(s),
+                                      if (merging && !s.direct) source(s),
                                       status,
-                                      if (title != n) n,
+                                      if (!s.direct && title != n) n,
                                     ].join(' · '),
                                     style: const TextStyle(
                                       color: muted,
@@ -1815,11 +1794,19 @@ class _HomeState extends State<Home> {
                                 ),
                               ],
                             ),
+                            if (s.direct && s.temporary)
+                              const Text(
+                                'Password kept until quit',
+                                style: caption,
+                              ),
                           ],
                         ),
                       ),
-                      if (!expanded) star,
-                      if (running && !s.locked && !opened)
+                      if (!expanded) options ?? star,
+                      if (!opened &&
+                          (kind != null
+                              ? expanded && !kind.viewOnly
+                              : running && !s.locked))
                         IconButton(
                           tooltip: 'Watch',
                           onPressed: () => open(s, n, watch: true),

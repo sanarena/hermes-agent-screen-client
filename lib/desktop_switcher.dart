@@ -30,7 +30,7 @@ class _DesktopViewerState extends State<DesktopViewer> {
   final pictures = <String, ValueNotifier<Uint8List?>>{};
   List<ScreenTab> entries = [];
   String lastStatus = '';
-  bool enabled = true, previews = false;
+  bool enabled = true, previews = false, libraryVisible = false;
 
   @override
   void initState() {
@@ -38,6 +38,9 @@ class _DesktopViewerState extends State<DesktopViewer> {
     channel.setMethodCallHandler((call) async {
       if (!mounted) return;
       if (call.method == 'strip') update(call.arguments);
+      if (call.method == 'libraryVisible') {
+        setState(() => libraryVisible = call.arguments);
+      }
       if (call.method == 'still') {
         final data = call.arguments as Map;
         pictures[data['id']]?.value = data['bytes'];
@@ -56,6 +59,7 @@ class _DesktopViewerState extends State<DesktopViewer> {
     });
     enabled = data['enabled'];
     previews = data['previews'];
+    libraryVisible = data['libraryVisible'] ?? false;
     entries = [];
     for (final item in list) {
       final String id = item['id'];
@@ -117,6 +121,13 @@ class _DesktopViewerState extends State<DesktopViewer> {
             toggleSwitcher: () =>
                 channel.invokeMethod<void>('switcher', !enabled),
             thumbnail: enabled && previews ? send : null,
+            libraryVisible: libraryVisible,
+            libraryPreview: previews && widget.server.direct
+                ? (bytes, taken) => channel.invokeMethod<void>('deviceFrame', {
+                    'bytes': bytes,
+                    'taken': taken.millisecondsSinceEpoch,
+                  })
+                : null,
           ),
         ),
         if (enabled && entries.isNotEmpty)

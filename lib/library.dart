@@ -19,6 +19,16 @@ class Server extends ChangeNotifier {
   Future<void>? restoringPassword;
   String get endpoint => direct ? url.toString() : url.origin;
   static const desktop = 'desktop';
+  String get previewId => digest(
+    jsonEncode([
+      endpoint,
+      pin,
+      device!.kind.name,
+      device!.username,
+      device!.interactive,
+    ]),
+  );
+
   Future<void> unlockDevice(String password, {required bool remember}) async {
     final save = remember && !device!.kind.viewOnly;
     try {

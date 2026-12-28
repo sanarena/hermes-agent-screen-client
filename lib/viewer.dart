@@ -74,6 +74,8 @@ class Viewer extends StatefulWidget {
   final bool start, watch, selected, showSwitcher;
   final VoidCallback? toggleSwitcher, library, handBackAll;
   final ValueChanged<Uint8List>? thumbnail;
+  final Future<void> Function(Uint8List, DateTime)? libraryPreview;
+  final bool libraryVisible;
   final ValueChanged<Session>? onStatus;
   final int releaseRevision, connectRevision;
   final void Function(String?)? onClose;
@@ -88,6 +90,8 @@ class Viewer extends StatefulWidget {
     this.showSwitcher = true,
     this.library,
     this.thumbnail,
+    this.libraryPreview,
+    this.libraryVisible = false,
     this.onStatus,
     this.releaseRevision = 0,
     this.connectRevision = 0,
@@ -119,6 +123,73 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   final lastSnapshot = Stopwatch();
   bool capturing = false;
   bool dirty = false;
+
+  // The card is independent of the tiny switcher image. Encode only on
+  // a changed framebuffer, reusing the GPU textures and their dirty tiles.
+  Timer? cardTimer;
+  Future<void>? encodingCard;
+  DateTime? latestFrame;
+  final lastCard = Stopwatch();
+  bool cardDirty = false;
+
+  void scheduleCard({bool immediate = false}) {
+    if (widget.libraryPreview == null || leaving || image.value == null) return;
+    cardDirty = true;
+    if (immediate) {
+      cardTimer?.cancel();
+      cardTimer = null;
+    }
+    if (cardTimer != null || encodingCard != null) return;
+    final interval = Processor.local.load.limit <= 30
+        ? 18000
+        : widget.libraryVisible
+        ? 3500
+        : 15000;
+    final delay = immediate || !lastCard.isRunning
+        ? 0
+        : interval - lastCard.elapsedMilliseconds;
+    cardTimer = Timer(Duration(milliseconds: delay.clamp(0, interval)), () {
+      cardTimer = null;
+      encodingCard = captureCard().whenComplete(() {
+        encodingCard = null;
+        if (mounted && cardDirty) scheduleCard();
+      });
+    });
+  }
+
+  Future<void> captureCard() async {
+    cardDirty = false;
+    final frame = image.value;
+    final taken = latestFrame;
+    if (widget.libraryPreview == null ||
+        taken == null ||
+        frame == null ||
+        !session.active ||
+        frame.owner != session.rfb) {
+      return;
+    }
+    lastCard
+      ..reset()
+      ..start();
+    try {
+      final bytes = await libraryStill(frame);
+      if (mounted &&
+          session.active &&
+          frame.owner == session.rfb &&
+          bytes != null) {
+        await widget.libraryPreview?.call(bytes, taken);
+      }
+    } catch (_) {
+      // A preview should never interrupt the session.
+    }
+  }
+
+  Future<void> finishCard() async {
+    cardTimer?.cancel();
+    cardTimer = null;
+    await encodingCard;
+    if (mounted && cardDirty) await captureCard();
+  }
 
   void scheduleSnapshot() {
     if (widget.thumbnail == null || image.value == null || leaving) return;
@@ -336,6 +407,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         // Preserve the open-window list when quitting the entire application.
         if (Platform.isMacOS && widget.onClose == null) {
           releaseKeys();
+          if (widget.libraryPreview != null) await finishCard();
           await session.close().catchError((_) {});
         } else {
           await close();
@@ -386,6 +458,15 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     if (oldWidget.thumbnail == null && widget.thumbnail != null) {
       scheduleSnapshot();
     }
+    if (oldWidget.libraryPreview == null && widget.libraryPreview != null ||
+        (!oldWidget.libraryVisible && widget.libraryVisible && cardDirty)) {
+      scheduleCard(immediate: true);
+    }
+    if (widget.libraryPreview == null) {
+      cardTimer?.cancel();
+      cardTimer = null;
+      cardDirty = false;
+    }
     if (widget.releaseRevision != oldWidget.releaseRevision) {
       releaseKeys();
       session.releaseAll();
@@ -424,7 +505,12 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           }
           if (source == session.rfb) {
             final old = image.value;
+            final firstFrame = old?.owner != source;
             image.value = newImage;
+            if (widget.server.direct) {
+              latestFrame = DateTime.now();
+              scheduleCard(immediate: firstFrame);
+            }
             scheduleSnapshot();
             old?.dispose();
           } else {
@@ -465,6 +551,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     finishBackground();
     pulse.cancel();
     snapshotTimer?.cancel();
+    cardTimer?.cancel();
     image.value?.dispose();
     image.dispose();
     session.onCursor = null;
@@ -486,6 +573,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     if (leaving) return;
     releaseKeys();
     setState(() => leaving = true);
+    if (widget.libraryPreview != null) await finishCard();
     String? issue;
     try {
       await session.close();
@@ -1142,15 +1230,21 @@ class ScreenPainter extends CustomPainter {
   bool shouldRepaint(ScreenPainter old) => image != old.image || pad != old.pad;
 }
 
-Future<Uint8List?> smallStill(ui.Image image, [DesktopFrame? desktop]) async {
+Future<Uint8List?> smallStill(ui.Image image, [DesktopFrame? desktop]) =>
+    _still(image, desktop, const Size(162, 108));
+
+Future<Uint8List?> libraryStill(DesktopFrame frame) =>
+    _still(frame.base, frame, const Size(1280, 900));
+
+Future<Uint8List?> _still(
+  ui.Image image,
+  DesktopFrame? desktop,
+  Size limit,
+) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   final source = Size(image.width.toDouble(), image.height.toDouble());
-  final dest = applyBoxFit(
-    BoxFit.contain,
-    source,
-    const Size(162, 108),
-  ).destination;
+  final dest = applyBoxFit(BoxFit.scaleDown, source, limit).destination;
   if (desktop != null) {
     desktop.paint(
       canvas,
