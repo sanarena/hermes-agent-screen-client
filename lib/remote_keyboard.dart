@@ -1,4 +1,42 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+const _mint = Color(0xff70ead1);
+const _ctrl = 0xffe3, _shift = 0xffe1, _alt = 0xffe9, _super = 0xffeb;
+const _baseKeys = {
+  'Esc': 0xff1b,
+  'Tab': 0xff09,
+  '←': 0xff51,
+  '↑': 0xff52,
+  '↓': 0xff54,
+  '→': 0xff53,
+  '⌫': 0xff08,
+  'Del': 0xffff,
+  'Enter': 0xff0d,
+};
+const _repeatable = {
+  0xff51,
+  0xff52,
+  0xff53,
+  0xff54,
+  0xff55,
+  0xff56,
+  0xff08,
+  0xffff,
+};
+
+enum _Panel {
+  edit('Edit'),
+  move('Move'),
+  functions('F1–12'),
+  shell('Shell'),
+  symbols('#+=');
+
+  const _Panel(this.label);
+  final String label;
+}
 
 int keyForRune(int r) => switch (r) {
   10 || 13 => 0xff0d,
@@ -12,7 +50,17 @@ int keyForRune(int r) => switch (r) {
 class RemoteKeyboard extends StatefulWidget {
   final void Function(int, List<int>) press;
   final VoidCallback done;
-  const RemoteKeyboard(this.press, this.done, {super.key});
+  final VoidCallback? copy, paste;
+  // The viewer reads this outside Scaffold, before it consumes viewInsets.
+  final double? viewportHeight;
+  const RemoteKeyboard(
+    this.press,
+    this.done, {
+    this.copy,
+    this.paste,
+    this.viewportHeight,
+    super.key,
+  });
   @override
   State<RemoteKeyboard> createState() => _RemoteKeyboardState();
 }
@@ -25,7 +73,17 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
   final controller = TextEditingController.fromValue(empty);
   final input = FocusNode();
   final mods = <int>{};
+  final locked = <int>{};
+  _Panel panel = _Panel.edit;
+  bool expanded = false;
   bool resetting = false;
+  Timer? repeat;
+  @override
+  void deactivate() {
+    stopRepeat();
+    super.deactivate();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -39,15 +97,41 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
 
   @override
   void dispose() {
+    stopRepeat();
     controller.dispose();
     input.dispose();
     super.dispose();
   }
 
-  void emit(int code) {
-    if (mods.contains(0xffe1) && code >= 97 && code <= 122) code -= 32;
-    widget.press(code, mods.toList());
-    if (mods.isNotEmpty) setState(mods.clear);
+  void stopRepeat() {
+    repeat?.cancel();
+    repeat = null;
+  }
+
+  void consume() {
+    if (mods.length != locked.length) setState(() => mods.retainAll(locked));
+  }
+
+  // Modifiers stay local, even when locked. Each stroke is a complete
+  // chord so an interrupted hold cannot leave a modifier down remotely.
+  void emit(int code, [List<int>? chord]) {
+    final active = chord ?? mods.toList();
+    if (active.contains(_shift) && code >= 97 && code <= 122) code -= 32;
+    widget.press(code, active);
+    consume();
+  }
+
+  void startRepeat(int code) {
+    stopRepeat();
+    final active = mods.toList();
+    emit(code, active);
+    repeat = Timer.periodic(const Duration(milliseconds: 68), (_) {
+      if (!input.hasFocus || ModalRoute.of(context)?.isCurrent == false) {
+        stopRepeat();
+        return;
+      }
+      widget.press(code, active);
+    });
   }
 
   void commit() {
@@ -66,85 +150,382 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: const Color(0xff141e2b),
-    child: Row(
-      children: [
-        SizedBox(
-          width: 1,
-          height: 1,
-          child: Opacity(
-            opacity: 0,
-            child: TextField(
-              focusNode: input,
-              onTapOutside: (_) {},
-              controller: controller,
-              autocorrect: false,
-              enableSuggestions: false,
-              enableIMEPersonalizedLearning: false,
-              enableInteractiveSelection: false,
-              smartQuotesType: SmartQuotesType.disabled,
-              smartDashesType: SmartDashesType.disabled,
-              decoration: null,
-              showCursor: false,
-              keyboardType: TextInputType.multiline,
-              textInputAction: TextInputAction.newline,
-              maxLines: null,
+  Widget get editor => SizedBox(
+    width: 1,
+    height: 1,
+    child: Opacity(
+      opacity: 0,
+      child: TextField(
+        focusNode: input,
+        onTapOutside: (_) {},
+        controller: controller,
+        autocorrect: false,
+        enableSuggestions: false,
+        enableIMEPersonalizedLearning: false,
+        enableInteractiveSelection: false,
+        smartQuotesType: SmartQuotesType.disabled,
+        smartDashesType: SmartDashesType.disabled,
+        decoration: null,
+        showCursor: false,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        maxLines: null,
+      ),
+    ),
+  );
+
+  Widget keycap(
+    String label,
+    VoidCallback action, {
+    VoidCallback? hold,
+    bool selected = false,
+    bool pinned = false,
+    bool accent = false,
+    String? hint,
+  }) {
+    final foreground = selected
+        ? const Color(0xff0d1822)
+        : accent
+        ? _mint
+        : Colors.white;
+    return Semantics(
+      button: true,
+      selected: selected,
+      hint: hint,
+      value: pinned ? 'Locked' : null,
+      child: InkWell(
+        canRequestFocus: false,
+        borderRadius: BorderRadius.circular(9),
+        onLongPress: hold,
+        onTap: action,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 1.5, vertical: 3),
+          child: Ink(
+            decoration: BoxDecoration(
+              color: selected
+                  ? _mint
+                  : accent
+                  ? const Color(0xff173335)
+                  : const Color(0xff263344),
+              borderRadius: BorderRadius.circular(8),
             ),
-          ),
-        ),
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
+            child: Stack(
+              fit: StackFit.expand,
               children: [
-                for (final e in const {
-                  'Ctrl': 0xffe3,
-                  'Alt': 0xffe9,
-                  'Shift': 0xffe1,
-                  'Esc': 0xff1b,
-                  'Tab': 0xff09,
-                  '←': 0xff51,
-                  '↑': 0xff52,
-                  '↓': 0xff54,
-                  '→': 0xff53,
-                  'Enter': 0xff0d,
-                  '⌫': 0xff08,
-                }.entries)
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(42, 44),
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      foregroundColor: mods.contains(e.value)
-                          ? Colors.black
-                          : null,
-                      backgroundColor: mods.contains(e.value)
-                          ? const Color(0xff70ead1)
-                          : null,
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: foreground,
+                          fontSize: label.length == 1 ? 18 : 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                    onPressed: () {
-                      if (e.value >= 0xffe1) {
-                        setState(() {
-                          if (!mods.remove(e.value)) mods.add(e.value);
-                        });
-                      } else {
-                        emit(e.value);
-                      }
-                      input.requestFocus();
-                    },
-                    child: Text(e.key),
+                  ),
+                ),
+                if (pinned)
+                  Positioned(
+                    top: 1,
+                    right: 2,
+                    child: Icon(
+                      Icons.lock_rounded,
+                      size: 10,
+                      color: foreground,
+                    ),
                   ),
               ],
             ),
           ),
         ),
-        IconButton(
-          tooltip: 'Hide keyboard',
-          onPressed: widget.done,
-          icon: const Icon(Icons.keyboard_hide_outlined),
-        ),
-      ],
-    ),
+      ),
+    );
+  }
+
+  Widget modifier(String name, int code) => keycap(
+    name,
+    () => setState(() {
+      locked.remove(code);
+      if (!mods.remove(code)) mods.add(code);
+    }),
+    hold: () {
+      HapticFeedback.selectionClick();
+      setState(() {
+        mods.add(code);
+        locked.add(code);
+      });
+    },
+    selected: mods.contains(code),
+    pinned: locked.contains(code),
+    hint: 'Tap for the next key. Hold to lock. Tap again to release.',
   );
+
+  Widget key(String label, int code) {
+    final cap = keycap(
+      label,
+      () => emit(code),
+      hint: _repeatable.contains(code) ? 'Hold to repeat' : null,
+    );
+    if (!_repeatable.contains(code)) return cap;
+    return LayoutBuilder(
+      builder: (_, bounds) => GestureDetector(
+        excludeFromSemantics: true,
+        onLongPressStart: (_) => startRepeat(code),
+        onLongPressEnd: (_) => stopRepeat(),
+        onLongPressCancel: stopRepeat,
+        onLongPressMoveUpdate: (e) {
+          if (repeat != null &&
+              !(Offset.zero & bounds.biggest)
+                  .inflate(8)
+                  .contains(e.localPosition)) {
+            stopRepeat();
+          }
+        },
+        child: cap,
+      ),
+    );
+  }
+
+  // Named actions send exactly the shortcut shown. Clipboard buttons
+  // explicitly cross devices, while shell shortcuts stay on the host.
+  Widget shortcut(String label, int code, [List<int> chord = const [_ctrl]]) =>
+      keycap(label, () => emit(code, chord));
+
+  Widget clipboard(String label, VoidCallback? transfer, int fallback) =>
+      keycap(label, () {
+        consume();
+        if (transfer == null) {
+          emit(fallback, const [_ctrl]);
+        } else {
+          transfer();
+        }
+      }, accent: true);
+
+  List<Widget> panelKeys(_Panel panel) => switch (panel) {
+    _Panel.edit => [
+      shortcut('Select all', 97),
+      clipboard('Copy', widget.copy, 99),
+      clipboard('Paste', widget.paste, 118),
+      shortcut('Undo', 122),
+      shortcut('Redo', 122, const [_ctrl, _shift]),
+      shortcut('Ctrl+X', 120),
+      shortcut('Ctrl+V', 118),
+      shortcut('Address', 108),
+      shortcut('Find', 102),
+      shortcut('Save', 115),
+    ],
+    _Panel.move => [
+      key('Home', 0xff50),
+      key('End', 0xff57),
+      key('PgUp', 0xff55),
+      key('PgDn', 0xff56),
+      key('Ins', 0xff63),
+      key('Del', 0xffff),
+      modifier('Super', _super),
+      shortcut('Alt Tab', 0xff09, const [_alt]),
+      shortcut('Ctrl Tab', 0xff09),
+      shortcut('⇧ Tab', 0xff09, const [_shift]),
+      key('⌫', 0xff08),
+      key('Enter', 0xff0d),
+    ],
+    _Panel.functions => [for (var i = 1; i <= 12; i++) key('F$i', 0xffbd + i)],
+    _Panel.shell => [
+      for (final letter in 'cdzlruaewk'.split(''))
+        shortcut('Ctrl+${letter.toUpperCase()}', letter.codeUnitAt(0)),
+      shortcut('Ctrl+⇧C', 99, const [_ctrl, _shift]),
+      shortcut('Ctrl+⇧V', 118, const [_ctrl, _shift]),
+    ],
+    _Panel.symbols => [
+      for (final symbol in r'|\/~`-_$&<>#'.split(''))
+        key(symbol, symbol.codeUnitAt(0)),
+    ],
+  };
+
+  Widget tabs() => Row(
+    children: [
+      for (final tab in _Panel.values)
+        Expanded(
+          child: keycap(tab.label, () {
+            stopRepeat();
+            setState(() => panel = tab);
+          }, selected: panel == tab),
+        ),
+    ],
+  );
+
+  Widget strip(List<Widget> children, double width, {Key? key}) =>
+      SingleChildScrollView(
+        key: key,
+        scrollDirection: Axis.horizontal,
+        // The ink belongs inside the viewport so it scrolls with the keys.
+        child: Material(
+          type: MaterialType.transparency,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final child in children)
+                SizedBox(width: width, child: child),
+            ],
+          ),
+        ),
+      );
+
+  Widget palette(bool short) {
+    final buttons = panelKeys(panel);
+    if (short) {
+      return SizedBox(
+        height: 44,
+        child: strip(
+          buttons,
+          panel == _Panel.edit ? 78 : 57,
+          key: ValueKey(panel),
+        ),
+      );
+    }
+    final columns = buttons.length ~/ 2;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final offset in [0, columns])
+          SizedBox(
+            height: 44,
+            child: Row(
+              children: [
+                for (final button in buttons.skip(offset).take(columns))
+                  Expanded(child: button),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final available =
+        widget.viewportHeight ??
+        media.size.height - media.viewInsets.bottom - media.padding.vertical;
+    final short = available < 300;
+    final single = available < 146;
+    return IconButtonTheme(
+      data: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          minimumSize: const Size(40, 44),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: EdgeInsets.zero,
+          iconSize: 21,
+        ),
+      ),
+      child: Material(
+        color: const Color(0xff141e2b),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (expanded && !single) ...[
+              if (!short) SizedBox(height: 44, child: tabs()),
+              palette(short),
+              if (!short && available >= 390)
+                const SizedBox(
+                  height: 22,
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Hold a modifier to lock  ·  Hold arrows to repeat',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Color(0xffb3c2d3),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+            SizedBox(
+              key: const ValueKey('inputBar'),
+              height: 44,
+              child: Row(
+                children: [
+                  editor,
+                  for (final entry in const {
+                    'Ctrl': _ctrl,
+                    'Alt': _alt,
+                    'Shift': _shift,
+                  }.entries)
+                    SizedBox(
+                      width: entry.key == 'Alt' ? 35 : 42,
+                      child: modifier(entry.key, entry.value),
+                    ),
+                  if (mods.contains(_super) &&
+                      (!expanded || panel != _Panel.move))
+                    SizedBox(width: 46, child: modifier('Super', _super)),
+                  const VerticalDivider(width: 4, indent: 9, endIndent: 9),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (_, box) {
+                        if (single && expanded) {
+                          return strip(
+                            [for (final p in _Panel.values) ...panelKeys(p)],
+                            64,
+                            key: const ValueKey('allKeys'),
+                          );
+                        }
+                        if (short && expanded) {
+                          return SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SizedBox(
+                              width: box.maxWidth.clamp(250, double.infinity),
+                              child: Material(
+                                type: MaterialType.transparency,
+                                child: tabs(),
+                              ),
+                            ),
+                          );
+                        }
+                        return strip([
+                          for (final entry in _baseKeys.entries)
+                            key(entry.key, entry.value),
+                        ], (box.maxWidth / 6).clamp(31.0, 48.0));
+                      },
+                    ),
+                  ),
+                  IconButton(
+                    constraints: const BoxConstraints.tightFor(
+                      width: 40,
+                      height: 44,
+                    ),
+                    tooltip: expanded ? 'Fewer keys' : 'More keys',
+                    color: _mint,
+                    icon: Icon(
+                      expanded ? Icons.expand_more_rounded : Icons.apps_rounded,
+                    ),
+                    onPressed: () {
+                      stopRepeat();
+                      setState(() => expanded = !expanded);
+                    },
+                  ),
+                  IconButton(
+                    constraints: const BoxConstraints.tightFor(
+                      width: 40,
+                      height: 44,
+                    ),
+                    tooltip: 'Hide keyboard',
+                    onPressed: widget.done,
+                    icon: const Icon(Icons.keyboard_hide_outlined),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

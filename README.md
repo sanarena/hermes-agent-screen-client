@@ -63,8 +63,24 @@ The library shows a time-stamped snapshot for each visible running screen. Selec
 | Scroll vertically or horizontally | Slide two fingers together. Touch again to stop momentum. |
 | Select or drag | Hold and move, or tap then drag. The hand button also turns on drag mode. |
 | Zoom | Pinch or spread. The view tracks the cursor and stops at the desktop edges. Tap the zoom button to fit again. |
-| Type | Tap Keyboard to type directly. The accessory row has one-shot Ctrl, Alt and Shift, arrows, Esc, Tab, Enter and Backspace. Composing text stays local until committed. Use Send text for a longer passage. |
+| Type | Tap Keyboard to type directly. Composing text stays local until committed. Tap the grid above the keyboard for more keys. Use Send text for a longer passage. |
 | Full screen | Tap the expand icon. Use the floating button to restore controls. |
+
+### iPhone keyboard
+
+Tap **Ctrl**, **Alt** or **Shift** to apply it to the next key. Combine modifiers in any order. Hold a modifier until its lock appears, then tap it to release. For example, lock Shift and hold an arrow to extend a selection. The arrows, Backspace, Delete, Page Up and Page Down repeat until you lift or slide away. Swipe the middle of the row for additional keys.
+
+Tap the **grid** to expand the toolbar without closing the keyboard. Use the down arrow to collapse it. Short landscape layouts use a scrolling row to keep more of the desktop visible.
+
+| Panel | Keys and actions |
+| --- | --- |
+| Edit | **Copy** and **Paste** transfer text or supported media between the screen and your phone. Ctrl+X and Ctrl+V use the remote clipboard. Select all, Undo, Redo, Find, Save and Address (Ctrl+L) send desktop shortcuts. |
+| Move | Home, End, Page Up, Page Down, Insert, Delete, Super, Alt+Tab, Ctrl+Tab, Shift+Tab, Backspace and Enter. |
+| F1–12 | All twelve function keys. Combine with modifiers as needed. |
+| Shell | Ctrl+C interrupts a terminal command. Ctrl+R searches shell history. Ctrl+Shift+C and Ctrl+Shift+V use the terminal's remote clipboard shortcuts. Behavior depends on your shell and terminal. |
+| #+= | Punctuation for paths, pipes, redirection and shell variables. |
+
+### Pointer and desktop shortcuts
 
 While you have control, the pointer follows the remote app. Links, text fields, resize handles, and custom cursors use the shape and click point supplied by the display server. Mac uses a native cursor at fit. The zoomed Mac viewer and iPhone draw the cursor over the desktop. It grows and shrinks with zoom while the click point stays aligned. Watch mode keeps the pointer in the screen stream. No additional Hermes plugin is required.
 

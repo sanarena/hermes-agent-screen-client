@@ -484,11 +484,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   void stroke(int code, {bool ctrl = false}) {
     if (!session.canSend) return;
-    final rfb = session.rfb!;
-    if (ctrl) rfb.key(0xffe3, true);
-    rfb.key(code, true);
-    rfb.key(code, false);
-    if (ctrl) rfb.key(0xffe3, false);
+    session.rfb!.chord(code, ctrl ? const [0xffe3] : const []);
   }
 
   Future<void> transfer(bool copy, {String? text}) async {
@@ -888,18 +884,18 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       RemoteKeyboard(
                         (code, mods) {
                           if (!foreground || !session.canSend) return;
-                          for (final mod in mods) {
-                            session.rfb!.key(mod, true);
-                          }
-                          stroke(code);
-                          for (final mod in mods.reversed) {
-                            session.rfb!.key(mod, false);
-                          }
+                          session.rfb!.chord(code, mods);
                         },
                         () {
                           setState(() => typing = false);
                           focus.requestFocus();
                         },
+                        viewportHeight:
+                            MediaQuery.sizeOf(context).height -
+                            MediaQuery.viewInsetsOf(context).bottom -
+                            MediaQuery.paddingOf(context).vertical,
+                        copy: () => transfer(true),
+                        paste: () => transfer(false),
                       ),
                     if (mobile && !hidden && ready && !typing)
                       Container(

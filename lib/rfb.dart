@@ -464,7 +464,7 @@ class Rfb {
     if (p != bytes.length) throw const FormatException('Unexpected tile bytes');
   }
 
-  void key(int keysym, bool down) => send([
+  static List<int> _key(int keysym, bool down) => [
     4,
     down ? 1 : 0,
     0,
@@ -473,6 +473,15 @@ class Rfb {
     (keysym >>> 16) & 255,
     (keysym >>> 8) & 255,
     keysym & 255,
+  ];
+  void key(int keysym, bool down) => send(_key(keysym, down));
+
+  // Keep the entire stroke in one WebSocket frame, including releases.
+  void chord(int code, List<int> modifiers) => send([
+    for (final m in modifiers) ..._key(m, true),
+    ..._key(code, true),
+    ..._key(code, false),
+    for (final m in modifiers.reversed) ..._key(m, false),
   ]);
   void pointer(int x, int y, int buttons) =>
       send([5, buttons, x >> 8, x & 255, y >> 8, y & 255]);
