@@ -9,6 +9,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'direct.dart';
 import 'hermes.dart';
 import 'peer_signal.dart';
+import 'peer_desktop.dart';
 import 'rfb.dart';
 import 'transfers.dart' show fileBridge, validRelativeName;
 
@@ -23,6 +24,7 @@ class PeerStream extends DesktopStream {
   RTCDataChannel? _input;
   MediaStreamTrack? _track;
   String? _ticket;
+  bool macHost = true;
   bool allowControl = false, _local = false, _visible = true;
   bool get _enabled => allowControl && _local && _visible && !_done.isCompleted;
   Timer? _timer;
@@ -171,6 +173,7 @@ class PeerStream extends DesktopStream {
       }, token: password);
       if (_done.isCompleted) return;
       _ticket = answer['session'] as String;
+      macHost = answer['platform'] == null || answer['platform'] == 'macos';
       allowControl = answer['control'] == true;
       await peer.setRemoteDescription(
         RTCSessionDescription(answer['sdp'] as String, 'answer'),
@@ -282,7 +285,7 @@ class PeerStream extends DesktopStream {
   Future<bool> files(String op) async {
     if (!_enabled) return false;
     if (op == 'send') {
-      final paths = await fileBridge.invokeListMethod<String>('pickFiles');
+      final paths = await choosePeerFiles();
       if (paths == null || paths.isEmpty) return false;
       try {
         for (final path in paths) {
@@ -308,8 +311,7 @@ class PeerStream extends DesktopStream {
           ? await Directory.systemTemp.createTemp('receive-')
           : null;
       try {
-        final folder =
-            temp?.path ?? await fileBridge.invokeMethod<String>('destination');
+        final folder = temp?.path ?? await peerDestination();
         if (folder == null || !_enabled) return false;
         final res = await _signal.post('/receive', token: _ticket);
         final name = utf8.decode(
@@ -320,10 +322,12 @@ class PeerStream extends DesktopStream {
         }
         final file = File('$folder/$name');
         await savePeerFile(file, res, res.contentLength, () => _enabled);
-        await fileBridge.invokeMethod(
-          Platform.isIOS ? 'export' : 'reveal',
-          file.path,
-        );
+        if (!pcDesktop) {
+          await fileBridge.invokeMethod(
+            Platform.isIOS ? 'export' : 'reveal',
+            file.path,
+          );
+        }
       } finally {
         await temp?.delete(recursive: true);
       }

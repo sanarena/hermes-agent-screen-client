@@ -1,0 +1,183 @@
+#pragma once
+#include <flutter_linux/flutter_linux.h>
+#include <gdk/gdkx.h>
+#include <gtk/gtk.h>
+#include <string>
+#include <vector>
+#include "host_input.h"
+
+class HostBridge {
+ public:
+  explicit HostBridge(FlView* view) {
+    auto* messenger = fl_engine_get_binary_messenger(fl_view_get_engine(view));
+    g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+    channel_ = fl_method_channel_new(messenger, "dev.hermesscreens/host",
+                                     FL_METHOD_CODEC(codec));
+    fl_method_channel_set_method_call_handler(
+        channel_,
+        [](FlMethodChannel*, FlMethodCall* call, gpointer data) {
+          static_cast<HostBridge*>(data)->handle(call);
+        },
+        this, nullptr);
+    auto* display = gdk_display_get_default();
+    if (GDK_IS_X11_DISPLAY(display) && !g_getenv("WAYLAND_DISPLAY")) {
+      input_.device.display = gdk_x11_display_get_xdisplay(display);
+      input_.device.screen = DefaultScreen(input_.device.display);
+    }
+    clipboard_ = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    g_signal_connect(
+        clipboard_, "owner-change",
+        G_CALLBACK(+[](GtkClipboard*, GdkEventOwnerChange*, gpointer data) {
+          static_cast<HostBridge*>(data)->count_++;
+        }),
+        this);
+    g_signal_connect(gdk_screen_get_default(), "monitors-changed",
+                     G_CALLBACK(+[](GdkScreen*, gpointer data) {
+                       static_cast<HostBridge*>(data)->stop();
+                     }),
+                     this);
+    g_autoptr(GError) error = nullptr;
+    bus_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+    if (bus_) {
+      for (const char* iface :
+           {"org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver",
+            "org.kde.screensaver"}) {
+        watches_.push_back(g_dbus_connection_signal_subscribe(
+            bus_, nullptr, iface, "ActiveChanged", nullptr, nullptr,
+            G_DBUS_SIGNAL_FLAGS_NONE,
+            [](GDBusConnection*, const gchar*, const gchar*, const gchar*,
+               const gchar*, GVariant* args, gpointer data) {
+              if (!g_variant_is_of_type(args, G_VARIANT_TYPE("(b)"))) return;
+              gboolean active = FALSE;
+              g_variant_get(args, "(b)", &active);
+              if (active) static_cast<HostBridge*>(data)->stop();
+            },
+            this, nullptr));
+      }
+    }
+  }
+  ~HostBridge() {
+    input_.disarm();
+    if (bus_) {
+      for (auto watch : watches_)
+        g_dbus_connection_signal_unsubscribe(bus_, watch);
+      g_object_unref(bus_);
+    }
+    g_signal_handlers_disconnect_by_data(clipboard_, this);
+    g_signal_handlers_disconnect_by_data(gdk_screen_get_default(), this);
+    fl_method_channel_set_method_call_handler(channel_, nullptr, nullptr,
+                                              nullptr);
+    g_object_unref(channel_);
+  }
+
+ private:
+  DesktopInput<X11Input> input_;
+  FlMethodChannel* channel_;
+  GtkClipboard* clipboard_;
+  int64_t count_ = 0;
+  bool hosting_ = false;
+  GDBusConnection* bus_ = nullptr;
+  std::vector<guint> watches_;
+  void stop() {
+    input_.disarm();
+    if (!hosting_) return;
+    hosting_ = false;
+    fl_method_channel_invoke_method(channel_, "stop", nullptr, nullptr, nullptr,
+                                    nullptr);
+  }
+  bool choose(FlValue* args) {
+    if (!input_.device.display || !args ||
+        fl_value_get_type(args) != FL_VALUE_TYPE_INT)
+      return false;
+    auto* display = gdk_display_get_default();
+    const auto index = fl_value_get_int(args);
+    if (index < 0 || index >= gdk_display_get_n_monitors(display)) return false;
+    auto* m = gdk_display_get_monitor(display, static_cast<int>(index));
+    GdkRectangle area;
+    gdk_monitor_get_geometry(m, &area);
+    int scale = gdk_monitor_get_scale_factor(m);
+    auto& d = input_.device;
+    d.left = area.x * scale;
+    d.top = area.y * scale;
+    d.width = area.width * scale;
+    d.height = area.height * scale;
+    return d.ready();
+  }
+  bool event(FlValue* args) {
+    if (!args || fl_value_get_type(args) != FL_VALUE_TYPE_LIST ||
+        fl_value_get_length(args) < 3)
+      return false;
+    auto* tag = fl_value_get_list_value(args, 0);
+    auto* a = fl_value_get_list_value(args, 1);
+    auto* b = fl_value_get_list_value(args, 2);
+    if (fl_value_get_type(tag) != FL_VALUE_TYPE_STRING) return false;
+    const std::string op = fl_value_get_string(tag);
+    if (op == "key" && fl_value_get_type(a) == FL_VALUE_TYPE_INT &&
+        fl_value_get_type(b) == FL_VALUE_TYPE_BOOL)
+      return input_.key(fl_value_get_int(a), fl_value_get_bool(b));
+    if (op != "pointer" || fl_value_get_length(args) != 4 ||
+        fl_value_get_type(a) != FL_VALUE_TYPE_FLOAT ||
+        fl_value_get_type(b) != FL_VALUE_TYPE_FLOAT)
+      return false;
+    auto* mask = fl_value_get_list_value(args, 3);
+    return fl_value_get_type(mask) == FL_VALUE_TYPE_INT &&
+           input_.pointer(fl_value_get_float(a), fl_value_get_float(b),
+                          fl_value_get_int(mask));
+  }
+  void handle(FlMethodCall* call) {
+    const std::string name = fl_method_call_get_name(call);
+    auto* args = fl_method_call_get_args(call);
+    g_autoptr(FlValue) result = nullptr;
+    bool ok = true;
+    if (name == "status") {
+      hosting_ = args && fl_value_get_type(args) == FL_VALUE_TYPE_STRING;
+      if (!hosting_) input_.disarm();
+    } else if (name == "authorize")
+      result = fl_value_new_bool(choose(args));
+    else if (name == "arm")
+      ok = hosting_ && choose(args) && input_.arm();
+    else if (name == "release")
+      input_.release();
+    else if (name == "disarm")
+      input_.disarm();
+    else if (name == "count")
+      result = fl_value_new_int(count_);
+    else if (name == "input")
+      ok = hosting_ && input_.active() && event(args);
+    else if (name == "shortcut")
+      ok = input_.active() && fl_value_get_type(args) == FL_VALUE_TYPE_STRING &&
+           input_.shortcut(std::string(fl_value_get_string(args)) == "c");
+    else if (name == "readPng") {
+      g_autoptr(GdkPixbuf) img = gtk_clipboard_wait_for_image(clipboard_);
+      if (img) {
+        g_autofree gchar* bytes = nullptr;
+        gsize size = 0;
+        ok = gdk_pixbuf_save_to_buffer(img, &bytes, &size, "png", nullptr,
+                                       nullptr);
+        if (ok && size <= 24 * 1024 * 1024)
+          result =
+              fl_value_new_uint8_list(reinterpret_cast<uint8_t*>(bytes), size);
+      }
+    } else if (name == "writePng" &&
+               fl_value_get_type(args) == FL_VALUE_TYPE_UINT8_LIST) {
+      g_autoptr(GdkPixbufLoader) loader =
+          gdk_pixbuf_loader_new_with_type("png", nullptr);
+      ok = loader &&
+           gdk_pixbuf_loader_write(loader, fl_value_get_uint8_list(args),
+                                   fl_value_get_length(args), nullptr);
+      if (loader) ok = gdk_pixbuf_loader_close(loader, nullptr) && ok;
+      if (ok && gdk_pixbuf_loader_get_pixbuf(loader))
+        gtk_clipboard_set_image(clipboard_,
+                                gdk_pixbuf_loader_get_pixbuf(loader));
+      else
+        ok = false;
+    } else
+      ok = false;
+    if (ok)
+      fl_method_call_respond_success(call, result, nullptr);
+    else
+      fl_method_call_respond_error(call, "control",
+                                   "Desktop input or clipboard unavailable.",
+                                   nullptr, nullptr);
+  }
+};

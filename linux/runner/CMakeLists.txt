@@ -24,3 +24,6 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+pkg_check_modules(INPUT REQUIRED IMPORTED_TARGET xtst x11)
+target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::INPUT)

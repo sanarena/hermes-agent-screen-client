@@ -125,7 +125,7 @@ class _HostPanelState extends State<HostPanel> {
             if (!host.running) ...[
               if (!Platform.isMacOS)
                 const Text(
-                  'Share one display with a paired viewer on your private network. View only. Stop hosting before leaving this computer unattended.',
+                  'Share one display with a paired viewer on your private network. Stop hosting before leaving this computer unattended.',
                 )
               else
                 const Text(
@@ -179,17 +179,20 @@ class _HostPanelState extends State<HostPanel> {
                         : (v) => setState(() => source = v),
                   ),
               ],
-              if (Platform.isMacOS)
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: control,
-                  onChanged: host.busy
-                      ? null
-                      : (v) => setState(() => control = v),
-                  title: const Text('Allow remote control'),
-                  subtitle: const Text(
-                    'Paired viewers can use this Mac’s mouse, keyboard and clipboard and request file transfers.',
-                  ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: control,
+                onChanged: host.busy
+                    ? null
+                    : (v) => setState(() => control = v),
+                title: const Text('Allow remote control'),
+                subtitle: const Text(
+                  'Paired viewers can use this computer’s mouse, keyboard and clipboard and request file transfers.',
+                ),
+              ),
+              if (Platform.isLinux)
+                const Text(
+                  'Remote control requires an X11 session with XTEST enabled.',
                 ),
               if (Platform.isMacOS)
                 const Text(

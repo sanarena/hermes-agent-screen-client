@@ -34,9 +34,11 @@ class Session {
   final DirectDevice? device;
   VncConnection? _directSocket;
   DesktopTunnel? _tunnel;
-  late final keys = RemoteKeys(
+  RemoteKeys get keys => RemoteKeys(
     appleClient: Platform.isMacOS || Platform.isIOS,
-    macHost: device?.kind == DeviceKind.mac || device?.peer == true,
+    macHost:
+        device?.kind == DeviceKind.mac ||
+        (rfb is PeerStream && (rfb as PeerStream).macHost),
   );
   bool get viewOnly => active && rfb is PeerStream
       ? !(rfb as PeerStream).allowControl

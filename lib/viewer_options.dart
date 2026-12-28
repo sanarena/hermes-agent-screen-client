@@ -106,8 +106,8 @@ extension _Options on _ViewerState {
       if (session.rfb case PeerStream stream) {
         toast(
           op == 'send'
-              ? 'Choose a destination on the host Mac.'
-              : 'Choose one file on the host Mac.',
+              ? 'Choose a destination on the host.'
+              : 'Choose one file on the host.',
         );
         if (await stream.files(op) && mounted) toast('Transfer complete');
         return;
@@ -289,13 +289,13 @@ extension _Options on _ViewerState {
                   ),
                 ],
                 if (session.rfb is PeerStream &&
-                    (Platform.isMacOS || Platform.isIOS)) ...[
+                    (Platform.isMacOS || Platform.isIOS || pcDesktop)) ...[
                   const Divider(),
                   for (final send in [true, false])
                     ListTile(
                       title: Text(send ? 'Send files' : 'Receive a file'),
                       subtitle: const Text(
-                        'Requires approval on the Mac · 512 MiB per file',
+                        'Requires approval on the host · 512 MiB per file',
                       ),
                       leading: Icon(send ? Icons.upload_file : Icons.download),
                       enabled: session.canSend,

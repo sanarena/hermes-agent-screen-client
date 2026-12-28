@@ -17,6 +17,7 @@ import 'desktop_cursor.dart';
 import 'direct.dart';
 import 'remote_cursor.dart';
 import 'peer_stream.dart';
+import 'peer_desktop.dart';
 import 'rfb.dart' show CursorShape;
 import 'hermes.dart';
 import 'library.dart';
@@ -688,7 +689,12 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       if (copy) {
         final result = await session.transfer(null, rich: true);
         if (!mounted || !foreground || generation != gen) return;
-        if (result is Media) {
+        if (result is Media && pcDesktop && session.rfb is PeerStream) {
+          await writeDesktopImage(
+            result.bytes,
+            allowed: () => mounted && foreground && generation == gen,
+          );
+        } else if (result is Media) {
           await native.invokeMethod<void>('writeMedia', {
             'kind': result.kind,
             'bytes': result.bytes,
@@ -703,7 +709,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         toast('Copied to this device');
       } else {
         Uint8List? media;
-        if ((!widget.server.direct || widget.server.device?.peer == true) &&
+        if (pcDesktop && session.rfb is PeerStream && text == null) {
+          media = await readDesktopImage();
+        } else if ((!widget.server.direct ||
+                widget.server.device?.peer == true) &&
             text == null &&
             (Platform.isMacOS || Platform.isIOS)) {
           try {

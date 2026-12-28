@@ -10,6 +10,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'hermes.dart';
 import 'library.dart';
 import 'peer_signal.dart';
+import 'peer_desktop.dart';
 import 'processor.dart';
 import 'transfers.dart' show fileBridge, validRelativeName;
 
@@ -26,8 +27,6 @@ Future<Map<String, String>> hostDisplays() async {
         source.id: source.name,
   };
 }
-
-const hostPlatform = MethodChannel('dev.hermesscreens/host');
 
 class PeerHost extends ChangeNotifier {
   static const _identityKey = 'webrtc.host.identity.v1',
@@ -86,11 +85,20 @@ class PeerHost extends ChangeNotifier {
     _update();
     try {
       if (!Platform.isMacOS) {
-        if (control) {
-          throw const Problem('Only viewing is available on this host.');
-        }
-        if (source == null || !(await hostDisplays()).containsKey(source)) {
+        final displays = await hostDisplays();
+        if (source == null || !displays.containsKey(source)) {
           throw const Problem('Select an available display first.');
+        }
+        if (control) {
+          final index = displays.keys.toList().indexOf(source);
+          if (await hostPlatform.invokeMethod<bool>('authorize', index) !=
+              true) {
+            throw Problem(
+              Platform.isLinux
+                  ? 'Control needs an X11 session with XTEST enabled. You can still share in view-only mode.'
+                  : 'Input is unavailable on the selected monitor.',
+            );
+          }
         }
         _source = source;
       } else {
@@ -135,7 +143,7 @@ class PeerHost extends ChangeNotifier {
               : Map<String, String>.from(jsonDecode(saved)),
         );
       if (_disposed) return;
-      _native = Platform.isMacOS;
+      _native = true;
       await _listen(address, peerPort, control);
       if (!running) return;
       if (_native) {
@@ -325,6 +333,7 @@ class PeerHost extends ChangeNotifier {
               'sdp': answer,
               'session': call.ticket,
               'control': call.control,
+              'platform': Platform.operatingSystem,
             }),
           );
         } catch (_) {
@@ -447,7 +456,10 @@ class _HostCall {
     // Use only the video transceiver and input channel offered by the viewer.
     await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
     if (closed) throw StateError('closed');
-    if (source != null && !(await hostDisplays()).containsKey(source)) {
+    final monitor = source == null
+        ? null
+        : (await hostDisplays()).keys.toList().indexOf(source);
+    if (monitor != null && monitor < 0) {
       throw const Problem('The selected display is no longer available.');
     }
     if (closed) throw StateError('closed');
@@ -472,7 +484,7 @@ class _HostCall {
       await peer.createAnswer(const {}),
     );
     if (closed) throw StateError('closed');
-    if (control) await hostPlatform.invokeMethod<void>('arm');
+    if (control) await hostPlatform.invokeMethod<void>('arm', monitor);
     if (closed) {
       _release();
       throw StateError('closed');
@@ -562,12 +574,15 @@ class _HostCall {
       }
       if (r.headers.value('X-Kind') == 'text') {
         await Clipboard.setData(ClipboardData(text: utf8.decode(bytes)));
+      } else if (pcDesktop) {
+        await writeDesktopImage(bytes, allowed: () => active);
       } else {
         await hostPlatform.invokeMethod<void>('pasteMedia', bytes);
       }
       if (active) await hostPlatform.invokeMethod<void>('shortcut', 'v');
     } else if (path == '/copy') {
-      final before = await fileBridge.invokeMethod<int>('count');
+      final counter = pcDesktop ? hostPlatform : fileBridge;
+      final before = await counter.invokeMethod<int>('count');
       if (!active) {
         out.statusCode = 403;
         return;
@@ -575,7 +590,19 @@ class _HostCall {
       await hostPlatform.invokeMethod<void>('shortcut', 'c');
       for (int i = 0; i < 40 && active; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 45));
-        if (await fileBridge.invokeMethod<int>('count') == before) continue;
+        if (await counter.invokeMethod<int>('count') == before) continue;
+        if (!active) break;
+        if (pcDesktop) {
+          final png = await readDesktopImage();
+          final text = png == null
+              ? (await Clipboard.getData(Clipboard.kTextPlain))?.text
+              : null;
+          final value = png ?? utf8.encode(text ?? '');
+          if (!active || value.isEmpty || value.length > maxMedia) break;
+          out.headers.set('X-Kind', png == null ? 'text' : 'png');
+          out.add(value);
+          return;
+        }
         final data = await hostPlatform.invokeMapMethod<String, dynamic>(
           'copied',
         );
@@ -596,9 +623,7 @@ class _HostCall {
         out.statusCode = 400;
         return;
       }
-      final folder = await _choose(
-        () => fileBridge.invokeMethod<String>('destination'),
-      );
+      final folder = await _choose(peerDestination);
       if (!active || folder == null) {
         out.statusCode = 403;
         return;
@@ -610,9 +635,7 @@ class _HostCall {
         () => active,
       );
     } else if (path == '/receive') {
-      final files = await _choose(
-        () => fileBridge.invokeListMethod<String>('pickFiles'),
-      );
+      final files = await _choose(() => choosePeerFiles(one: true));
       if (!active || files == null || files.length != 1) {
         out.statusCode = 403;
         return;

@@ -6,8 +6,8 @@ A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Con
 
 Hosting is off at launch. You can share a desktop directly over a trusted private IPv4 LAN or VPN without a Hermes server, a cloud account or a relay.
 
-1. On the sharing computer, choose the screen sharing icon or **Session options → Host this Mac**. On Windows and Linux, choose **Host this computer** and select a display. The Windows and Linux hosts are experimental and view-only.
-2. Select the local address the viewer can reach. On Mac, sharing uses the main display. Leave **Allow remote control** off for viewing only. Enabling it lets any paired viewer use the Mac’s mouse, keyboard and clipboard and request files while hosting is on.
+1. On the sharing computer, choose the screen sharing icon or **Session options → Host this Mac**. On Windows and Linux, choose **Host this computer** and select a display. On Linux, control requires X11 with XTEST. Wayland is view-only where screen capture works. Windows control is limited to the interactive desktop and cannot operate elevated or secure prompts.
+2. Select the local address the viewer can reach. On Mac, sharing uses the main display. Leave **Allow remote control** off for viewing only. Enabling it lets any paired viewer use the computer’s mouse, keyboard and clipboard and request files while hosting is on.
 3. Choose **Start hosting**. On Mac, grant Screen Recording and, for control, permission to send input in Privacy & Security. Reopen the app if macOS asks. If needed, allow private-network access in your firewall. Signaling uses TCP port 5943 and WebRTC negotiates separate media ports. Keep these ports private.
 4. On the viewer, choose **Add server → Hermes Screens · WebRTC**, enter the displayed address and choose **Continue**. Compare the entire SHA-256 fingerprint on both screens. If it matches, enter the one-time pairing code and choose **Save & connect**. A code expires after two minutes or five incorrect attempts. **Remember pairing** stores a device credential in secure storage. Generate a new code on the host for another device.
 
@@ -15,7 +15,7 @@ The host accepts one viewer at a time. **Disconnect** ends that session. **Revok
 
 The stream includes the host cursor and prefers H.264. WebRTC negotiates the codec and hardware acceleration depends on the devices. The sender targets up to 60 fps, adapts to processor load and requests 1 fps when the viewer is hidden. There is no audio stream. Signaling, clipboard and file data use pinned HTTPS. WebRTC encrypts video and input traffic.
 
-With control enabled on a Mac host, use explicit Copy and Paste for text and supported media up to 24 MiB. On Apple viewers, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
+With control enabled, use explicit Copy and Paste for text and supported media up to 24 MiB. Windows and Linux support text and PNG clipboard images. Use file transfer for other media. On Apple, Windows and Linux viewers, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
 
 ## Edit a saved connection
 
@@ -249,7 +249,7 @@ For previews, copy `plugin/screen-previews` to `~/.hermes/plugins/screen-preview
 
 ## Build and verification
 
-Use Flutter 3.47.6 or a compatible newer version. Build Windows on Windows with Visual Studio Desktop development with C++. For Linux, install the Flutter desktop build dependencies, GTK 3 and libsecret development packages. The desktop workflow builds x64 archives and checks that each client launches. Android requires the Android SDK and Java. The Android Gradle project uses local debug signing for test APKs. Configure your own signing key before distribution.
+Use Flutter 3.47.6 or a compatible newer version. Build Windows on Windows with Visual Studio Desktop development with C++. For Linux, install the Flutter desktop build dependencies, GTK 3, libsecret, X11 and XTEST development packages (including libxtst-dev on Ubuntu). The desktop workflow builds x64 archives and checks that each client launches. Android requires the Android SDK and Java. The Android Gradle project uses local debug signing for test APKs. Configure your own signing key before distribution.
 
 On Apple platforms use Xcode, CocoaPods and a development team able to sign for the destination device. Building the optional iPhone broadcast host requires the iOS 27 SDK and Swift 6.4 or newer. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
 
