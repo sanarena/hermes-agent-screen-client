@@ -298,6 +298,13 @@ class _HomeState extends State<Home> {
   }
 
   final hostService = PeerHost();
+  bool phoneSharing = false;
+  void updatePhoneSharing() {
+    if (mounted && phoneSharing != hostService.running) {
+      setState(() => phoneSharing = hostService.running);
+    }
+  }
+
   void openHost() => showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -381,8 +388,9 @@ class _HomeState extends State<Home> {
         checked: alerts,
         child: const Text('Agent attention alerts'),
       ),
-      if (canHostDesktop) PopupMenuItem(value: 'host', child: Text(hostTitle)),
-      if (Platform.isIOS && activeShare == null)
+      if (canHostDesktop && activeShare == null)
+        PopupMenuItem(value: 'host', child: Text(hostTitle)),
+      if (Platform.isIOS && activeShare == null && !phoneSharing)
         const PopupMenuItem(value: 'share', child: Text('Local iOS broadcast')),
       const PopupMenuItem(value: 'setup', child: Text('Agent Screen setup')),
       const PopupMenuDivider(),
@@ -428,6 +436,7 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    if (phoneHost) hostService.addListener(updatePhoneSharing);
     if (Platform.isIOS && restore) {
       pending.addAll(lib.prefs.getStringList('openScreens') ?? []);
     }
@@ -858,7 +867,7 @@ class _HomeState extends State<Home> {
           Expanded(
             key: const ValueKey('workspace'),
             child: MediaQuery.removePadding(
-              removeTop: activeShare != null,
+              removeTop: activeShare != null || phoneSharing,
               context: context,
               removeBottom: tabs.isNotEmpty && showSwitcher,
               child: Stack(
@@ -1054,7 +1063,7 @@ class _HomeState extends State<Home> {
                                 label: const Text('Enter a code'),
                               ),
                             ),
-                            if (canHostDesktop)
+                            if (canHostDesktop && activeShare == null)
                               Center(
                                 child: TextButton.icon(
                                   onPressed: openHost,
@@ -1062,7 +1071,9 @@ class _HomeState extends State<Home> {
                                   label: Text(hostTitle),
                                 ),
                               ),
-                            if (Platform.isIOS && activeShare == null)
+                            if (Platform.isIOS &&
+                                activeShare == null &&
+                                !phoneSharing)
                               Center(
                                 child: TextButton.icon(
                                   onPressed: sharePhone,
@@ -1167,6 +1178,7 @@ class _HomeState extends State<Home> {
             label: const Text('Enter a code'),
           ),
         if (canHostDesktop &&
+            activeShare == null &&
             (!small || servers > 0 && MediaQuery.sizeOf(context).width >= 380))
           IconButton(
             tooltip: hostTitle,

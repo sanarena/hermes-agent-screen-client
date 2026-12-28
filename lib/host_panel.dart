@@ -18,35 +18,39 @@ class HostingBar extends StatelessWidget {
     builder: (_, _) => host.running
         ? Material(
             color: const Color(0xff174941),
-            child: Row(
-              children: [
-                const SizedBox(width: 16),
-                const Icon(Icons.screen_share_outlined, size: 19),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: InkWell(
-                    onTap: open,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      child: Text(
-                        host.connected == null
-                            ? host.endpoint.startsWith('127.0.0.1:')
-                                  ? 'Hosting'
-                                  : 'Hosting · ${host.endpoint}'
-                            : !host.streaming
-                            ? 'Connecting…'
-                            : '${host.allowControl ? "Remote control allowed" : "Viewing"} · ${host.connected}',
-                        overflow: TextOverflow.ellipsis,
+            child: SafeArea(
+              bottom: false,
+              child: Row(
+                children: [
+                  const SizedBox(width: 16),
+                  const Icon(Icons.screen_share_outlined, size: 19),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: InkWell(
+                      onTap: open,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        child: Text(
+                          host.connected == null
+                              ? host.endpoint.startsWith('127.0.0.1:')
+                                    ? 'Hosting'
+                                    : 'Hosting · ${host.endpoint}'
+                              : !host.streaming
+                              ? 'Connecting…'
+                              : '${host.allowControl ? "Remote control allowed" : "Viewing"} · ${host.connected}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                TextButton(onPressed: open, child: const Text('Manage')),
-                TextButton(
-                  onPressed: host.stop,
-                  child: const Text('Stop hosting'),
-                ),
-              ],
+                  TextButton(onPressed: open, child: const Text('Manage')),
+                  TextButton(
+                    onPressed: host.stop,
+                    child: const Text('Stop hosting'),
+                  ),
+                ],
+              ),
             ),
           )
         : const SizedBox.shrink(),
