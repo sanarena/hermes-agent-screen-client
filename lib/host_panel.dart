@@ -156,7 +156,16 @@ class _HostPanelState extends State<HostPanel> {
                 ),
               if (!Platform.isMacOS && !loading) ...[
                 const SizedBox(height: 12),
-                if (displays.isEmpty)
+                if (source == portalDisplay)
+                  const ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.desktop_windows_outlined),
+                    title: Text('Wayland · Choose a monitor'),
+                    subtitle: Text(
+                      'Your desktop will ask which monitor to share when you start hosting.',
+                    ),
+                  )
+                else if (displays.isEmpty)
                   const Text(
                     'No displays available. Check screen sharing permissions and reopen this panel.',
                   )
@@ -190,7 +199,13 @@ class _HostPanelState extends State<HostPanel> {
                   'Paired viewers can use this computer’s mouse, keyboard and clipboard and request file transfers.',
                 ),
               ),
-              if (Platform.isLinux)
+              if (source == portalDisplay)
+                Text(
+                  control
+                      ? 'Approve both keyboard and pointer access. If your desktop only supports screen capture, turn off remote control.'
+                      : 'Only the display will be shared. No keyboard or pointer access is requested.',
+                )
+              else if (Platform.isLinux && !loading)
                 const Text(
                   'Remote control requires an X11 session with XTEST enabled.',
                 ),
@@ -273,6 +288,8 @@ class _HostPanelState extends State<HostPanel> {
                   ),
               ],
             ],
+            if (!host.running && error == null && host.notice != null)
+              Text(host.notice!),
             if (error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
@@ -299,7 +316,13 @@ class _HostPanelState extends State<HostPanel> {
                     !Platform.isMacOS && source == null
                 ? null
                 : start,
-            child: Text(host.busy ? 'Starting…' : 'Start hosting'),
+            child: Text(
+              host.busy
+                  ? source == portalDisplay
+                        ? 'Waiting for permission…'
+                        : 'Starting…'
+                  : 'Start hosting',
+            ),
           ),
       ],
     ),

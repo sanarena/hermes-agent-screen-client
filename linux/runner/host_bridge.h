@@ -4,7 +4,7 @@
 #include <gtk/gtk.h>
 #include <string>
 #include <vector>
-#include "host_input.h"
+#include "wayland/input.h"
 
 class HostBridge {
  public:
@@ -20,7 +20,9 @@ class HostBridge {
         },
         this, nullptr);
     auto* display = gdk_display_get_default();
-    if (GDK_IS_X11_DISPLAY(display) && !g_getenv("WAYLAND_DISPLAY")) {
+    wayland_ = !GDK_IS_X11_DISPLAY(display) || g_getenv("WAYLAND_DISPLAY") ||
+               !g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland");
+    if (!wayland_) {
       input_.device.display = gdk_x11_display_get_xdisplay(display);
       input_.device.screen = DefaultScreen(input_.device.display);
     }
@@ -57,7 +59,7 @@ class HostBridge {
     }
   }
   ~HostBridge() {
-    input_.disarm();
+    shutdown();
     if (bus_) {
       for (auto watch : watches_)
         g_dbus_connection_signal_unsubscribe(bus_, watch);
@@ -71,7 +73,49 @@ class HostBridge {
   }
 
  private:
-  DesktopInput<X11Input> input_;
+  DesktopInput<LinuxInput> input_;
+  bool wayland_ = false;
+  guint monitor_ = 0;
+  bool capturing_ = false;
+  void disconnect() {
+    input_.disarm();
+    if (input_.device.portal) {
+      input_.device.portal->disconnect();
+      hs_portal_frame(0, 0, nullptr);
+    }
+    capturing_ = false;
+  }
+  void shutdown() {
+    if (monitor_) {
+      g_source_remove(monitor_);
+      monitor_ = 0;
+    }
+    disconnect();
+    if (input_.device.portal) input_.device.portal->close();
+  }
+  void watch() {
+    if (monitor_) return;
+    monitor_ = g_timeout_add(
+        250,
+        [](gpointer data) -> gboolean {
+          auto* self = static_cast<HostBridge*>(data);
+          if (self->input_.device.portal->healthy()) return G_SOURCE_CONTINUE;
+          self->monitor_ = 0;
+          self->stop();
+          return G_SOURCE_REMOVE;
+        },
+        this);
+  }
+  static void approved(void* data, const char* error) {
+    auto* call = FL_METHOD_CALL(data);
+    if (error)
+      fl_method_call_respond_error(call, "portal", error, nullptr, nullptr);
+    else {
+      g_autoptr(FlValue) success = fl_value_new_bool(true);
+      fl_method_call_respond_success(call, success, nullptr);
+    }
+    g_object_unref(call);
+  }
   FlMethodChannel* channel_;
   GtkClipboard* clipboard_;
   int64_t count_ = 0;
@@ -79,7 +123,7 @@ class HostBridge {
   GDBusConnection* bus_ = nullptr;
   std::vector<guint> watches_;
   void stop() {
-    input_.disarm();
+    shutdown();
     if (!hosting_) return;
     hosting_ = false;
     fl_method_channel_invoke_method(channel_, "stop", nullptr, nullptr, nullptr,
@@ -129,17 +173,46 @@ class HostBridge {
     auto* args = fl_method_call_get_args(call);
     g_autoptr(FlValue) result = nullptr;
     bool ok = true;
-    if (name == "status") {
+    auto& device = input_.device;
+    if (name == "wayland")
+      result = fl_value_new_bool(wayland_);
+    else if (name == "requestPortal" && wayland_ && !hosting_ && args &&
+             fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
+      if (!bus_ || !device.load()) {
+        fl_method_call_respond_error(
+            call, "portal",
+            "Wayland sharing needs the session bus, libportal, PipeWire and "
+            "libyuv. Check the Linux setup instructions.",
+            nullptr, nullptr);
+        return;
+      }
+      device.portal->request(fl_value_get_bool(args), approved,
+                             g_object_ref(call));
+      return;
+    } else if (name == "cancelPortal" && wayland_)
+      shutdown();
+    else if (name == "portalCapture" && wayland_) {
+      capturing_ = ok =
+          hosting_ && device.portal && device.portal->capture(hs_portal_frame);
+    } else if (name == "portalRate" && wayland_ && args &&
+               fl_value_get_type(args) == FL_VALUE_TYPE_INT) {
+      if (capturing_) device.portal->pace(fl_value_get_int(args));
+    } else if (name == "status") {
       hosting_ = args && fl_value_get_type(args) == FL_VALUE_TYPE_STRING;
-      if (!hosting_) input_.disarm();
+      if (!hosting_)
+        shutdown();
+      else if (wayland_) {
+        ok = device.portal && device.portal->granted();
+        if (ok) watch();
+      }
     } else if (name == "authorize")
       result = fl_value_new_bool(choose(args));
     else if (name == "arm")
-      ok = hosting_ && choose(args) && input_.arm();
+      ok = hosting_ && (wayland_ ? capturing_ : choose(args)) && input_.arm();
     else if (name == "release")
       input_.release();
     else if (name == "disarm")
-      input_.disarm();
+      disconnect();
     else if (name == "count")
       result = fl_value_new_int(count_);
     else if (name == "input")

@@ -18,8 +18,14 @@ bool get canHostDesktop =>
     Platform.isMacOS || Platform.isLinux || Platform.isWindows;
 String get hostTitle =>
     Platform.isMacOS ? 'Host this Mac' : 'Host this computer';
+const portalDisplay = 'hs-wayland';
+
 Future<Map<String, String>> hostDisplays() async {
   if (Platform.isMacOS) return {};
+  if (Platform.isLinux &&
+      await hostPlatform.invokeMethod<bool>('wayland') == true) {
+    return {portalDisplay: 'Choose in the system dialog'};
+  }
   final sources = await desktopCapturer.getSources(types: [SourceType.Screen]);
   return {
     for (final source in sources)
@@ -81,6 +87,7 @@ class PeerHost extends ChangeNotifier {
     }
     if (running || busy || _disposed) return;
     _busy = true;
+    final portal = Platform.isLinux && source == portalDisplay;
     notice = null;
     _update();
     try {
@@ -89,7 +96,24 @@ class PeerHost extends ChangeNotifier {
         if (source == null || !displays.containsKey(source)) {
           throw const Problem('Select an available display first.');
         }
-        if (control) {
+        if (portal) {
+          try {
+            final granted = await hostPlatform
+                .invokeMethod<bool>('requestPortal', control)
+                .timeout(const Duration(minutes: 2));
+            if (granted != true) {
+              throw const Problem('Screen sharing was denied.');
+            }
+          } on PlatformException catch (e) {
+            throw Problem(
+              e.message ?? 'Wayland screen sharing is unavailable.',
+            );
+          } on TimeoutException {
+            throw const Problem(
+              'Screen sharing timed out. Start again to choose a monitor.',
+            );
+          }
+        } else if (control) {
           final index = displays.keys.toList().indexOf(source);
           if (await hostPlatform.invokeMethod<bool>('authorize', index) !=
               true) {
@@ -148,11 +172,21 @@ class PeerHost extends ChangeNotifier {
       if (!running) return;
       if (_native) {
         hostPlatform.setMethodCallHandler((call) async {
-          if (call.method == 'stop') stop();
+          if (call.method == 'stop') {
+            if (portal) {
+              notice = 'Wayland sharing ended. Check your desktop permissions and PipeWire, then start hosting again.';
+            }
+            stop();
+          }
         });
       }
       if (_trusted.isEmpty) invite();
     } finally {
+      if (portal && !running) {
+        await hostPlatform
+            .invokeMethod<void>('cancelPortal')
+            .catchError((_) {});
+      }
       _busy = false;
       _update();
     }
@@ -339,7 +373,9 @@ class PeerHost extends ChangeNotifier {
         } catch (_) {
           if (_call == call) {
             disconnect(
-              'Could not start screen capture. Check screen recording permission.',
+              _source == portalDisplay
+                  ? 'Could not open the selected Wayland display. Check PipeWire and restart sharing.'
+                  : 'Could not start screen capture. Check screen recording permission.',
             );
           }
           return deny(503);
@@ -389,6 +425,7 @@ class _HostCall {
       _choosing = false;
   bool get active => !closed && control && _enabled;
   int _requested = 60, _current = 0;
+  bool _portal = false;
   double _scale = 1;
   Future<String> answer(
     String offer,
@@ -471,7 +508,8 @@ class _HostCall {
     // Use only the video transceiver and input channel offered by the viewer.
     await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
     if (closed) throw StateError('closed');
-    final monitor = source == null
+    _portal = Platform.isLinux && source == portalDisplay;
+    final monitor = source == null || _portal
         ? null
         : (await hostDisplays()).keys.toList().indexOf(source);
     if (monitor != null && monitor < 0) {
@@ -514,6 +552,10 @@ class _HostCall {
       // Keep native resolution on older hosts.
     }
     if (closed) throw StateError('closed');
+    if (_portal) {
+      await hostPlatform.invokeMethod<void>('portalCapture');
+      if (closed) throw StateError('closed');
+    }
     if (control) await hostPlatform.invokeMethod<void>('arm', monitor);
     if (closed) {
       _release();
@@ -530,6 +572,8 @@ class _HostCall {
     if (_changing || closed || target == _current || _sender == null) return;
     _changing = true;
     try {
+      if (_portal) await hostPlatform.invokeMethod<void>('portalRate', target);
+      if (closed) return;
       final params = _sender!.parameters;
       if (params.encodings?.isNotEmpty == true) {
         for (final e in params.encodings!) {
@@ -570,7 +614,7 @@ class _HostCall {
     _deadline?.cancel();
     _throttle?.cancel();
     _release();
-    if (control) {
+    if (control || _portal) {
       unawaited(hostPlatform.invokeMethod<void>('disarm').catchError((_) {}));
     }
     try {
