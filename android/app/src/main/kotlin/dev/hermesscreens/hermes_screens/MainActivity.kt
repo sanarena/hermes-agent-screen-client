@@ -1,6 +1,8 @@
 package dev.hermesscreens.hermes_screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
@@ -22,6 +24,12 @@ class MainActivity : FlutterActivity() {
                     try {
                         if (Build.VERSION.SDK_INT >= 26) startForegroundService(service)
                         else startService(service)
+                        // Let the user stop sharing from other apps. Declining
+                        // notifications still leaves the in-app Stop button.
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2929)
+                        }
                     } catch (e: Exception) {
                         ScreenShareService.ready = null
                         result.error("projection", "Open the app and approve screen sharing.", null)

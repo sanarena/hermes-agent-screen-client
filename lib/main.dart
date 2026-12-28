@@ -750,7 +750,9 @@ class _HomeState extends State<Home> {
   bool get merging => combined && lib.servers.length > 1;
   String source(Server s) =>
       lib.servers.any((other) => other != s && other.label == s.label)
-      ? s.url.authority
+      ? relayId(s.url) == null
+            ? s.url.authority
+            : '${s.label} · ${lib.servers.indexOf(s) + 1}'
       : s.label;
 
   List<_Screen> screens(Iterable<Server> servers) {
@@ -1404,17 +1406,20 @@ class _HomeState extends State<Home> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(s.label, style: heading, overflow: TextOverflow.ellipsis),
-                Text(
-                  s.url.authority,
-                  style: caption,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                if (relayId(s.url) == null)
+                  Text(
+                    s.url.authority,
+                    style: caption,
+                    overflow: TextOverflow.ellipsis,
+                  ),
               ],
             ),
           ),
           if (!s.locked)
             Text(
-              s.direct
+              relayId(s.url) != null
+                  ? 'Relay'
+                  : s.direct
                   ? 'Direct'
                   : hasLive
                   ? '${s.running.length} running'
@@ -3006,10 +3011,14 @@ class _RemotePairState extends State<RemotePair> {
         record.pin,
         code.text,
       );
+      var fallback = 'Remote screen';
+      for (var n = 2; widget.lib.servers.any((s) => s.label == fallback); n++) {
+        fallback = 'Remote screen $n';
+      }
       final server =
           old ??
           Server(
-            name.isEmpty ? 'Remote screen' : name,
+            name.isEmpty ? fallback : name,
             record.address,
             record.pin,
             widget.lib.cache,
