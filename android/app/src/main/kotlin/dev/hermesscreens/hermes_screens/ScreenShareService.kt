@@ -13,6 +13,7 @@ import io.flutter.plugin.common.MethodChannel
 class ScreenShareService : Service(), DisplayManager.DisplayListener {
     companion object {
         var ready: MethodChannel.Result? = null
+        var onNotificationsAllowed: (() -> Unit)? = null
         var onStopRequest: (() -> Unit)? = null
         private const val CHANNEL = "screen-share"
     }
@@ -44,6 +45,10 @@ class ScreenShareService : Service(), DisplayManager.DisplayListener {
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(29, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             } else startForeground(29, notification)
+            // Android drops the initial notification if consent was pending.
+            onNotificationsAllowed = {
+                getSystemService(NotificationManager::class.java).notify(29, notification)
+            }
             displays.registerDisplayListener(this, handler)
             ready?.success(null)
         } catch (e: Exception) {
@@ -63,6 +68,7 @@ class ScreenShareService : Service(), DisplayManager.DisplayListener {
         }
     }
     override fun onDestroy() {
+        onNotificationsAllowed = null
         handler.removeCallbacksAndMessages(null)
         displays.unregisterDisplayListener(this)
         val notify = onStopRequest
