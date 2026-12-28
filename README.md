@@ -64,7 +64,9 @@ Hermes Screens does not forward Apple Passwords or Touch ID to remote websites. 
 
 ### Optional Chromium launcher for XFCE
 
-On the Linux host, run `sh tool/passkey-browser/install.sh` from this checkout as the Hermes desktop user. The launcher requires Python 3, Chromium or Google Chrome, and the standard `~/.hermes` directory layout. In the remote desktop, choose **Applications → Internet → Hermes Passkey Browser**. You can also launch it from a terminal inside the agent screen with `python3 ~/.local/share/hermes-passkey-browser/launch.py`.
+On the Linux host, start the agent screens you plan to use. Run `sh tool/passkey-browser/install.sh` from this checkout as the Hermes desktop user. Each profile has its own XFCE menu. Run the installer again after starting a new profile for the first time. The launcher requires Python 3, Chromium or Google Chrome, and the standard `~/.hermes` directory layout. In the remote desktop, choose **Applications → Internet → Hermes Passkey Browser**. You can also launch it from a terminal inside the agent screen with `python3 ~/.local/share/hermes-passkey-browser/launch.py`.
+
+The launcher checks for a listening RFB socket before selecting a screen. On Ubuntu with Snap Chromium, it uses the standard systemd user bus for Snap startup and pins the browser to the agent's X11 display. System services such as notifications can be shared with other sessions of that Linux user.
 
 The launcher opens a persistent Chromium data directory for the current Hermes profile. Use the address bar in that window to visit the website. Existing browser sessions stay separate. With a nearby phone, the site's normal passkey prompt works in any compatible browser. For hosts without Bluetooth, the start page links to an optional [Bitwarden extension](https://bitwarden.com/help/storing-passkeys/). To use it, install it in this browser, use an agent-only account, then register an additional passkey on each supported site. The launcher does not install extensions or connect accounts.
 
