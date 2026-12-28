@@ -11,6 +11,106 @@ import 'package:hermes_screens/rfb.dart';
 import 'package:hermes_screens/streaming.dart';
 
 void main() {
+  testWidgets('Keyboard takes focus from the viewer and keeps it across taps', (
+    t,
+  ) async {
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Focus(
+            autofocus: true,
+            child: Column(
+              children: [
+                GestureDetector(
+                  onTap: () => visible.value = true,
+                  child: const Text('Canvas'),
+                ),
+                ValueListenableBuilder(
+                  valueListenable: visible,
+                  builder: (_, open, _) => open
+                      ? RemoteKeyboard((_, _) {}, () {})
+                      : const SizedBox(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    for (var i = 0; i < 2; i++) {
+      await t.tap(find.text('Canvas'));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isTrue,
+      );
+      expect(t.testTextInput.isVisible, isTrue);
+    }
+  });
+  testWidgets(
+    'Hidden streams defer requests and recover full color after load drops',
+    (t) async {
+      final input = StreamController<List<int>>();
+      final sends = <List<int>>[];
+      final colors = <List<int>>[];
+      final meter = StreamMeter();
+      late final Rfb rfb;
+      rfb = Rfb(input.stream, sends.add, (rgba, _, _) {
+        colors.add(rgba.toList());
+        if (colors.length == 1) rfb.visible = false;
+        if (colors.length == 2) meter.load = 0;
+        if (colors.length == 3) rfb.close();
+      })..meter = meter;
+      var done = false;
+      unawaited(rfb.run().then((_) => done = true));
+      input.add([
+        ...ascii.encode('RFB 003.008\n'),
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        ...List.filled(20, 0),
+      ]);
+      const raw = [0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0];
+      input.add([...raw, 1, 2, 3, 0]);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(sends.where((p) => p.first == 3), hasLength(1));
+      meter.load = 4;
+      rfb.visible = true;
+      rfb.visible = true;
+      expect(sends.where((p) => p.first == 3), hasLength(2));
+      expect(sends.last[1], 1);
+      input.add([...raw, 0, 248]);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(
+        sends.where((p) => p.first == 0 && p.length == 20).map((p) => p[4]),
+        [32, 16, 32],
+      );
+      expect(sends.last.take(2), [3, 0]);
+      input.add([...raw, 4, 5, 6, 0]);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(done, isTrue);
+      unawaited(input.close());
+      await t.pump();
+      expect(colors, [
+        [1, 2, 3, 255],
+        [255, 0, 0, 255],
+        [4, 5, 6, 255],
+      ]);
+    },
+  );
   testWidgets(
     'Focus timer survives status polling and cancels on early return',
     (t) async {

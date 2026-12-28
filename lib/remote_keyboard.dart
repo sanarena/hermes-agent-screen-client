@@ -30,6 +30,11 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
   void initState() {
     super.initState();
     controller.addListener(commit);
+    // The viewer already owns keyboard focus when this control is inserted.
+    // Autofocus alone only works when the focus scope is empty.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) input.requestFocus();
+    });
   }
 
   @override
@@ -73,7 +78,7 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
             opacity: 0,
             child: TextField(
               focusNode: input,
-              autofocus: true,
+              onTapOutside: (_) {},
               controller: controller,
               autocorrect: false,
               enableSuggestions: false,

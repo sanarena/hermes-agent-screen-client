@@ -9,6 +9,7 @@ import 'package:flutter/scheduler.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -234,7 +235,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     if (msg != null && foreground) toast(msg);
   }
 
-  bool get mobile => Platform.isAndroid || Platform.isIOS;
+  bool get mobile =>
+      Platform.isAndroid || defaultTargetPlatform == TargetPlatform.iOS;
   @override
   void initState() {
     super.initState();
@@ -477,12 +479,13 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   Future<void> transfer(bool copy, {String? text}) async {
     if (!foreground || !session.canSend || clipping) return;
     resetSync();
+    final gen = generation;
     clipping = true;
     try {
       const native = MethodChannel('dev.hermesscreens/media');
       if (copy) {
         final result = await session.transfer(null, rich: true);
-        if (!mounted || !foreground) return;
+        if (!mounted || !foreground || generation != gen) return;
         if (result is Media) {
           await native.invokeMethod<void>('writeMedia', {
             'kind': result.kind,
@@ -511,7 +514,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         if (media == null && (value == null || value.isEmpty)) {
           throw const Problem('Copy text, an image, video or audio first.');
         }
-        if (!mounted || !foreground) return;
+        if (!mounted || !foreground || generation != gen) return;
         await session.transfer(value, media: media);
       }
     } on PlatformException catch (e) {
@@ -575,7 +578,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   Future<void> typeText() async {
     var value = '';
-    if (Platform.isMacOS) await native.invokeMethod('active', false);
+    releaseKeys();
+    resetSync();
+    final desktop = Platform.isMacOS && widget.onClose == null;
+    if (desktop) await native.invokeMethod('editingLocalText', true);
     if (!mounted) return;
     focus.unfocus();
     final result = await showDialog<String>(
@@ -602,7 +608,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       ),
     );
     if (!mounted) return;
-    if (Platform.isMacOS) await native.invokeMethod('active', true);
+    if (desktop) await native.invokeMethod('editingLocalText', false);
+    if (!mounted) return;
+    resetSync();
     focus.requestFocus();
     if (result != null) await transfer(false, text: result);
   }

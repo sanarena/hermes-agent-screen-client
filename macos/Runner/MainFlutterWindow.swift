@@ -29,6 +29,8 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     UserDefaults.standard.set(tabOrder, forKey: "LastScreens")
   }
 
+  // Editing local text must not stop window focus and occlusion reports.
+  private var editingLocalText = false
   private var remote = false
   private let zoomCursor = ZoomCursor()
   private var zoomArea = false
@@ -151,6 +153,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     keys.setMethodCallHandler { [weak self] call, result in
       let enabled = call.arguments as? Bool ?? false
       switch call.method {
+      case "editingLocalText": self?.editingLocalText = enabled
       case "zoomCursor": self?.zoomArea = enabled
       case "active":
         self?.remote = enabled
@@ -342,7 +345,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       Self.focusScreen(Self.tabOrder[index - 1])
       return true
     }
-    if remote && event.modifierFlags.contains(.command),
+    if remote && !editingLocalText && event.modifierFlags.contains(.command),
       let key = event.charactersIgnoringModifiers?.lowercased(),
       ["a", "c", "v", "x", "z", "f", "s", "r", "t", "l", "y"].contains(key)
     {

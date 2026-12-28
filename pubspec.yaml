@@ -1,7 +1,7 @@
 name: hermes_screens
 description: A native viewer for Hermes Agent Screens
 publish_to: none
-version: 1.1.0+8
+version: 1.1.1+9
 environment:
   sdk: ^3.13.0
 dependencies:

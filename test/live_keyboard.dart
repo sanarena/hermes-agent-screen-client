@@ -3,16 +3,22 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/hermes.dart';
-import 'package:hermes_screens/remote_keyboard.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
+import 'package:hermes_screens/library.dart';
+import 'package:hermes_screens/viewer.dart';
 import 'package:hermes_screens/session.dart';
 
 import 'live_viewer.dart' show LiveBinding;
 
 void main() {
-  LiveBinding();
+  final binding = LiveBinding();
+  SharedPreferences.setMockInitialValues({});
   testWidgets('Keyboard commits text to a remote GTK entry and reads it back', (
     t,
   ) async {
@@ -34,36 +40,56 @@ void main() {
       final status = await channel.call('display.status', profile);
       expect(status['profile'], profile);
       expect(status['lease']['holder'], 'agent');
-      final screen = s = Session(
-        api,
-        () async => channel,
-        profile,
-        (_, _, _) {},
-        () {},
-      );
-      await screen.connect();
-      expect(screen.canSend, isTrue);
+      final server = Server('QA', api.url, api.pin, () {})..locked = false;
+      server.api.close();
+      server.api = api;
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      await binding.setSurfaceSize(const Size(428, 926));
+      final inset = ValueNotifier<double>(0);
       await t.pumpWidget(
         MaterialApp(
-          home: Scaffold(
-            body: SizedBox(
-              width: 390,
-              child: RemoteKeyboard((code, mods) {
-                final rfb = screen.rfb!;
-                for (final mod in mods) {
-                  rfb.key(mod, true);
-                }
-                rfb.key(code, true);
-                rfb.key(code, false);
-                for (final mod in mods.reversed) {
-                  rfb.key(mod, false);
-                }
-              }, () {}),
+          home: ValueListenableBuilder<double>(
+            valueListenable: inset,
+            builder: (c, h, child) => MediaQuery(
+              data: MediaQuery.of(c)
+                  .copyWith(viewInsets: EdgeInsets.only(bottom: h)),
+              child: child!,
+            ),
+            child: Viewer(
+              server,
+              profile,
+              start: false,
+              watch: false,
+              onStatus: (session) => s = session,
+              onClose: (_) {},
+              toggleSwitcher: () {},
             ),
           ),
         ),
       );
-      await t.pump(const Duration(milliseconds: 500));
+      final timer = Stopwatch()..start();
+      while (s?.canSend != true && timer.elapsed.inSeconds < 25) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      final screen = s!;
+      expect(screen.canSend, isTrue);
+      await screen.transfer('keyboard test');
+      await t.pump(const Duration(milliseconds: 450));
+      final canvas = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is ScreenPainter,
+      );
+      final height = t.getSize(canvas).height;
+      await t.tap(find.byTooltip('Keyboard'));
+      inset.value = 340;
+      await t.pump(const Duration(milliseconds: 450));
+      expect(t.getSize(canvas).height, lessThan(height - 300));
+      expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+      await t.pump(const Duration(milliseconds: 150));
+      expect(
+        t.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isTrue,
+        reason: 'Open keyboard must focus the actual input field.',
+      );
       final editor = t.widget<TextField>(find.byType(TextField)).controller!;
       Future<void> selectAll() async {
         await t.tap(find.text('Ctrl'));
@@ -85,8 +111,29 @@ void main() {
       await selectAll();
       final copied = await screen.transfer(null, rich: true);
       expect(copied, sample);
+      await t.tap(canvas);
+      await t.pump(const Duration(milliseconds: 300));
+      expect(
+        t.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isTrue,
+      );
+
+      await t.tap(find.byTooltip('Hide keyboard'));
+      inset.value = 0;
+      await t.pump(const Duration(milliseconds: 400));
+      expect(t.getSize(canvas).height, height);
+      await t.tap(find.byTooltip('Screen settings'));
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump();
+      expect(find.text('Auto hand-back'), findsOneWidget);
+      expect(find.text('20 seconds'), findsOneWidget);
+      await screen.close();
       await t.pumpWidget(const SizedBox());
+      (await server.gateway()).close();
+      inset.dispose();
     } finally {
+      debugDefaultTargetPlatformOverride = null;
+      await binding.setSurfaceSize(null);
       await s?.close();
       rpc?.close();
       api.close();

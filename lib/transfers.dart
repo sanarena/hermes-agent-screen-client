@@ -28,7 +28,7 @@ class TransferBatch {
   final List<String>? sources;
   final String? destination;
   final progress = ValueNotifier<(String, double)>(('Preparing…', 0));
-  bool canceled = false;
+  bool canceled = false, finishing = false;
   String? token;
   late final identity = Map<String, dynamic>.from(session.target);
   TransferBatch(this.session, {this.sources, this.destination});
@@ -47,7 +47,10 @@ class TransferBatch {
       '/api/plugins/agent-screens/workspace',
       body: {...identity, 'op': op, 'token': ?token, ...?args},
     );
-    check();
+    // Keep the handle even if Cancel arrived during the first round trip.
+    // The finally block must release the host's reservation in that case.
+    if (op == 'send' || op == 'receive') token = result['token'];
+    if (op != 'finish') check();
     return result;
   }
 
@@ -98,10 +101,9 @@ class TransferBatch {
         for (final path in sources!) {
           await scan(path, path.split('/').last);
         }
-        token = (await call('send', {'entries': manifest}))['token'];
+        await call('send', {'entries': manifest});
       } else {
         final response = await call('receive');
-        token = response['token'];
         for (final entry in response['entries']) {
           add(entry['name'], entry['size']);
           local[entry['name'].toString().toLowerCase()] = '';
@@ -155,6 +157,9 @@ class TransferBatch {
           await handle.close();
         }
       }
+      check();
+      finishing = true;
+      progress.value = ('Finishing…', 1);
       await call('finish');
       token = null;
       if (partial != null) {
@@ -254,11 +259,11 @@ class _TransferState extends State<TransferDialog> {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: false,
-    child: AlertDialog(
-      title: Text(widget.sources == null ? 'Receive files' : 'Send files'),
-      content: ValueListenableBuilder(
-        valueListenable: batch.progress,
-        builder: (_, v, _) => Column(
+    child: ValueListenableBuilder(
+      valueListenable: batch.progress,
+      builder: (_, v, _) => AlertDialog(
+        title: Text(widget.sources == null ? 'Receive files' : 'Send files'),
+        content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -270,33 +275,37 @@ class _TransferState extends State<TransferDialog> {
             ],
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: error == null && (batch.finishing || batch.canceled)
+                ? null
+                : () {
+                    if (error != null) {
+                      Navigator.pop(context);
+                    } else {
+                      setState(() => batch.canceled = true);
+                    }
+                  },
+            child: Text(
+              error != null
+                  ? 'Close'
+                  : batch.finishing
+                  ? 'Finishing…'
+                  : batch.canceled
+                  ? 'Canceling…'
+                  : 'Cancel',
+            ),
+          ),
+          if (error != null)
+            FilledButton(
+              onPressed: () {
+                begin();
+                setState(() {});
+              },
+              child: const Text('Retry'),
+            ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () {
-            if (error != null) {
-              Navigator.pop(context);
-            } else {
-              setState(() => batch.canceled = true);
-            }
-          },
-          child: Text(
-            error != null
-                ? 'Close'
-                : batch.canceled
-                ? 'Canceling…'
-                : 'Cancel',
-          ),
-        ),
-        if (error != null)
-          FilledButton(
-            onPressed: () {
-              begin();
-              setState(() {});
-            },
-            child: const Text('Retry'),
-          ),
-      ],
     ),
   );
 }

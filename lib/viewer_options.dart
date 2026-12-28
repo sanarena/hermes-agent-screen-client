@@ -3,6 +3,7 @@ part of 'viewer.dart';
 extension _Options on _ViewerState {
   Future<void> syncTick() async {
     if (!mirror ||
+        ModalRoute.of(context)?.isCurrent != true ||
         !foreground ||
         !session.canSend ||
         leaving ||
@@ -15,6 +16,7 @@ extension _Options on _ViewerState {
     bool valid() =>
         mounted &&
         gen == generation &&
+        ModalRoute.of(context)?.isCurrent == true &&
         mirror &&
         foreground &&
         session.canSend &&
@@ -53,10 +55,11 @@ extension _Options on _ViewerState {
           received.isNotEmpty &&
           count == await fileBridge.invokeMethod<int>('count') &&
           valid()) {
-        localCount = await fileBridge.invokeMethod<int>('replaceText', {
+        final newCount = await fileBridge.invokeMethod<int>('replaceText', {
           'count': count,
           'text': received,
         });
+        if (valid()) localCount = newCount;
       }
     } catch (e) {
       if (valid() && e is Problem && e.code == 404) {
