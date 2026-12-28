@@ -6,7 +6,7 @@ A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Con
 
 1. Set up sharing on the device you want to see. Choose a **separate VNC password** of up to eight printable ASCII characters. Use a private VPN and limit incoming connections to trusted devices.
 2. On the viewing device, choose **Add server** or **+**, then change **Connect to** from Hermes Agent Screens to the device type.
-3. Enter its IP or hostname and optional port, a nickname, and the sharing password. Select **Save & connect**. To reconnect, tap the saved device. Use its menu to update the password, watch or remove it.
+3. Enter its IP or hostname and optional port, a nickname, and the sharing password. For a permanent host, check **Remember VNC password** to save it in this device’s secure storage. Select **Save & connect**. To reconnect, tap the saved device. You can also change **Remember VNC password** from the device menu while connected or unlocked. Turning it off deletes the saved copy and retains access until you quit. Use its menu to update the password, watch or remove it.
 
 | Device to share | What to set up |
 | --- | --- |

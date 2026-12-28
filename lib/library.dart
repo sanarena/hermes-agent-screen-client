@@ -14,6 +14,8 @@ class Server extends ChangeNotifier {
   final String label;
   final DirectDevice? device;
   bool get direct => device != null;
+  bool remembersPassword = false;
+  Future<void>? restoringPassword;
   String get endpoint => direct ? url.toString() : url.origin;
   static const desktop = 'desktop';
   Future<void> unlockDevice(String password, {required bool remember}) async {
@@ -23,10 +25,18 @@ class Server extends ChangeNotifier {
     temporary = false;
     if (remember && !device!.kind.viewOnly) {
       await _save(password);
+      remembersPassword = !temporary && !removed;
     } else {
       try {
         await storage.delete(key: key);
-      } catch (_) {}
+        remembersPassword = false;
+      } catch (_) {
+        if (remembersPassword) {
+          throw const Problem(
+            'Could not delete the saved password. Please retry.',
+          );
+        }
+      }
     }
     if (!removed) notifyListeners();
   }
@@ -117,6 +127,7 @@ class Server extends ChangeNotifier {
           final saved = await storage.read(key: key);
           if (!removed && locked && saved != null && saved.isNotEmpty) {
             device!.password = saved;
+            remembersPassword = true;
             locked = false;
           }
         } catch (_) {
@@ -382,7 +393,9 @@ class Library extends ChangeNotifier {
       }
     }
     for (final s in servers) {
-      unawaited(s.restore());
+      final restoring = s.restore();
+      if (s.direct) s.restoringPassword = restoring;
+      unawaited(restoring);
     }
   }
 

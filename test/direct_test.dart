@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/direct.dart';
 import 'package:hermes_screens/hermes.dart';
@@ -56,36 +57,45 @@ void main() {
       }
     },
   );
-  test('Cancelling the iOS picker ends the invitation without a frame', () async {
-    final events = <String>[];
-    var stops = 0;
-    var requests = 0;
-    final share = PhoneShare(
-      start: () async => throw PlatformException(
-        code: 'cancelled',
-        message: 'Screen sharing cancelled.',
-      ),
-      nextFrame: () async {
-        requests++;
-        return null;
-      },
-      stop: () => stops++,
-      status: events.add,
-    );
-    final port = await share.listen(InternetAddress.loopbackIPv4, port: 0);
-    addTearDown(share.close);
-    final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
-    addTearDown(socket.destroy);
-    final client = Rfb(socket, socket.add, (_, _, _) => fail('Unexpected frame'));
-    await expectLater(
-      client.run(password: share.password).timeout(const Duration(seconds: 5)),
-      throwsA(isA<Problem>()),
-    );
-    expect(share.ended, isTrue);
-    expect(events.last, 'Screen sharing cancelled.');
-    expect(requests, 0);
-    expect(stops, 1);
-  });
+  test(
+    'Cancelling the iOS picker ends the invitation without a frame',
+    () async {
+      final events = <String>[];
+      var stops = 0;
+      var requests = 0;
+      final share = PhoneShare(
+        start: () async => throw PlatformException(
+          code: 'cancelled',
+          message: 'Screen sharing cancelled.',
+        ),
+        nextFrame: () async {
+          requests++;
+          return null;
+        },
+        stop: () => stops++,
+        status: events.add,
+      );
+      final port = await share.listen(InternetAddress.loopbackIPv4, port: 0);
+      addTearDown(share.close);
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      addTearDown(socket.destroy);
+      final client = Rfb(
+        socket,
+        socket.add,
+        (_, _, _) => fail('Unexpected frame'),
+      );
+      await expectLater(
+        client
+            .run(password: share.password)
+            .timeout(const Duration(seconds: 5)),
+        throwsA(isA<Problem>()),
+      );
+      expect(share.ended, isTrue);
+      expect(events.last, 'Screen sharing cancelled.');
+      expect(requests, 0);
+      expect(stops, 1);
+    },
+  );
   test('A phone invitation requires approval, streams resized frames and prevents control', () async {
     var started = 0, stopped = 0, requests = 0;
     final share = PhoneShare(
@@ -174,6 +184,52 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('Mac password preference survives restart, edit and opt-out', (
+    t,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final first = Library(prefs);
+    final url = deviceAddress('workstation.test', DeviceKind.mac);
+    final mac = first.add(
+      'Mac',
+      url,
+      '',
+      device: DirectDevice(DeviceKind.mac, url),
+    );
+    await mac.unlockDevice('testOnly', remember: true);
+    expect(mac.remembersPassword, isTrue);
+    expect(prefs.getString('servers'), isNot(contains('testOnly')));
+    final reopened = Library(prefs);
+    final saved = reopened.servers.single;
+    await saved.restoringPassword;
+    expect(saved.locked, isFalse);
+    expect(saved.device!.password, 'testOnly');
+    await t.pumpWidget(Screens(reopened));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Device options'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Update password'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Device options'));
+    await t.pumpAndSettle();
+    await t.tap(find.byType(CheckedPopupMenuItem<String>));
+    await t.pumpAndSettle();
+    expect(saved.remembersPassword, isFalse);
+    expect(saved.locked, isFalse);
+    final next = Library(prefs).servers.single;
+    await next.restoringPassword;
+    expect(next.locked, isTrue);
+    expect(next.device!.password, isNull);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('Phone-sized dialog explains the selected host before saving', (
     t,
   ) async {

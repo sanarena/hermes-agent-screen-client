@@ -395,6 +395,10 @@ class _HomeState extends State<Home> {
   }
 
   Future<Server?> signin([Server? existing]) async {
+    if (existing?.restoringPassword != null) {
+      await existing!.restoringPassword;
+      if (!mounted || existing.removed) return null;
+    }
     final added = await showDialog<Server>(
       context: context,
       barrierDismissible: false,
@@ -412,6 +416,10 @@ class _HomeState extends State<Home> {
     bool watch = false,
     bool restoring = false,
   }) async {
+    if (s.locked && s.restoringPassword != null) {
+      await s.restoringPassword;
+      if (!mounted || s.removed) return;
+    }
     if (s.locked &&
         Platform.isMacOS &&
         s.device?.kind.viewOnly == true &&
@@ -1495,8 +1503,27 @@ class _HomeState extends State<Home> {
                   ),
                 PopupMenuButton<String>(
                   tooltip: 'Device options',
-                  onSelected: (action) {
+                  onSelected: (action) async {
                     switch (action) {
+                      case 'remember':
+                        final password = s.device?.password;
+                        if (password == null || kind.viewOnly) return;
+                        final remember = !s.remembersPassword;
+                        String result;
+                        try {
+                          await s.unlockDevice(password, remember: remember);
+                          result = s.remembersPassword
+                              ? 'VNC password saved securely.'
+                              : remember
+                              ? 'Secure storage unavailable. Password kept until quit.'
+                              : 'Saved password deleted. Available until you quit.';
+                        } on Problem catch (error) {
+                          result = error.message;
+                        }
+                        if (mounted) {
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(content: Text(result)));
+                        }
                       case 'password':
                         signin(s);
                       case 'remove':
@@ -1514,6 +1541,14 @@ class _HomeState extends State<Home> {
                       PopupMenuItem(
                         value: 'star',
                         child: Text(starred ? 'Unstar' : 'Star'),
+                      ),
+                    if (!kind.viewOnly &&
+                        !s.locked &&
+                        s.device?.password != null)
+                      CheckedPopupMenuItem(
+                        value: 'remember',
+                        checked: s.remembersPassword,
+                        child: const Text('Remember VNC password'),
                       ),
                     const PopupMenuItem(
                       value: 'password',
@@ -1789,7 +1824,7 @@ class _LoginState extends State<Login> {
       password = TextEditingController();
   String? pin, error;
   late DeviceKind? kind = widget.server?.device?.kind;
-  bool remember = false;
+  late bool remember = widget.server?.remembersPassword ?? false;
   bool busy = false;
   @override
   void dispose() {
@@ -1963,7 +1998,12 @@ class _LoginState extends State<Login> {
                   CheckboxListTile(
                     value: remember,
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Remember in secure storage'),
+                    title: const Text('Remember VNC password'),
+                    subtitle: Text(
+                      Platform.isIOS || Platform.isMacOS
+                          ? 'Save securely in Keychain on this device.'
+                          : 'Save in secure storage on this device.',
+                    ),
                     onChanged: (v) => setState(() => remember = v!),
                   ),
                 const SizedBox(height: 12),
