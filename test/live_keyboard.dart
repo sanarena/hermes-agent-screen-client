@@ -11,6 +11,7 @@ import 'package:hermes_screens/hermes.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:hermes_screens/library.dart';
+import 'package:hermes_screens/remote_cursor.dart';
 import 'package:hermes_screens/viewer.dart';
 import 'package:hermes_screens/session.dart';
 
@@ -73,6 +74,33 @@ void main() {
       }
       final screen = s!;
       expect(screen.canSend, isTrue);
+      final cursor = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is CursorPainter,
+      );
+      Future<CursorPainter> hover(int x, int y, [CursorPainter? old]) async {
+        screen.rfb!.pointer(x, y, 0);
+        for (int i = 0; i < 60; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+          if (cursor.evaluate().isEmpty) continue;
+          final p = t.widget<CustomPaint>(cursor).painter! as CursorPainter;
+          if (p.bitmap != null && !p.shape!.sameAs(old?.shape)) return p;
+        }
+        throw StateError('Expected a new remote pointer at ($x, $y)');
+      }
+
+      final arrow = await hover(100, 100);
+      expect(arrow.pad.showPointer, isTrue);
+      // Optional coordinates of the GTK entry on this particular display.
+      final entry = Platform.environment['HERMES_QA_ENTRY']?.split(',');
+      if (entry != null) {
+        final text = await hover(
+          int.parse(entry.first),
+          int.parse(entry.last),
+          arrow,
+        );
+        final returned = await hover(100, 100, text);
+        expect(returned.shape!.sameAs(arrow.shape), isTrue);
+      }
       await screen.transfer('keyboard test');
       await t.pump(const Duration(milliseconds: 450));
       final canvas = find.byWidgetPredicate(

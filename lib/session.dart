@@ -14,6 +14,7 @@ class Session {
   final Future<Rpc> Function() gateway;
   final String profile;
   final void Function(Uint8List, int, int) onFrame;
+  void Function(CursorShape?)? onCursor;
   final void Function() update;
   Session(this.api, this.gateway, this.profile, this.onFrame, this.update);
 
@@ -263,6 +264,9 @@ class Session {
         },
       );
       stream.meter = meter;
+      stream.onCursor = (cursor) {
+        if (valid() && identical(stream, rfb)) onCursor?.call(cursor);
+      };
       stream.visible = _visible;
       unawaited(
         stream
@@ -363,6 +367,7 @@ class Session {
     _ws?.close();
     rfb?.close();
     rfb = null;
+    onCursor?.call(null);
   }
 
   Future<void> setControl(bool take) async {

@@ -155,6 +155,10 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       switch call.method {
       case "editingLocalText": self?.editingLocalText = enabled
       case "zoomCursor": self?.zoomArea = enabled
+      case "cursorShape":
+        if let self, self.remote, self.isKeyWindow, NSApp.isActive {
+          (RemotePointer.cursor(call.arguments) ?? NSCursor.arrow).set()
+        }
       case "active":
         self?.remote = enabled
         self?.syncFocus()
@@ -481,6 +485,36 @@ enum ScreenClipboard {
     } else {
       result(failure)
     }
+  }
+}
+
+// Use a native pointer at fit so mouse motion never waits for a new frame.
+// Only the cursor shape and hotspot cross the Flutter channel.
+enum RemotePointer {
+  static func cursor(_ value: Any?) -> NSCursor? {
+    guard let args = value as? [String: Any],
+      let w = args["width"] as? Int, let h = args["height"] as? Int,
+      let x = args["x"] as? Int, let y = args["y"] as? Int,
+      let data = (args["rgba"] as? FlutterStandardTypedData)?.data,
+      (0...1024).contains(w), (0...1024).contains(h), data.count == w * h * 4
+    else { return nil }
+    if w == 0 || h == 0 {
+      let blank = NSImage(size: NSSize(width: 1, height: 1), flipped: false) { _ in true }
+      return NSCursor(image: blank, hotSpot: .zero)
+    }
+    guard (0..<w).contains(x), (0..<h).contains(y),
+      let provider = CGDataProvider(data: data as CFData),
+      let image = CGImage(
+        width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+          .union(.byteOrder32Big),
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else { return nil }
+    let scale = min(1, 128 / CGFloat(max(w, h)))
+    let size = NSSize(width: CGFloat(w) * scale, height: CGFloat(h) * scale)
+    let spot = NSPoint(x: CGFloat(x) * scale, y: CGFloat(y) * scale)
+    return NSCursor(image: NSImage(cgImage: image, size: size), hotSpot: spot)
   }
 }
 

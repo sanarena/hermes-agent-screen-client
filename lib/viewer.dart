@@ -14,6 +14,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'desktop_cursor.dart';
+import 'remote_cursor.dart';
+import 'rfb.dart' show CursorShape;
 import 'hermes.dart';
 import 'library.dart';
 import 'session.dart';
@@ -101,6 +103,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   Duration? _lastFrame;
   final pressed = <PhysicalKeyboardKey, int>{};
   final image = ValueNotifier<DesktopFrame?>(null);
+  final cursor = ValueNotifier<CursorShape?>(null);
   static const native = MethodChannel('dev.hermesscreens/keys');
   bool leaving = false,
       decoding = false,
@@ -280,6 +283,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         }
       },
     );
+    session.onCursor = (shape) => cursor.value = shape;
     session.visible = widget.selected;
     session.foreground(widget.selected);
     unawaited(settings());
@@ -414,6 +418,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     snapshotTimer?.cancel();
     image.value?.dispose();
     image.dispose();
+    session.onCursor = null;
+    cursor.dispose();
     unawaited(session.close().catchError((_) {}));
     super.dispose();
   }
@@ -673,9 +679,19 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             pad.wheel(e.scrollDelta);
           }
         },
-        child: CustomPaint(
-          size: box.biggest,
-          painter: ScreenPainter(img, pad, session.canSend),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            RepaintBoundary(
+              child: CustomPaint(painter: ScreenPainter(img, pad)),
+            ),
+            if (session.canSend && (mobile || zoomed || foreground))
+              RemoteCursorLayer(
+                cursor: cursor,
+                pad: pad,
+                native: Platform.isMacOS && widget.onClose == null,
+              ),
+          ],
         ),
       );
       if (Platform.isMacOS && widget.onClose == null) {
@@ -989,50 +1005,18 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 class ScreenPainter extends CustomPainter {
   final DesktopFrame image;
   final Trackpad pad;
-  final bool controlled;
-  ScreenPainter(this.image, this.pad, this.controlled) : super(repaint: pad);
+  ScreenPainter(this.image, this.pad) : super(repaint: pad.camera);
   static final _paint = Paint()..filterQuality = FilterQuality.low;
-  static final _arrow = Path()
-    ..moveTo(0, 0)
-    ..lineTo(0, 21)
-    ..lineTo(5.2, 16.3)
-    ..lineTo(9.4, 25)
-    ..lineTo(14, 22.9)
-    ..lineTo(9.8, 14.4)
-    ..lineTo(17, 14.4)
-    ..close();
-  static final _outline = Paint()
-    ..color = Colors.black
-    ..strokeWidth = 3
-    ..style = PaintingStyle.stroke
-    ..strokeJoin = StrokeJoin.round;
-  static final _fill = Paint()..color = Colors.white;
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     image.paint(canvas, pad.destination, _paint);
-    if (controlled && (pad.showPointer || pad.zoom > 1)) {
-      final pos = pad.local;
-      final sizeFactor = pad.cursorScale;
-      canvas.translate(pos.dx, pos.dy);
-      canvas.scale(
-        pos.dx > size.width - 20 * sizeFactor ? -sizeFactor : sizeFactor,
-        pos.dy > size.height - 28 * sizeFactor ? -sizeFactor : sizeFactor,
-      );
-      canvas.drawPath(_arrow, _outline);
-      canvas.drawPath(
-        _arrow,
-        _fill
-          ..color = pad.buttons == 0 ? Colors.white : const Color(0xff70ead1),
-      );
-    }
     canvas.restore();
   }
 
   @override
-  bool shouldRepaint(ScreenPainter old) =>
-      image != old.image || controlled != old.controlled;
+  bool shouldRepaint(ScreenPainter old) => image != old.image || pad != old.pad;
 }
 
 Future<Uint8List?> smallStill(ui.Image image, [DesktopFrame? desktop]) async {

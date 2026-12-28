@@ -12,6 +12,8 @@ class Trackpad extends ChangeNotifier {
   final void Function(int x, int y, int mask) send;
   final VoidCallback wake;
   Trackpad(this.send, this.wake);
+  // Pointer-only movement does not repaint the desktop.
+  final camera = ValueNotifier<int>(0);
   Size screen = Size.zero, viewport = Size.zero;
   Offset pointer = Offset.zero, origin = Offset.zero;
   double zoom = 1, sensitivity = 1, scrollSpeed = 1;
@@ -69,6 +71,7 @@ class Trackpad extends ChangeNotifier {
   void setZoom(double value) {
     zoom = value.clamp(1, 6);
     origin = _target();
+    camera.value++;
     notifyListeners();
   }
 
@@ -270,6 +273,7 @@ class Trackpad extends ChangeNotifier {
       }
       _queued = false;
     }
+    final previous = origin;
     final target = _target();
     final travel = target - origin;
     final following = travel.distance > .25;
@@ -288,6 +292,7 @@ class Trackpad extends ChangeNotifier {
     } else {
       origin = target;
     }
+    if (origin != previous) camera.value++;
     final glide = _fingers.isEmpty && _inertia.distance > 35;
     if (glide) {
       wheel(_inertia * dt, unit: 19);
@@ -310,6 +315,7 @@ class Trackpad extends ChangeNotifier {
   @override
   void dispose() {
     cancel();
+    camera.dispose();
     super.dispose();
   }
 }

@@ -5,6 +5,29 @@ import XCTest
 @testable import Hermes_Screens
 
 class RunnerTests: XCTestCase {
+  @MainActor
+  func testRemoteCursorImageAndHotspot() throws {
+    func shape(_ w: Int, _ h: Int, _ x: Int, _ y: Int) -> [String: Any] {
+      let data = Data(Array(repeating: [UInt8(15), 95, 47, 128], count: w * h).joined())
+      return ["width": w, "height": h, "x": x, "y": y,
+              "rgba": FlutterStandardTypedData(bytes: data)]
+    }
+    let pointer = try XCTUnwrap(RemotePointer.cursor(shape(19, 23, 5, 7)))
+    XCTAssertEqual(pointer.hotSpot, NSPoint(x: 5, y: 7))
+    XCTAssertEqual(pointer.image.size, NSSize(width: 19, height: 23))
+    let bitmap = try XCTUnwrap(pointer.image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) })
+    let color = try XCTUnwrap(bitmap.colorAt(x: 5, y: 7)?.usingColorSpace(.deviceRGB))
+    XCTAssertEqual(color.alphaComponent, 0.5, accuracy: 0.02)
+    XCTAssertGreaterThan(color.greenComponent, color.blueComponent)
+    XCTAssertGreaterThan(color.blueComponent, color.redComponent)
+    let large = try XCTUnwrap(RemotePointer.cursor(shape(256, 96, 100, 50)))
+    XCTAssertEqual(large.hotSpot, NSPoint(x: 50, y: 25))
+    XCTAssertEqual(large.image.size, NSSize(width: 128, height: 48))
+    XCTAssertNotNil(RemotePointer.cursor(shape(0, 0, 0, 0)))
+    XCTAssertNil(RemotePointer.cursor(shape(8, 8, 8, 0)))
+    XCTAssertNil(RemotePointer.cursor([:]))
+  }
+
   func testBalancedZoomCursorAcrossWindows() {
     var count = 0
     var a: ZoomCursor? = ZoomCursor(hide: { count += 1 }, show: { count -= 1 })

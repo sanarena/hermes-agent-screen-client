@@ -7,12 +7,38 @@ import 'dart:typed_data';
 import 'hermes.dart';
 import 'streaming.dart';
 
+/// Premultiplied RGBA in cursor pixels. The hotspot is the click location.
+/// A zero-size cursor is deliberately hidden, distinct from no update yet.
+class CursorShape {
+  final int width, height, hotX, hotY;
+  final Uint8List rgba;
+  CursorShape(this.width, this.height, this.hotX, this.hotY, this.rgba);
+
+  bool get hidden => width == 0 || height == 0;
+  bool sameAs(CursorShape? other) {
+    if (other == null ||
+        width != other.width ||
+        height != other.height ||
+        hotX != other.hotX ||
+        hotY != other.hotY) {
+      return false;
+    }
+    for (var i = 0; i < rgba.length; i++) {
+      if (rgba[i] != other.rgba[i]) return false;
+    }
+    return true;
+  }
+}
+
 // RFB 3.8 inside Hermes' authenticated, single-use display socket.
 // The TCP byte stream can be split anywhere across WebSocket frames.
 class Rfb {
   final StreamIterator<dynamic> _stream;
   final void Function(List<int>) send;
   final void Function(Uint8List, int, int) frame;
+  void Function(CursorShape?)? onCursor;
+  CursorShape? _shape;
+  bool _local = false;
   Rfb(Stream<dynamic> stream, this.send, this.frame)
     : _stream = StreamIterator(stream);
   Uint8List _chunk = Uint8List(0);
@@ -130,11 +156,16 @@ class Rfb {
   // Ask the server for cursor shape separately when controlling. This
   // avoids a framebuffer redraw and image upload on each pointer move.
   void localPointer(bool local) {
+    _local = local;
+    if (!local && _shape != null) {
+      _shape = null;
+      onCursor?.call(null);
+    }
     send([
       2,
       0,
       0,
-      local ? 5 : 4,
+      local ? 6 : 4,
       0,
       0,
       0,
@@ -147,12 +178,58 @@ class Rfb {
       255,
       255,
       33,
-      if (local) ...[255, 255, 255, 17],
+      if (local) ...[
+        255, 255, 254, 198, // TigerVNC CursorWithAlpha (-314)
+        255, 255, 255, 17, // Standard masked cursor (-239)
+      ],
       0,
       0,
       0,
       0,
     ]);
+  }
+
+  Future<void> _cursor(int encoding, int x, int y, int w, int h) async {
+    if (w > 1024 || h > 1024) throw const FormatException('Cursor size');
+    final size = w * h;
+    final Uint8List rgba;
+    if (encoding == -314) {
+      // Independent of the desktop's current color depth.
+      final inner = (await _data(4)).getInt32(0);
+      if (inner == 0) {
+        rgba = Uint8List.fromList(await _read(size * 4));
+      } else if (inner == 16) {
+        final target = Uint32List(size);
+        _tiles(0, 0, w, h, await _zrle(w, h), cursor: target);
+        rgba = target.buffer.asUint8List();
+      } else {
+        throw const FormatException('Unsupported cursor encoding');
+      }
+    } else {
+      final raw = await _data(size * (_small ? 2 : 4));
+      final stride = (w + 7) ~/ 8;
+      final mask = await _read(stride * h);
+      final target = Uint32List(size);
+      for (int row = 0; row < h; row++) {
+        for (int col = 0; col < w; col++) {
+          if (mask[row * stride + (col >> 3)] & (128 >> (col & 7)) == 0) {
+            continue;
+          }
+          final i = row * w + col;
+          target[i] = _small
+              ? rgb565(raw.getUint16(i * 2, Endian.little))
+              : raw.getUint32(i * 4, Endian.little) | 0xff000000;
+        }
+      }
+      rgba = target.buffer.asUint8List();
+    }
+    if (!_local || _closed) return;
+    final shape = size == 0
+        ? CursorShape(0, 0, 0, 0, rgba)
+        : CursorShape(w, h, min(x, w - 1), min(y, h - 1), rgba);
+    if (shape.sameAs(_shape)) return;
+    _shape = shape;
+    onCursor?.call(shape);
   }
 
   void _request(bool incremental) {
@@ -218,11 +295,8 @@ class Rfb {
                 resized = true;
                 continue;
               }
-              if (encoding == -239) {
-                if (w > 1024 || h > 1024) {
-                  throw const FormatException('Cursor size');
-                }
-                await _read(w * h * (_small ? 2 : 4) + ((w + 7) ~/ 8) * h);
+              if (encoding == -239 || encoding == -314) {
+                await _cursor(encoding, x, y, w, h);
                 continue;
               }
               dirty = true;
@@ -256,10 +330,7 @@ class Rfb {
                     );
                   }
                 case 16:
-                  final compressed = await _read((await _data(4)).getUint32(0));
-                  _inflated.limit = w * h * 5 + 1024;
-                  _decoder.add(compressed);
-                  _tiles(x, y, w, h, _inflated.bytes.takeBytes());
+                  _tiles(x, y, w, h, await _zrle(w, h));
                 default:
                   throw const FormatException('Unknown RFB encoding');
               }
@@ -271,8 +342,8 @@ class Rfb {
               if (delay > 500) {
                 await Future<void>.delayed(Duration(microseconds: delay));
               }
-              if (_closed) return;
             }
+            if (_closed) return;
             if (_visible || resized) {
               _request(!resized);
             } else {
@@ -301,9 +372,30 @@ class Rfb {
     }
   }
 
-  void _tiles(int left, int top, int w, int h, Uint8List bytes) {
+  Future<Uint8List> _zrle(int w, int h) async {
+    final compressed = await _read((await _data(4)).getUint32(0));
+    _inflated.limit = w * h * 5 + 1024;
+    _decoder.add(compressed);
+    return _inflated.bytes.takeBytes();
+  }
+
+  void _tiles(
+    int left,
+    int top,
+    int w,
+    int h,
+    Uint8List bytes, {
+    Uint32List? cursor,
+  }) {
+    final target = cursor ?? pixels;
+    final stride = cursor == null ? width : w;
     var p = 0;
-    int color() => _small
+    int color() => cursor != null
+        ? bytes[p++] |
+              (bytes[p++] << 8) |
+              (bytes[p++] << 16) |
+              (bytes[p++] << 24)
+        : _small
         ? rgb565(bytes[p++] | (bytes[p++] << 8))
         : 0xff000000 | bytes[p++] | (bytes[p++] << 8) | (bytes[p++] << 16);
     final palette = Uint32List(128);
@@ -334,8 +426,8 @@ class Rfb {
             if (j + run > tw * th) throw const FormatException('Tile overflow');
             while (run > 0) {
               final span = min(run, tw - j % tw),
-                  start = (y + j ~/ tw) * width + x + j % tw;
-              pixels.fillRange(start, start + span, value);
+                  start = (y + j ~/ tw) * stride + x + j % tw;
+              target.fillRange(start, start + span, value);
               j += span;
               run -= span;
             }
@@ -347,12 +439,12 @@ class Rfb {
               ? 2
               : 4;
           for (int row = 0; row < th; row++) {
-            final start = (y + row) * width + x;
+            final start = (y + row) * stride + x;
             if (size == 1) {
-              pixels.fillRange(start, start + tw, palette[0]);
+              target.fillRange(start, start + tw, palette[0]);
             } else if (size == 0) {
               for (int i = 0; i < tw; i++) {
-                pixels[start + i] = color();
+                target[start + i] = color();
               }
             } else {
               for (int i = 0; i < tw; i++) {
@@ -361,7 +453,7 @@ class Rfb {
                     (bytes[p + (bit >> 3)] >> (8 - bits - (bit & 7))) &
                     ((1 << bits) - 1);
                 if (index >= size) throw const FormatException('Palette index');
-                pixels[start + i] = palette[index];
+                target[start + i] = palette[index];
               }
               p += (tw * bits + 7) ~/ 8;
             }
