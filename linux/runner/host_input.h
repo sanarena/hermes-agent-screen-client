@@ -48,6 +48,7 @@ class X11Input {
     }
     const auto left_shift = XKeysymToKeycode(display, XK_Shift_L);
     const bool shifted = !shift && shifts_.empty() && left_shift &&
+                         XkbKeycodeToKeysym(display, code, 0, 0) != sym &&
                          XkbKeycodeToKeysym(display, code, 0, 1) == sym;
     if (shifted && down && synthetic_.insert(sym).second &&
         synthetic_.size() == 1)

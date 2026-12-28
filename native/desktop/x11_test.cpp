@@ -1,6 +1,7 @@
 // Run only inside the private Xvfb server created by the test runner.
 #include "../../linux/runner/host_input.h"
 #include <cassert>
+#include <cstdio>
 #include <vector>
 int main() {
   DesktopInput<X11Input> h;
@@ -49,6 +50,7 @@ int main() {
   assert((buttons ==
           std::vector<int>{1, -1, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 2, -2}));
   const int ctrl = XK_Control_L;
+  for (int k : keys) fprintf(stderr, "%d ", k);
   assert((keys == std::vector<int>{ctrl, 'c', -'c', -ctrl, 'a', -'a'}));
   XCloseDisplay(d);
 }
