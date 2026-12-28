@@ -71,13 +71,12 @@ Uri deviceAddress(String input, DeviceKind kind) {
 
 // The numeric IDs form part of the native bridge ABI. Saved profiles use names.
 enum RdpSignIn {
-  automatic(0, 'Automatic (prefer NLA)'),
-  tlsPassword(1, 'Password over TLS'),
-  windowsScreen(2, 'Windows sign-in screen');
+  automatic(0),
+  tlsPassword(1),
+  windowsScreen(2);
 
-  const RdpSignIn(this.id, this.label);
+  const RdpSignIn(this.id);
   final int id;
-  final String label;
 
   static RdpSignIn saved(Object? name) =>
       values.where((v) => v.name == name).firstOrNull ?? automatic;

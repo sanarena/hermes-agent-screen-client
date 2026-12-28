@@ -11,7 +11,8 @@ import 'direct.dart';
 enum ScreenSupport { installed, missing, unsupported, unknown }
 
 class Server extends ChangeNotifier {
-  final String label;
+  String label;
+  String hermesUsername;
   final DirectDevice? device;
   bool get direct => device != null;
   bool remembersPassword = false;
@@ -19,26 +20,35 @@ class Server extends ChangeNotifier {
   String get endpoint => direct ? url.toString() : url.origin;
   static const desktop = 'desktop';
   Future<void> unlockDevice(String password, {required bool remember}) async {
+    final save = remember && !device!.kind.viewOnly;
+    try {
+      if (save) {
+        await storage.write(key: key, value: password);
+      } else {
+        await storage.delete(key: key);
+      }
+      temporary = false;
+    } catch (_) {
+      if (remembersPassword) {
+        throw const Problem(
+          'Could not update the saved password. Please retry.',
+        );
+      }
+      temporary = save;
+    }
+    if (removed) return;
+    remembersPassword = save && !temporary;
     device!.password = password;
     locked = false;
     fresh = true;
-    temporary = false;
-    if (remember && !device!.kind.viewOnly) {
-      await _save(password);
-      remembersPassword = !temporary && !removed;
-    } else {
-      try {
-        await storage.delete(key: key);
-        remembersPassword = false;
-      } catch (_) {
-        if (remembersPassword) {
-          throw const Problem(
-            'Could not delete the saved password. Please retry.',
-          );
-        }
-      }
-    }
-    if (!removed) notifyListeners();
+    notifyListeners();
+  }
+
+  void rename(String value) {
+    label = value;
+    if (direct) names[desktop] = label;
+    cache();
+    notifyListeners();
   }
 
   Future<void> configureRdp(
@@ -127,7 +137,8 @@ class Server extends ChangeNotifier {
     }
   });
   Server(this.label, this.url, this.pin, this.cache, {Json? data, this.device})
-    : names = Map.from(data?['names'] ?? {}),
+    : hermesUsername = data?['hermesUsername'] ?? '',
+      names = Map.from(data?['names'] ?? {}),
       running = Set.from(data?['running'] ?? []),
       stars = Set.from(data?['stars'] ?? []) {
     api = Hermes(url, pin, {}, _save);
@@ -141,6 +152,7 @@ class Server extends ChangeNotifier {
     'label': label,
     'url': endpoint,
     if (direct) 'device': device!.kind.name,
+    if (!direct && hermesUsername.isNotEmpty) 'hermesUsername': hermesUsername,
     if (device?.kind == DeviceKind.rdp) ...{
       'username': device!.username,
       'rdpSignIn': device!.signIn.name,
@@ -204,6 +216,8 @@ class Server extends ChangeNotifier {
 
   Future<void> login(String user, String password) async {
     await api.login(user, password);
+    hermesUsername = user;
+    cache();
     locked = false;
     error = null;
     notifyListeners();
@@ -453,6 +467,57 @@ class Library extends ChangeNotifier {
       notifyListeners();
     }
     return server;
+  }
+
+  // The replacement is prepared before the old card is retired. Never copy
+  // cookies, passwords or cached profile names to a different endpoint.
+  void install(Server next, {Server? replacing}) {
+    if (replacing == null) {
+      servers.add(next);
+    } else {
+      final index = servers.indexOf(replacing);
+      next.stars.addAll(replacing.stars);
+      servers[index] = next;
+      replacing.removeListener(notifyListeners);
+      if (replacing.key == next.key) {
+        // A new Hermes login at the original address shares its storage key.
+        // Closing the previous client must not erase the new session.
+        replacing.removed = true;
+        replacing._gateway?.close();
+        replacing.api.close();
+      } else {
+        unawaited(replacing.remove());
+      }
+    }
+    next.addListener(notifyListeners);
+    cache();
+    notifyListeners();
+  }
+
+  Future<Server> signInHermes(
+    String label,
+    Uri url,
+    String pin,
+    String username,
+    String password, {
+    Server? replacing,
+  }) async {
+    // Failed edits must leave the working session and Keychain untouched.
+    final trial = Hermes(url, pin, {}, (_) async {});
+    try {
+      await trial.login(username, password);
+      final next = Server(label, url, pin, cache)
+        ..hermesUsername = username
+        ..locked = false;
+      next.api.cookies.addAll(trial.cookies);
+      install(next, replacing: replacing);
+      await replacing?._writing;
+      await next._save(jsonEncode(next.api.cookies));
+      unawaited(next.refresh());
+      return next;
+    } finally {
+      trial.close();
+    }
   }
 
   void remove(Server s) {

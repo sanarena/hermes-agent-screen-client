@@ -286,6 +286,7 @@ class _HomeState extends State<Home> {
     tooltip: 'Session options',
     icon: const Icon(Icons.more_vert_rounded, color: muted),
     onSelected: (key) async {
+      if (key == 'manage') await manageConnections();
       if (key == 'share') await sharePhone();
       if (key == 'setup') await setup();
       if (key == 'release') handBackAll();
@@ -313,6 +314,8 @@ class _HomeState extends State<Home> {
       }
     },
     itemBuilder: (_) => [
+      if (lib.servers.isNotEmpty)
+        const PopupMenuItem(value: 'manage', child: Text('Edit connections')),
       CheckedPopupMenuItem(
         value: 'restore',
         checked: restore,
@@ -507,9 +510,51 @@ class _HomeState extends State<Home> {
     showTab(tab);
   }
 
-  Future<void> forget(Server s) async {
+  Future<void> manageConnections() async {
+    final server = await showDialog<Server>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('Edit connections'),
+        children: [
+          for (final s in lib.servers)
+            ListTile(
+              title: Text(s.label),
+              subtitle: Text(s.endpoint),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: () => Navigator.pop(c, s),
+            ),
+        ],
+      ),
+    );
+    if (server != null && mounted) await edit(server);
+  }
+
+  Future<void> edit(Server s) async {
+    await s.restoringPassword;
+    final active = await inUse(s);
+    if (!mounted || s.removed) return;
+    final result = await showDialog<Server>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Login(lib, s, editing: true, active: active),
+    );
+    if (!mounted || result == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.temporary
+              ? 'Secure storage unavailable. Sign-in lasts until quit.'
+              : active
+              ? 'Saved. Reopen the viewer to use the changes.'
+              : 'Connection saved.',
+        ),
+      ),
+    );
+  }
+
+  Future<bool> inUse(Server s) async {
     bool using = tabs.any((t) => t.server == s);
-    if (Platform.isMacOS) {
+    if (native && Platform.isMacOS) {
       try {
         using =
             using ||
@@ -518,6 +563,11 @@ class _HomeState extends State<Home> {
         /* No native window in widget tests. */
       }
     }
+    return using;
+  }
+
+  Future<void> forget(Server s) async {
+    final using = await inUse(s);
     if (!mounted) return;
     if (using) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1185,7 +1235,9 @@ class _HomeState extends State<Home> {
             tooltip: 'Server options',
             icon: const Icon(Icons.more_horiz_rounded, color: muted),
             onSelected: (value) {
-              if (value == 'remove') {
+              if (value == 'edit') {
+                edit(s);
+              } else if (value == 'remove') {
                 forget(s);
               } else {
                 setState(() => revision++);
@@ -1193,6 +1245,7 @@ class _HomeState extends State<Home> {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'edit', child: Text('Edit connection')),
               PopupMenuItem(value: 'refresh', child: Text('Refresh server')),
               PopupMenuItem(value: 'remove', child: Text('Forget server')),
             ],
@@ -1592,19 +1645,8 @@ class _HomeState extends State<Home> {
                           ScaffoldMessenger.of(context)
                               .showSnackBar(SnackBar(content: Text(result)));
                         }
-                      case 'password':
-                        final edited = await signin(s);
-                        if (mounted &&
-                            edited != null &&
-                            kind == DeviceKind.rdp) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'RDP settings saved. Close any open viewer for this PC and reconnect to use them.',
-                              ),
-                            ),
-                          );
-                        }
+                      case 'edit':
+                        await edit(s);
                       case 'remove':
                         forget(s);
                       case 'watch':
@@ -1633,13 +1675,9 @@ class _HomeState extends State<Home> {
                               : 'Remember VNC password',
                         ),
                       ),
-                    PopupMenuItem(
-                      value: 'password',
-                      child: Text(
-                        kind == DeviceKind.rdp
-                            ? 'RDP sign-in'
-                            : 'Update password',
-                      ),
+                    const PopupMenuItem(
+                      value: 'edit',
+                      child: Text('Edit connection'),
                     ),
                     const PopupMenuItem(
                       value: 'remove',
@@ -1899,7 +1937,14 @@ class Waves extends CustomPainter {
 class Login extends StatefulWidget {
   final Library lib;
   final Server? server;
-  const Login(this.lib, this.server, {super.key});
+  final bool editing, active;
+  const Login(
+    this.lib,
+    this.server, {
+    this.editing = false,
+    this.active = false,
+    super.key,
+  });
   @override
   State<Login> createState() => _LoginState();
 }
@@ -1911,13 +1956,46 @@ class _LoginState extends State<Login> {
       password = TextEditingController();
   String? pin, error;
   bool get rdp => kind == DeviceKind.rdp;
-  late RdpSignIn method = widget.server?.device?.signIn ?? RdpSignIn.automatic;
-  bool get interactive => rdp && method == RdpSignIn.windowsScreen;
-  bool get hasPassword => widget.server?.device?.password != null;
+  bool get editing => widget.editing;
+  bool get moved {
+    final old = widget.server;
+    if (old == null) return false;
+    try {
+      return destination != old.url;
+    } on Problem {
+      return true;
+    }
+  }
+
+  Uri get destination =>
+      kind == null ? address(host.text) : deviceAddress(host.text, kind!);
+  bool get needsPin =>
+      (rdp || kind == null) && (widget.server == null || moved) && pin == null;
+  bool get sameAccount =>
+      !rdp || user.text.trim() == widget.server?.device?.username;
+  bool get hasPassword =>
+      !moved && sameAccount && widget.server?.device?.password != null;
+  bool reveal = false;
+  late final String initialUser;
+
   @override
   void initState() {
     super.initState();
-    if (rdp) user.text = widget.server!.device!.username;
+    final old = widget.server;
+    if (old != null) {
+      host.text = old.url.scheme == 'vncs'
+          ? old.endpoint
+          : old.url.scheme == 'https' && old.url.port == 443
+          ? '${old.url.authority}:443'
+          : old.url.authority;
+      name.text = old.label;
+      if (rdp) {
+        user.text = old.device!.interactive ? '' : old.device!.username;
+      } else if (!old.direct && old.hermesUsername.isNotEmpty) {
+        user.text = old.hermesUsername;
+      }
+    }
+    initialUser = user.text;
   }
 
   late DeviceKind? kind = widget.server?.device?.kind;
@@ -1939,88 +2017,112 @@ class _LoginState extends State<Login> {
     });
     try {
       final old = widget.server;
-      final url =
-          old?.url ??
-          (kind == null ? address(host.text) : deviceAddress(host.text, kind!));
-      if (old == null && widget.lib.servers.any((s) => s.url == url)) {
+      final url = destination;
+      final changed = old != null && url != old.url;
+      final label = name.text.trim().isEmpty ? url.host : name.text.trim();
+      final username = user.text.trim();
+      final secret = password.text;
+      if (widget.lib.servers.any((s) => s != old && s.url == url)) {
         throw const Problem('This server is already saved.');
       }
+      if (widget.active &&
+          (changed ||
+              (kind == null &&
+                  (secret.isNotEmpty || username != initialUser)))) {
+        throw const Problem(
+          'Disconnect this server’s screens before changing the destination or Hermes account.',
+        );
+      }
+      if (needsPin) {
+        pin = rdp ? await inspectRdp(url) : await inspectCertificate(url);
+        return;
+      }
+      final existing = changed ? null : old;
+      final fingerprint = existing?.pin ?? pin ?? '';
       if (kind != null) {
-        if (rdp) {
-          if (old == null && pin == null) {
-            pin = await inspectRdp(url);
-            return;
+        final keep = existing != null && sameAccount && secret.isEmpty;
+        final interactive = rdp && username.isEmpty && secret.isEmpty;
+        if (rdp && !interactive) {
+          rdpAccount(username);
+          if ((!keep && secret.isEmpty) || secret.contains('\x00')) {
+            throw const Problem('Enter the account password.');
           }
-          if (!interactive) {
-            rdpAccount(user.text);
-            if ((password.text.isEmpty && !hasPassword) ||
-                password.text.contains('\x00')) {
-              throw const Problem('Enter the account password.');
-            }
-          }
-        } else if (password.text.isEmpty ||
-            password.text.length > 8 ||
-            password.text.codeUnits.any((c) => c < 32 || c > 126)) {
+        } else if (!rdp &&
+            (!keep || !editing) &&
+            (secret.isEmpty ||
+                secret.length > 8 ||
+                secret.codeUnits.any((c) => c < 32 || c > 126))) {
           throw const Problem(
             'Enter the separate VNC password (1–8 printable ASCII characters).',
           );
         }
         final server =
-            old ??
-            widget.lib.add(
-              name.text.trim().isEmpty ? url.host : name.text.trim(),
+            existing ??
+            Server(
+              label,
               url,
-              pin ?? '',
-              device: DirectDevice(
-                kind!,
-                url,
-                username: rdp && !interactive ? user.text.trim() : '',
-                signIn: method,
-                fingerprint: pin ?? '',
-              ),
+              fingerprint,
+              widget.lib.cache,
+              device: DirectDevice(kind!, url, fingerprint: fingerprint),
             );
+        if (editing && keep && !hasPassword && !interactive) {
+          // A locked card can still be renamed without entering credentials.
+          if (remember) {
+            throw const Problem('Enter the password to remember it.');
+          }
+          server.rename(label);
+          if (mounted) Navigator.pop(context, server);
+          return;
+        }
         if (rdp) {
+          final method = interactive
+              ? RdpSignIn.windowsScreen
+              : sameAccount && existing?.device?.signIn == RdpSignIn.tlsPassword
+              ? RdpSignIn.tlsPassword
+              : RdpSignIn.automatic;
           await server.configureRdp(
             method,
-            user.text.trim(),
-            password.text,
+            username,
+            secret,
             remember: remember,
           );
-        } else {
-          await server.unlockDevice(password.text, remember: remember);
+        } else if (!keep || remember != server.remembersPassword) {
+          await server.unlockDevice(
+            keep ? server.device!.password! : secret,
+            remember: remember,
+          );
+        }
+        if (existing == null) {
+          widget.lib.install(server, replacing: old);
+        } else if (editing) {
+          server.rename(label);
         }
         if (mounted) Navigator.pop(context, server);
         return;
       }
-      if (old == null && pin == null) {
-        pin = await inspectCertificate(url);
+      if (editing &&
+          existing != null &&
+          secret.isEmpty &&
+          username == initialUser) {
+        existing.rename(label);
+        if (mounted) Navigator.pop(context, existing);
         return;
       }
-      if (user.text.isEmpty || password.text.isEmpty) {
+      if (username.isEmpty || secret.isEmpty) {
         throw const Problem('Enter your Hermes credentials.');
       }
-      final server =
-          old ??
-          Server(
-            name.text.trim().isEmpty ? url.host : name.text.trim(),
-            url,
-            pin!,
-            widget.lib.cache,
-          );
-      if (old == null) {
-        try {
-          await server.api.login(user.text.trim(), password.text);
-        } finally {
-          server.api.close();
-        }
-        final added = widget.lib.add(server.label, url, pin!);
-        added.api.cookies.addAll(server.api.cookies);
-        added.temporary = server.temporary;
-        added.locked = false;
-        unawaited(added.refresh());
-        if (mounted) Navigator.pop(context, added);
+      if (!editing && old != null) {
+        await old.login(username, secret);
+        if (mounted) Navigator.pop(context, old);
       } else {
-        await server.login(user.text.trim(), password.text);
+        final server = await widget.lib.signInHermes(
+          label,
+          url,
+          fingerprint,
+          username,
+          secret,
+          replacing: old,
+        );
         if (mounted) Navigator.pop(context, server);
       }
     } catch (e) {
@@ -2034,12 +2136,22 @@ class _LoginState extends State<Login> {
     }
   }
 
+  Widget visibilityButton() => IconButton(
+    tooltip: reveal ? 'Hide password' : 'Show password',
+    onPressed: () => setState(() => reveal = !reveal),
+    icon: Icon(
+      reveal ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final initial = widget.server == null && pin == null;
     return AlertDialog(
       title: Text(
-        initial
+        editing
+            ? 'Edit connection'
+            : initial
             ? 'Add server'
             : kind != null
             ? 'Connect to ${widget.server?.label ?? host.text}'
@@ -2114,10 +2226,20 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 16),
                 ],
+              ],
+              if (initial || editing) ...[
                 TextField(
-                  autofocus: true,
+                  autofocus: initial,
                   autocorrect: false,
                   controller: host,
+                  onChanged: editing
+                      ? (_) => setState(() {
+                          pin = null;
+                          password.clear();
+                          reveal = false;
+                          error = null;
+                        })
+                      : null,
                   enabled: !busy,
                   keyboardType: TextInputType.url,
                   decoration: InputDecoration(
@@ -2132,15 +2254,29 @@ class _LoginState extends State<Login> {
                 const SizedBox(height: 16),
                 TextField(
                   controller: name,
+                  enabled: !busy,
                   decoration: const InputDecoration(
                     labelText: 'Server name (optional)',
                   ),
-                  onSubmitted: kind == null || rdp ? (_) => submit() : null,
+                  textInputAction: editing ? TextInputAction.next : null,
+                  onSubmitted: !editing && (kind == null || rdp)
+                      ? (_) => submit()
+                      : null,
                 ),
+              ],
+              if (editing) ...[
+                const SizedBox(height: 16),
+                if (moved) ...[
+                  const Text(
+                    'Enter credentials for the new address. The previous password won’t be reused.',
+                    style: caption,
+                  ),
+                  const SizedBox(height: 12),
+                ],
               ],
               if (kind != null) ...[
                 if (initial) const SizedBox(height: 16),
-                if (!initial && widget.server != null)
+                if (!initial && !editing && widget.server != null)
                   Text(widget.server!.url.authority, style: caption),
                 if (rdp && pin != null) ...[
                   const Text(
@@ -2158,42 +2294,11 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (rdp && !initial) ...[
-                  DropdownButtonFormField<RdpSignIn>(
-                    decoration: const InputDecoration(
-                      labelText: 'Sign-in method',
-                    ),
-                    initialValue: method,
-                    isExpanded: true,
-                    items: [
-                      for (final option in RdpSignIn.values)
-                        DropdownMenuItem(
-                          value: option,
-                          child: Text(
-                            option.label,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: busy
-                        ? null
-                        : (v) => setState(() {
-                            method = v!;
-                            error = null;
-                          }),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(switch (method) {
-                    RdpSignIn.automatic =>
-                      'Use Network Level Authentication when available.',
-                    RdpSignIn.tlsPassword => 'For PCs that allow connections without NLA. Send your login over certificate-verified TLS.',
-                    RdpSignIn.windowsScreen => 'Requires a PC that allows connections without NLA. Sign in on the remote screen over TLS. Saved credentials stay on this device.',
-                  }, style: caption),
-                  const SizedBox(height: 16),
-                ],
-                if (rdp && !initial && !interactive) ...[
+                if (rdp && !needsPin) ...[
                   TextField(
                     controller: user,
+                    enabled: !busy,
+                    onChanged: (_) => setState(() {}),
                     autofocus: widget.server == null,
                     autocorrect: false,
                     enableSuggestions: false,
@@ -2205,11 +2310,12 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (!rdp || (!initial && !interactive)) ...[
+                if (!rdp || !needsPin) ...[
                   TextField(
                     controller: password,
-                    autofocus: !initial && pin == null,
-                    obscureText: true,
+                    autofocus: !initial && !editing && pin == null,
+                    enabled: !busy,
+                    obscureText: !reveal,
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
@@ -2218,10 +2324,13 @@ class _LoginState extends State<Login> {
                           : kind!.viewOnly
                           ? 'Temporary password'
                           : 'VNC password',
-                      helperMaxLines: 2,
-                      helperText: rdp
-                          ? (hasPassword
-                                ? 'Leave blank to keep this account’s password.'
+                      suffixIcon: visibilityButton(),
+                      helperMaxLines: 3,
+                      helperText: hasPassword
+                          ? 'Leave blank to keep this account’s password.'
+                          : rdp
+                          ? (user.text.trim().isEmpty
+                                ? 'Leave both fields blank to sign in on the remote PC if supported.'
                                 : null)
                           : '1–8 characters · separate from your login',
                     ),
@@ -2229,7 +2338,7 @@ class _LoginState extends State<Login> {
                   ),
                   if (!kind!.viewOnly)
                     CheckboxListTile(
-                      value: remember,
+                      value: remember && (!rdp || user.text.trim().isNotEmpty),
                       contentPadding: EdgeInsets.zero,
                       title: Text(
                         rdp ? 'Remember password' : 'Remember VNC password',
@@ -2239,11 +2348,13 @@ class _LoginState extends State<Login> {
                             ? 'Save securely in Keychain on this device.'
                             : 'Save in secure storage on this device.',
                       ),
-                      onChanged: (v) => setState(() => remember = v!),
+                      onChanged: busy || (rdp && user.text.trim().isEmpty)
+                          ? null
+                          : (v) => setState(() => remember = v!),
                     ),
                   const SizedBox(height: 12),
                 ],
-                if (!rdp || initial) Text(kind!.guide),
+                if (initial) Text(kind!.guide),
                 if (!rdp) ...[
                   const SizedBox(height: 12),
                   const Text(
@@ -2251,7 +2362,7 @@ class _LoginState extends State<Login> {
                     style: TextStyle(color: Color(0xfff6b57d), fontSize: 13),
                   ),
                 ],
-              ] else if (!initial) ...[
+              ] else if (!needsPin) ...[
                 if (pin != null) ...[
                   const Text(
                     'Verify this SHA-256 certificate fingerprint before signing in. The app will remember it.',
@@ -2266,22 +2377,33 @@ class _LoginState extends State<Login> {
                       fontFamily: 'monospace',
                     ),
                   ),
-                ] else
+                ] else if (!editing)
                   Text(widget.server!.url.origin, style: caption),
                 const SizedBox(height: 20),
                 TextField(
                   controller: user,
+                  enabled: !busy,
+                  onChanged: (_) => setState(() {}),
                   autocorrect: false,
                   decoration: const InputDecoration(labelText: 'Username'),
                 ),
                 const SizedBox(height: 16),
                 TextField(
-                  autofocus: true,
+                  autofocus: !editing,
+                  enabled: !busy,
                   controller: password,
-                  obscureText: true,
+                  obscureText: !reveal,
                   enableSuggestions: false,
                   autocorrect: false,
-                  decoration: const InputDecoration(labelText: 'Password'),
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    suffixIcon: visibilityButton(),
+                    helperMaxLines: 2,
+                    helperText:
+                        editing && !moved && user.text.trim() == initialUser
+                        ? 'Leave blank to keep the current sign-in.'
+                        : null,
+                  ),
                   onSubmitted: (_) => submit(),
                 ),
               ],
@@ -2309,6 +2431,8 @@ class _LoginState extends State<Login> {
           child: Text(
             busy
                 ? 'Connecting…'
+                : editing
+                ? (needsPin ? 'Continue' : 'Save')
                 : rdp
                 ? (initial
                       ? 'Continue'

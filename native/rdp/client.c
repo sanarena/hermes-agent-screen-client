@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <openssl/pem.h>
 #include <pthread.h>
+#include <strings.h>
 
 #define EXPORT __attribute__((visibility("default"), used))
 #define MAX_PIXELS (4096 * 2160)
@@ -19,6 +20,7 @@ typedef struct {
   rdpContext base;
   char expected[65], actual[65];
   const char *error;
+  UINT32 failure;
   int left, top, right, bottom;
   int shape[4], cursor;
   BYTE *pointer;
@@ -234,7 +236,7 @@ static void cleanup(freerdp *f) {
 // with another security mode. TLS and the certificate pin apply to all modes.
 enum SignIn { NEGOTIATE = 0, TLS_PASSWORD = 1, WINDOWS_SCREEN = 2 };
 
-EXPORT Screen *hs_open(const char *host, int port, const char *user,
+static Screen *attempt(const char *host, int port, const char *user,
                        const char *domain, const char *pass, const char *pin,
                        int mode) {
   freerdp *f = freerdp_new();
@@ -303,11 +305,17 @@ EXPORT Screen *hs_open(const char *host, int port, const char *user,
                       : s->actual;
     } else {
       const UINT32 code = freerdp_get_last_error(f->context);
+      s->failure = code;
       const char *reason = freerdp_get_last_error_string(code);
       if (code == FREERDP_ERROR_CONNECT_LOGON_FAILURE ||
+          code == FREERDP_ERROR_CONNECT_WRONG_PASSWORD ||
           code == FREERDP_ERROR_AUTHENTICATION_FAILED)
-        s->error = "Sign-in failed. Check the account and sign-in method in "
-                   "the library under Device options → RDP sign-in.";
+        s->error = "Sign-in failed. Check the username and password in "
+                   "Device options → Edit connection.";
+      else if (mode == WINDOWS_SCREEN &&
+               code == FREERDP_ERROR_CONNECT_HYBRID_REQUIRED_BY_SERVER)
+        s->error = "This PC needs a username and password before connecting. "
+                   "Add them in Device options → Edit connection.";
       else
         s->error = reason ? reason : "Remote Desktop connection failed.";
     }
@@ -330,6 +338,46 @@ EXPORT void hs_close(Screen *s) {
   pthread_mutex_destroy(&s->lock);
   freerdp_context_free(f);
   freerdp_free(f);
+}
+
+EXPORT Screen *hs_open(const char *host, int port, const char *user,
+                       const char *domain, const char *pass, const char *pin,
+                       int mode) {
+  // Entra domain logons can require the Windows credential provider even
+  // when the PC advertises CredSSP. Keep the known path for saved TLS hosts.
+  if (*pin && mode == NEGOTIATE && !strcasecmp(domain, "AzureAD"))
+    mode = TLS_PASSWORD;
+  Screen *s = attempt(host, port, user, domain, pass, pin, mode);
+  if (!s || !*pin || !s->error || mode == WINDOWS_SCREEN)
+    return s;
+
+  // A negotiation refusal precedes the TLS handshake and any credentials.
+  // Only then may we change the offer and still submit the password once.
+  if (mode == TLS_PASSWORD && !s->actual[0] &&
+      (s->failure == FREERDP_ERROR_CONNECT_HYBRID_REQUIRED_BY_SERVER ||
+       s->failure == FREERDP_ERROR_SECURITY_NEGO_CONNECT_FAILED)) {
+    hs_close(s);
+    s = attempt(host, port, user, domain, pass, pin, NEGOTIATE);
+    if (!s || !s->error)
+      return s;
+  }
+  // An authentication error can mean Windows needs an interactive logon.
+  // Never resend rejected credentials or retry a certificate failure.
+  if (!strcmp(s->actual, pin) &&
+      (s->failure == FREERDP_ERROR_CONNECT_LOGON_FAILURE ||
+       s->failure == FREERDP_ERROR_AUTHENTICATION_FAILED ||
+       s->failure == FREERDP_ERROR_CONNECT_WRONG_PASSWORD ||
+       s->failure == FREERDP_ERROR_CONNECT_PASSWORD_MUST_CHANGE ||
+       s->failure == FREERDP_ERROR_CONNECT_PASSWORD_EXPIRED)) {
+    const char *original = s->error;
+    hs_close(s);
+    s = attempt(host, port, "", "", "", pin, WINDOWS_SCREEN);
+    if (s && !s->actual[0] &&
+        (s->failure == FREERDP_ERROR_CONNECT_HYBRID_REQUIRED_BY_SERVER ||
+         s->failure == FREERDP_ERROR_SECURITY_NEGO_CONNECT_FAILED))
+      s->error = original;
+  }
+  return s;
 }
 EXPORT int hs_input(Screen *s, int kind, int a, int b, int c) {
   rdpInput *in = s->base.input;

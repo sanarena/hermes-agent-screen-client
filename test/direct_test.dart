@@ -213,7 +213,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Device options'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Update password'));
+    await t.tap(find.text('Edit connection'));
     await t.pumpAndSettle();
     expect(
       t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,

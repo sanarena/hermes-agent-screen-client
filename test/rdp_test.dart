@@ -166,22 +166,50 @@ void main() {
       await server.unlockDevice('private-value', remember: true);
       await t.pumpWidget(Screens(library));
       await t.pumpAndSettle();
-      for (final action in [
-        'Device options',
-        'RDP sign-in',
-        'Automatic (prefer NLA)',
-        'Password over TLS',
-        'Save',
-      ]) {
-        final target = action == 'Device options'
-            ? find.byTooltip(action)
-            : find.text(action).last;
-        await t.ensureVisible(target);
-        await t.tap(target);
+      Future<void> tap(Finder f) async {
+        await t.ensureVisible(f);
+        await t.tap(f);
         await t.pumpAndSettle();
       }
-      expect(server.device!.signIn, RdpSignIn.tlsPassword);
+
+      Future<void> edit() async {
+        await tap(find.byTooltip('Device options'));
+        await tap(find.text('Edit connection'));
+        expect(find.text('Sign-in method'), findsNothing);
+        expect(find.text('Password over TLS'), findsNothing);
+        expect(find.text('private-value'), findsNothing);
+      }
+
+      Finder field(String label) => find.widgetWithText(TextField, label);
+      await edit();
+      await t.enterText(field('Server name (optional)'), 'Work PC');
+      await tap(find.text('Save'));
+      expect(server.label, 'Work PC');
       expect(server.device!.password, 'private-value');
+      await edit();
+      await t.enterText(field('Username'), r'EXAMPLE\other');
+      await tap(find.text('Save'));
+      expect(find.text('Enter the account password.'), findsOneWidget);
+      expect(server.device!.username, r'AzureAD\shortname');
+      await t.enterText(field('Password'), 'new-secret');
+      await tap(find.text('Save'));
+      final next = Library(library.prefs).servers.single;
+      await next.restoringPassword;
+      expect(next.device!.username, r'EXAMPLE\other');
+      expect(next.device!.password, 'new-secret');
+      expect(next.device!.signIn, RdpSignIn.automatic);
+      expect(next.label, 'Work PC');
+      expect(library.prefs.getString('servers'), isNot(contains('new-secret')));
+      await edit();
+      await t.enterText(field('Password'), 'not-applied');
+      await tap(find.text('Cancel'));
+      expect(server.device!.password, 'new-secret');
+      await edit();
+      await t.enterText(field('Password'), 'updated-password');
+      await tap(find.text('Save'));
+      final restored = Library(library.prefs).servers.single;
+      await restored.restoringPassword;
+      expect(restored.device!.password, 'updated-password');
       await t.pumpWidget(const SizedBox());
     },
   );
@@ -194,7 +222,7 @@ void main() {
     'Pinned TLS modes work with a domain logon and an interactive logon',
     () async {
       final pin = await inspectRdp(uri);
-      for (final method in [RdpSignIn.tlsPassword, RdpSignIn.windowsScreen]) {
+      for (final method in RdpSignIn.values) {
         final device = DirectDevice(
           DeviceKind.rdp,
           uri,
@@ -299,6 +327,7 @@ void main() {
       expect(find.text('Password'), findsOneWidget);
       expect(find.text('VNC password'), findsNothing);
       expect(find.text('Remember password'), findsOneWidget);
+      expect(find.text('Sign-in method'), findsNothing);
       await t.tap(find.text('Cancel'));
       await t.pumpAndSettle();
     },
