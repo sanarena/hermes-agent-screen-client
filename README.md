@@ -68,7 +68,11 @@ Use **Screen settings** in a viewer to change the auto hand-back delay from 5 to
 
 ## Streaming
 
-**Automatic** adjusts request rate and color depth based on measured bandwidth and gateway response time. **Maximum quality** retains full color up to 45 fps. **Maximum speed** requests up to 60 fps. **Low bandwidth** uses 16-bit color and a 10 fps ceiling. Actual rates depend on the host, screen changes and network. Small updates replace changed image tiles. Covered or hidden viewers stop requesting frames until visible again. Turn on **Show performance** for frame rate, incoming kb/s, gateway latency and color depth. An idle desktop can report zero fps.
+**Full color · 60 fps** is the default for screens without a saved preference. To change it, open **Screen settings → Streaming**. The other options are **Full color · 45 fps**, **Automatic** (up to 60 fps) and **Low bandwidth** (up to 10 fps). Automatic uses update rate, throughput and gateway latency to adjust the request rate and desktop color depth. Low bandwidth requests 16-bit desktop color. iPhone broadcasts use JPEG at all settings.
+
+**Show performance** displays newly painted frames per second followed by incoming updates per second, bandwidth, available gateway latency and the pixel format. Repainting the same frame while zooming does not increase the count. Actual rates depend on screen activity, host capture, encoding, network and display. An idle screen can show zero fps. Hidden viewers pause requests after any in-flight updates finish.
+
+iPhone sharing targets 60 fps during motion. The broadcaster waits for a new sample when idle. At 60 fps the viewer requests the next capture while the current JPEG arrives, with at most one extra request in flight.
 
 ## Screen previews
 

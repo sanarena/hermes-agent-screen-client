@@ -239,7 +239,9 @@ extension _Options on _ViewerState {
                 ),
                 SwitchListTile(
                   title: const Text('Show performance'),
-                  subtitle: const Text('Frame rate, bandwidth and latency'),
+                  subtitle: const Text(
+                    'Painted fps, incoming fps, bandwidth and latency',
+                  ),
                   value: stats,
                   onChanged: (v) => change(() {
                     stats = v;

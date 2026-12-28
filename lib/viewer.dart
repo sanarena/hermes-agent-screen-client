@@ -176,8 +176,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     if (!mounted) return;
     prefs = p;
     session.focus.configure(p.getInt('${pref}delay') ?? 20);
-    session.meter.mode =
-        StreamMode.values[(p.getInt('${pref}mode') ?? 0).clamp(0, 3)];
+    session.meter.mode = StreamMode.saved(p.getInt('${pref}mode'));
     pad.sensitivity = p.getDouble('${pref}pointer') ?? 1;
     pad.scrollSpeed = p.getDouble('${pref}scroll') ?? 1;
     mirror = Platform.isMacOS && (p.getBool('${pref}mirror') ?? false);
@@ -756,6 +755,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         : s.control
         ? 'Hand back'
         : 'Take over';
+    final format = s.viewOnly
+        ? 'JPEG'
+        : s.meter.reduced
+        ? '16 bit'
+        : '24 bit';
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, result) {
@@ -1017,16 +1021,21 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                   Positioned(
                     top: 48,
                     left: 6,
+                    right: 6,
                     child: IgnorePointer(
-                      child: ColoredBox(
-                        color: Colors.black87,
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Text(
-                            '${s.meter.fps} fps · ${s.meter.kbps} kb/s · ${s.meter.latency > 0 ? "${s.meter.latency} ms" : "…"} · ${s.meter.reduced ? "16" : "24"} bit',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: ColoredBox(
+                          color: Colors.black87,
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Text(
+                              '${s.meter.paintedFps} fps · ${s.meter.fps} in · ${s.meter.kbps} kb/s'
+                              '${s.meter.latency > 0 ? " · ${s.meter.latency} ms" : ""} · $format',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                              ),
                             ),
                           ),
                         ),
@@ -1062,6 +1071,7 @@ class ScreenPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     image.paint(canvas, pad.destination, _paint);
+    image.recordPaint();
     canvas.restore();
   }
 

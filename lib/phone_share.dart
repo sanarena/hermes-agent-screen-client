@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'direct.dart';
+import 'streaming.dart';
 
 typedef ShareFrame = ({int width, int height, Uint8List jpeg});
 
@@ -160,11 +161,7 @@ class PhoneShare {
       ]);
       bool tight = false;
       ShareFrame? pending;
-      final sinceCapture = Stopwatch();
-      // One outstanding request at a time. Include encode and network time
-      // in the frame period instead of adding a fixed sleep to every round trip.
-      const period = 1000000 ~/ 24;
-      int emptySamples = 0;
+      final pacer = FramePacer();
       while (!ended) {
         switch (await byte()) {
           case 0:
@@ -189,25 +186,20 @@ class PhoneShare {
             );
             if (!tight) return;
             if (pending == null) {
-              // Wait locally for a change instead of sending 15 empty
-              // response/request pairs per second on an idle display.
-              final waited = Stopwatch()..start();
-              do {
-                // Back off native polling too when capture has gone idle.
-                final interval = emptySamples >= 3 ? 80000 : period;
-                final delay = interval - sinceCapture.elapsedMicroseconds;
-                if (sinceCapture.isRunning && delay > 0) {
-                  await Future<void>.delayed(Duration(microseconds: delay));
-                }
-                if (ended) return;
-                sinceCapture
-                  ..reset()
-                  ..start();
-                pending = await nextFrame().timeout(const Duration(seconds: 4));
-                emptySamples = pending == null ? emptySamples + 1 : 0;
-                if (ended) return;
-              } while (pending == null && waited.elapsedMilliseconds < 420);
+              // ScreenCaptureKit wakes the pending request on a new sample.
+              // A timeout still lets us observe a paused or closed connection.
+              await pacer.wait(60);
+              if (ended) return;
+              final sinceRequest = Stopwatch()..start();
+              pending = await nextFrame().timeout(const Duration(seconds: 4));
+              if (ended) return;
               if (pending == null) {
+                pacer.reset();
+                final remaining = 400 - sinceRequest.elapsedMilliseconds;
+                if (remaining > 0) {
+                  await Future<void>.delayed(Duration(milliseconds: remaining));
+                  if (ended) return;
+                }
                 socket.add([0, 0, 0, 0]);
                 await socket.flush();
                 continue;

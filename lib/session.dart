@@ -30,7 +30,7 @@ class Session {
   bool get viewOnly => device?.kind.viewOnly ?? false;
   bool _directControl = false;
 
-  final meter = StreamMeter();
+  final meter = StreamMeter()..mode = StreamMode.saved(null);
   String? notice;
   bool other = false;
   late final focus = FocusPolicy(

@@ -12,6 +12,14 @@ class DesktopFrame {
   final Map<int, ui.Image> overlay;
   final Rfb owner;
   DesktopFrame(this.owner, this.base, this.overlay);
+  bool _painted = false;
+  void recordPaint() {
+    // Camera moves and redraws of the same texture are not new frames.
+    if (_painted) return;
+    _painted = true;
+    owner.meter?.painted();
+  }
+
   int get width => base.width;
   int get height => base.height;
   void dispose() {

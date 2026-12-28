@@ -219,13 +219,16 @@ import UserNotifications
   {
     private let channel: FlutterMethodChannel
     private let picker = SCContentSharingPicker.shared
-    private let work = DispatchQueue(label: "dev.hermesscreens.encode")
+    private let work = DispatchQueue(label: "dev.hermesscreens.encode", qos: .userInitiated)
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var stream: SCStream?
     private var startup: FlutterResult?
     // Access to the most recent sample is confined to the capture queue.
     private var latest: CVPixelBuffer?
     private weak var sampleSource: SCStream?
+    private let rgb = CGColorSpaceCreateDeviceRGB()
+    private var waiting: (source: SCStream, reply: FlutterResult)?
+    private var sequence: UInt64 = 0
     init(_ channel: FlutterMethodChannel) {
       self.channel = channel
       super.init()
@@ -255,29 +258,53 @@ import UserNotifications
           return
         }
         work.async { [self] in
-          let image = sampleSource === current ? latest : nil
-          latest = nil
-          let packet = image.flatMap { buffer -> [String: Any]? in
-            let source = CIImage(cvPixelBuffer: buffer)
-            let ratio = min(1.0, 1440.0 / max(source.extent.width, source.extent.height))
-            let scaled = source.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
-            let rect = scaled.extent.integral
-            guard
-              let jpeg = context.jpegRepresentation(
-                of: scaled.cropped(to: rect), colorSpace: CGColorSpaceCreateDeviceRGB(),
-                options: [
-                  kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.78
-                ])
-            else { return nil }
-            return [
-              "width": Int(rect.width), "height": Int(rect.height),
-              "jpeg": FlutterStandardTypedData(bytes: jpeg),
-            ]
+          if sampleSource === current, let image = latest {
+            latest = nil
+            encode(image, from: current, reply: result)
+            return
           }
-          DispatchQueue.main.async { result(current === self.stream ? packet : nil) }
+          // Keep one request parked until the next sample. Polling at
+          // 60 Hz wastes power on a static screen and can miss the next tick.
+          guard waiting == nil else {
+            DispatchQueue.main.async { result(nil) }
+            return
+          }
+          sequence &+= 1
+          let ticket = sequence
+          waiting = (current, result)
+          work.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
+            guard let self, self.sequence == ticket else { return }
+            self.cancelWait()
+          }
         }
       default: result(FlutterMethodNotImplemented)
       }
+    }
+    // All reads and writes to waiting and latest run on the capture queue.
+    private func cancelWait() {
+      guard let request = waiting else { return }
+      waiting = nil
+      DispatchQueue.main.async { request.reply(nil) }
+    }
+    private func encode(_ buffer: CVPixelBuffer, from current: SCStream, reply: @escaping FlutterResult) {
+      let packet: [String: Any]? = autoreleasepool {
+        let source = CIImage(cvPixelBuffer: buffer)
+        let ratio = min(1.0, 1440.0 / max(source.extent.width, source.extent.height))
+        let scaled = source.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
+        let rect = scaled.extent.integral
+        guard
+          let jpeg = context.jpegRepresentation(
+            of: scaled.cropped(to: rect), colorSpace: rgb,
+            options: [
+              kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.78
+            ])
+        else { return nil }
+        return [
+          "width": Int(rect.width), "height": Int(rect.height),
+          "jpeg": FlutterStandardTypedData(bytes: jpeg),
+        ]
+      }
+      DispatchQueue.main.async { reply(current === self.stream ? packet : nil) }
     }
     private func finish(_ error: Error? = nil, cancelled: Bool = false) {
       picker.remove(self)
@@ -285,7 +312,11 @@ import UserNotifications
       let current = stream
       stream = nil
       current?.stopCapture { _ in }
-      work.async { self.latest = nil }
+      work.async {
+        self.cancelWait()
+        self.latest = nil
+        self.sampleSource = nil
+      }
       let reply = startup
       startup = nil
       if let error {
@@ -318,6 +349,7 @@ import UserNotifications
         let config = SCStreamConfiguration()
         let capture = SCStream(filter: filter, configuration: config, delegate: self)
         self.stream = capture
+        work.async { self.sampleSource = capture }
         do {
           try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: work)
           capture.startCapture { error in
@@ -338,9 +370,13 @@ import UserNotifications
     func stream(
       _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
     ) {
-      if type == .screen, sample.isValid, let image = sample.imageBuffer {
-        sampleSource = stream
-        latest = image
+      if sampleSource === stream, type == .screen, sample.isValid, let image = sample.imageBuffer {
+        if let request = waiting, request.source === stream {
+          waiting = nil
+          encode(image, from: stream, reply: request.reply)
+        } else {
+          latest = image
+        }
       }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {

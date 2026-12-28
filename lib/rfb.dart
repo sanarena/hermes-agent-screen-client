@@ -72,7 +72,7 @@ class Rfb {
         (((b << 3) | (b >> 2)) << 16);
   }
 
-  final _interval = Stopwatch();
+  final _pacer = FramePacer();
   void _format(bool small) {
     _small = small;
     send(
@@ -247,14 +247,12 @@ class Rfb {
   }
 
   void _request(bool incremental) {
-    final small = meter?.reduced ?? false;
+    final small = !phoneBroadcast && (meter?.reduced ?? false);
     if (small != _small) {
       _format(small);
       if (!small) incremental = false;
     }
-    _interval
-      ..reset()
-      ..start();
+
     send([
       3,
       incremental ? 1 : 0,
@@ -325,14 +323,15 @@ class Rfb {
       _resize(init.getUint16(0), init.getUint16(2));
       await _read(init.getUint32(20));
       // Little endian RGBA, ZRLE, CopyRect, DesktopSize, raw fallback.
-      _format(meter?.reduced ?? false);
+      _format(!phoneBroadcast && (meter?.reduced ?? false));
       localPointer(false);
+      if (meter != null) await _pacer.wait(meter!.limit);
       _request(false);
       while (!_closed) {
         switch ((await _read(1))[0]) {
           case 0:
             final count = (await _data(3)).getUint16(1);
-            var resized = false, dirty = false;
+            var resized = false, dirty = false, requested = false;
             for (var i = 0; i < count; i++) {
               final rect = await _data(12);
               final x = rect.getUint16(0),
@@ -373,6 +372,12 @@ class Rfb {
                     n |= (b & 127) << 7;
                     if (b >= 128) n |= (await _read(1)).first << 14;
                   }
+                  // A phone sends a complete, host-paced JPEG. Overlap the
+                  // next capture with this payload, with at most one ahead.
+                  if (_visible && !_closed && meter?.limit == 60) {
+                    _request(true);
+                    requested = true;
+                  }
                   jpeg = await _read(n);
                 case 0:
                   final raw = await _data(w * h * (_small ? 2 : 4));
@@ -400,12 +405,12 @@ class Rfb {
             if (!resized && dirty) {
               meter?.frame();
               frame(Uint8List.view(pixels.buffer), width, height);
-              final delay = meter?.delay(_interval.elapsedMicroseconds) ?? 0;
-              if (delay > 500) {
-                await Future<void>.delayed(Duration(microseconds: delay));
+              if (!requested && !_closed && _visible && meter != null) {
+                await _pacer.wait(meter!.limit);
               }
             }
             if (_closed) return;
+            if (requested) continue;
             if (_visible || resized) {
               _request(!resized);
             } else {
