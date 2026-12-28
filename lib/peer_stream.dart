@@ -9,6 +9,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'direct.dart';
 import 'hermes.dart';
 import 'peer_signal.dart';
+import 'relay.dart';
 import 'peer_desktop.dart';
 import 'rfb.dart';
 import 'streaming.dart';
@@ -21,6 +22,7 @@ class PeerStream extends DesktopStream {
   late final _signal = PeerSignal(device.address, device.fingerprint);
   final _done = Completer<void>(), _stopped = Completer<void>();
   Future<void> get stopped => _stopped.future;
+  RelayMedia? _media;
   RTCPeerConnection? _peer;
   RTCDataChannel? _input;
   MediaStreamTrack? _track;
@@ -118,6 +120,7 @@ class PeerStream extends DesktopStream {
   void close() {
     if (_done.isCompleted) return;
     _send(['close']);
+    _media?.close();
     _done.complete();
     _timer?.cancel();
     _signal.close();
@@ -190,8 +193,17 @@ class PeerStream extends DesktopStream {
         await peer.createOffer(const {}),
       );
       if (_done.isCompleted) return;
+      final route = relayId(device.address);
+      if (route != null) {
+        final m = _media = RelayMedia();
+        await m.prepare(offer);
+        if (_done.isCompleted) {
+          m.close();
+          return;
+        }
+      }
       final answer = await _signal.request('/connect', {
-        'sdp': offer,
+        'sdp': route == null ? offer : RelayMedia.withoutCandidates(offer),
         'compact':
             (Platform.isIOS || Platform.isAndroid) &&
             meter?.mode != StreamMode.quality,
@@ -200,9 +212,12 @@ class PeerStream extends DesktopStream {
       _ticket = answer['session'] as String;
       macHost = answer['platform'] == null || answer['platform'] == 'macos';
       allowControl = answer['control'] == true;
-      await peer.setRemoteDescription(
-        RTCSessionDescription(answer['sdp'] as String, 'answer'),
-      );
+      var remote = answer['sdp'] as String;
+      if (route != null) {
+        await _media!.join(route, answer['media'] as String, close);
+        remote = _media!.remote(remote);
+      }
+      await peer.setRemoteDescription(RTCSessionDescription(remote, 'answer'));
       if (!_done.isCompleted) {
         _timer = Timer.periodic(const Duration(seconds: 1), (_) => _stats());
       }

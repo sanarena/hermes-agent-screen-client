@@ -4,12 +4,23 @@ A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Con
 
 ## Host a screen from the same app
 
-Hosting is off at launch. You can share a desktop directly over a trusted private IPv4 LAN or VPN without a Hermes server, a cloud account or a relay.
+Hosting starts only when you choose **Start hosting**. No Hermes server or user account is required.
 
-1. On the sharing computer, choose the screen sharing icon or **Session options → Host this Mac**. On Windows and Linux, choose **Host this computer** and select a display. On Wayland, select a monitor in the system dialog after starting the host. Windows control is limited to the interactive desktop and cannot operate elevated or secure prompts.
-2. Select the local address the viewer can reach. On Mac, sharing uses the main display. Leave **Allow remote control** off for viewing only. Enabling it lets any paired viewer use the computer’s mouse, keyboard and clipboard and request files while hosting is on.
-3. Choose **Start hosting**. On Mac, grant Screen Recording and, for control, permission to send input in Privacy & Security. Reopen the app if macOS asks. If needed, allow private-network access in your firewall. Signaling uses TCP port 5943 and WebRTC negotiates separate media ports. Keep these ports private.
-4. On the viewer, choose **Add server → Hermes Screens · WebRTC**, enter the displayed address and choose **Continue**. Compare the entire SHA-256 fingerprint on both screens. If it matches, enter the one-time pairing code and choose **Save & connect**. A code expires after two minutes or five incorrect attempts. **Remember pairing** stores a device credential in secure storage. Generate a new code on the host for another device.
+### Get help over the internet
+
+1. On the device that needs help, select the screen sharing icon. Choose **Host this Mac**, **Host this computer** or **Share this phone**. On a computer, turn on **Allow remote control** only if you want your helper to use the mouse, keyboard and clipboard and request files.
+2. Keep **Allow remote support** enabled. Choose **Start hosting** and approve the operating system prompt. On Windows and Linux select a display. On Wayland choose a single monitor in the system dialog.
+3. **Pair permanently** starts checked. Uncheck it for one connection. Read the new eight-character code aloud to someone you trust. Never give it to an unexpected caller.
+4. The helper chooses **Enter a code** in the library or **Add server → Enter a code**, types the code and chooses **Connect**. Spaces, the hyphen and capitalization are optional. A code can be redeemed once within ten minutes. Five incorrect submissions to the host cancel the invitation.
+5. **Get new pairing code** and changing **Pair permanently** both disconnect the active viewer and revoke every existing pairing on this host, including local ones. A permanent pairing can reconnect after stopping and restarting hosting. With permanent pairing off, the host keeps the ticket only in memory for up to ten minutes and consumes it on the first valid connection request. A failed connection after this point needs a fresh code.
+
+Android hosts share the app or screen selected in Android’s sharing prompt. iOS hosts share the foreground Hermes Screens app with ReplayKit. Keep the app open. Both phone hosts are view-only. The separate **Local iOS broadcast** option uses the existing LAN broadcast workflow. Windows control is limited to the interactive desktop. On Mac, grant Screen Recording and, for control, permission to send input in Privacy & Security. Reopen the app if macOS asks.
+
+The [relay](relay/) handles code lookup, signaling and WebRTC datagrams via outbound WebSockets to `wss://remote.arminnikdel.com/v1`. The service holds the online host directory in memory. It sees connection addresses, timing, traffic volume, a code digest and certificate fingerprints. Initial code lookup trusts the service to provide the correct fingerprint. Subsequent sessions pin the host certificate. Device credentials stay on the devices. The service has no recording or general-purpose network dial feature. Both peers need a usable network interface. A relay restart interrupts remote connections. Hosts register again while sharing is on. A self-hosted build can set `--dart-define=HERMES_RELAY=wss://your-host.example/v1`.
+
+### Connect locally
+
+Turn off **Allow remote support** before starting to keep the host local only. A host on a private IPv4 LAN or VPN can also accept direct connections while the relay is enabled. Open **Local connection** to see the address and SHA-256 fingerprint. On the viewer choose **Add server → Hermes Screens · WebRTC**, enter the address and select **Continue**. Compare the entire fingerprint before entering the code. **Remember pairing** stores a permanent credential in secure storage. Keep signaling port 5943 and WebRTC media ports private.
 
 The host accepts one viewer at a time. **Disconnect** ends that session. **Revoke** also removes the viewer’s permission to reconnect. Use **Stop hosting** in the library or the Mac menu bar to turn the server off. A Mac stops hosting on lock, display sleep or user switching. Stop sharing before leaving a Windows or Linux host unattended. Quitting the host app ends sharing on all platforms.
 
@@ -76,7 +87,7 @@ This first RDP integration covers macOS and physical iOS devices. It excludes RD
 | Windows | Run [TightVNC Server](https://www.tightvnc.com/winst.php) with a primary password. Allow the chosen port only from your private network. The Windows RDP service alone does not provide VNC. |
 | Linux | On an X11 desktop use [TigerVNC x0vncserver](https://tigervnc.org/doc/x0vncserver.html) with a password file and VNC authentication. A Wayland session needs a compatible host that supports that compositor. |
 | Android | Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG), set a password, start the server and approve screen sharing. Grant its optional Accessibility permission only if you want to allow input. |
-| iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Share my screen** on the empty library or under **Session options**. Choose a private IPv4 address. Turn on **Share only Hermes Screens** to limit capture to this app, then create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
+| iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Local iOS broadcast** on the empty library or under **Session options**. Choose a private IPv4 address. Turn on **Share only Hermes Screens** to limit capture to this app, then create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
 
 **Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. Proprietary logins and passwordless VNC are unsupported.
 

@@ -6,6 +6,7 @@ import 'ssh.dart';
 import 'host_panel.dart';
 import 'peer_host.dart';
 import 'peer_signal.dart';
+import 'relay.dart';
 import 'ssh_viewer.dart';
 import 'transfers.dart' show fileBridge;
 import 'vnc_transport.dart';
@@ -382,7 +383,7 @@ class _HomeState extends State<Home> {
       ),
       if (canHostDesktop) PopupMenuItem(value: 'host', child: Text(hostTitle)),
       if (Platform.isIOS && activeShare == null)
-        const PopupMenuItem(value: 'share', child: Text('Share my screen')),
+        const PopupMenuItem(value: 'share', child: Text('Local iOS broadcast')),
       const PopupMenuItem(value: 'setup', child: Text('Agent Screen setup')),
       const PopupMenuDivider(),
       const PopupMenuItem(
@@ -478,6 +479,15 @@ class _HomeState extends State<Home> {
     );
   }
 
+  Future<void> byCode() async {
+    final server = await showDialog<Server>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => RemotePair(lib),
+    );
+    if (mounted && server != null) await open(server, Server.desktop);
+  }
+
   Future<Server?> signin([Server? existing]) async {
     if (existing?.restoringPassword != null) {
       await existing!.restoringPassword;
@@ -486,7 +496,9 @@ class _HomeState extends State<Home> {
     final added = await showDialog<Server>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => Login(lib, existing),
+      builder: (_) => existing != null && relayId(existing.url) != null
+          ? RemotePair(lib, existing: existing)
+          : Login(lib, existing),
     );
     if (mounted && existing == null && added != null && added.direct) {
       await open(added, Server.desktop);
@@ -606,7 +618,9 @@ class _HomeState extends State<Home> {
           for (final s in lib.servers)
             ListTile(
               title: Text(s.label),
-              subtitle: Text(s.endpoint),
+              subtitle: Text(
+                relayId(s.url) != null ? 'Remote support' : s.endpoint,
+              ),
               trailing: const Icon(Icons.edit_outlined),
               onTap: () => Navigator.pop(c, s),
             ),
@@ -623,7 +637,9 @@ class _HomeState extends State<Home> {
     final result = await showDialog<Server>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => Login(lib, s, editing: true, active: active),
+      builder: (_) => relayId(s.url) != null
+          ? RemotePair(lib, existing: s, editing: true, active: active)
+          : Login(lib, s, editing: true, active: active),
     );
     if (!mounted || result == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1031,6 +1047,13 @@ class _HomeState extends State<Home> {
                                 child: const Text('Add your first server'),
                               ),
                             ),
+                            Center(
+                              child: TextButton.icon(
+                                onPressed: byCode,
+                                icon: const Icon(Icons.pin_outlined),
+                                label: const Text('Enter a code'),
+                              ),
+                            ),
                             if (canHostDesktop)
                               Center(
                                 child: TextButton.icon(
@@ -1044,7 +1067,7 @@ class _HomeState extends State<Home> {
                                 child: TextButton.icon(
                                   onPressed: sharePhone,
                                   icon: const Icon(Icons.screen_share_outlined),
-                                  label: const Text('Share my screen'),
+                                  label: const Text('Local iOS broadcast'),
                                 ),
                               ),
                             Center(
@@ -1137,7 +1160,14 @@ class _HomeState extends State<Home> {
             ],
           ),
         ),
-        if (canHostDesktop && !small)
+        if (!small && servers > 0)
+          TextButton.icon(
+            onPressed: byCode,
+            icon: const Icon(Icons.pin_outlined),
+            label: const Text('Enter a code'),
+          ),
+        if (canHostDesktop &&
+            (!small || servers > 0 && MediaQuery.sizeOf(context).width >= 380))
           IconButton(
             tooltip: hostTitle,
             onPressed: openHost,
@@ -1757,7 +1787,7 @@ class _HomeState extends State<Home> {
                 : '${s.url.scheme.toUpperCase()} · ${kind.label}',
             if (s.device!.via != null)
               'via ${lib.gateway(s.device!.via)?.label ?? 'missing gateway'}',
-            s.url.authority,
+            relayId(s.url) != null ? 'Remote support' : s.url.authority,
           ].join(' · ')
         : unavailable == ScreenSupport.missing
         ? 'Not installed'
@@ -2264,7 +2294,13 @@ class _LoginState extends State<Login> {
                 'Enter the one-time pairing code from the host.',
               );
             }
-            secret = await PeerSignal.pair(url, fingerprint, secret);
+            final enrollment = await PeerSignal.enroll(
+              url,
+              fingerprint,
+              secret,
+            );
+            secret = enrollment.token;
+            if (!enrollment.permanent) remember = false;
           }
         } else if (rdp && !interactive) {
           rdpAccount(username);
@@ -2406,6 +2442,23 @@ class _LoginState extends State<Login> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (initial) ...[
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.pin_outlined),
+                  label: const Text('Enter a code'),
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          final result = await showDialog<Server>(
+                            context: context,
+                            barrierDismissible: false,
+                            builder: (_) => RemotePair(widget.lib),
+                          );
+                          if (context.mounted && result != null) {
+                            Navigator.pop(context, result);
+                          }
+                        },
+                ),
+                const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   initialValue: peer
                       ? 'rtc'
@@ -2877,4 +2930,166 @@ class _LoginState extends State<Login> {
       ],
     );
   }
+}
+
+class RemotePair extends StatefulWidget {
+  const RemotePair(
+    this.lib, {
+    this.existing,
+    this.editing = false,
+    this.active = false,
+    super.key,
+  });
+  final Library lib;
+  final Server? existing;
+  final bool editing, active;
+  @override
+  State<RemotePair> createState() => _RemotePairState();
+}
+
+class _RemotePairState extends State<RemotePair> {
+  final code = TextEditingController();
+  late final label = TextEditingController(text: widget.existing?.label);
+  bool busy = false;
+  String? error;
+  @override
+  void dispose() {
+    code.dispose();
+    label.dispose();
+    super.dispose();
+  }
+
+  Future<void> submit() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      var old = widget.existing;
+      final name = label.text.trim();
+      if (old != null && widget.editing && code.text.trim().isEmpty) {
+        if (name.isNotEmpty) old.rename(name);
+        Navigator.pop(context, old);
+        return;
+      }
+      if (widget.active) {
+        throw const Problem('Disconnect the viewer before pairing again.');
+      }
+      final record = await findRemote(code.text);
+      if (!mounted) return;
+      if (old != null && (old.url != record.address || old.pin != record.pin)) {
+        throw const Problem(
+          'This is a different device. Add it as a new connection.',
+        );
+      }
+      old ??= widget.lib.servers
+          .where((s) => s.url == record.address)
+          .firstOrNull;
+      if (old != null && old.pin != record.pin) {
+        throw const Problem('This device’s identity has changed.');
+      }
+      final grant = await PeerSignal.enroll(
+        record.address,
+        record.pin,
+        code.text,
+      );
+      final server =
+          old ??
+          Server(
+            name.isEmpty ? 'Remote screen' : name,
+            record.address,
+            record.pin,
+            widget.lib.cache,
+            device: DirectDevice(
+              DeviceKind.rtc,
+              record.address,
+              fingerprint: record.pin,
+            ),
+          );
+      await server.unlockDevice(grant.token, remember: grant.permanent);
+      if (old == null) {
+        widget.lib.install(server);
+      } else if (name.isNotEmpty) {
+        server.rename(name);
+      }
+      if (mounted) Navigator.pop(context, server);
+    } catch (e) {
+      error = e is Problem ? e.message : 'Could not reach the host. Check the internet connection and try again.';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.editing ? 'Edit remote screen' : 'Enter a code'),
+    scrollable: true,
+    content: SizedBox(
+      width: 360,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Ask the person sharing their screen for the eight characters shown in Hermes Screens.',
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: code,
+            enabled: !busy && !widget.active,
+            autofocus: !widget.editing,
+            autocorrect: false,
+            enableSuggestions: false,
+            textCapitalization: TextCapitalization.characters,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 24,
+              letterSpacing: 2,
+            ),
+            decoration: InputDecoration(
+              labelText: widget.editing
+                  ? 'New code (optional)'
+                  : 'Pairing code',
+              hintText: 'XXXX-XXXX',
+            ),
+            onSubmitted: (_) => submit(),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: label,
+            enabled: !busy,
+            decoration: const InputDecoration(
+              labelText: 'Device name (optional)',
+            ),
+            onSubmitted: (_) => submit(),
+          ),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: busy ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: busy ? null : submit,
+        child: Text(
+          busy
+              ? 'Connecting…'
+              : widget.editing
+              ? 'Save'
+              : 'Connect',
+        ),
+      ),
+    ],
+  );
 }

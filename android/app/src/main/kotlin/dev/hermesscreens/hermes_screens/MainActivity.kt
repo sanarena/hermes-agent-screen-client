@@ -1,5 +1,6 @@
 package dev.hermesscreens.hermes_screens
 
+import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
@@ -11,6 +12,29 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val projection = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/projection")
+        projection.setMethodCallHandler { call, result ->
+            val service = Intent(this, ScreenShareService::class.java)
+            when (call.method) {
+                "start" -> {
+                    ScreenShareService.onStopRequest = { projection.invokeMethod("stop", null) }
+                    ScreenShareService.ready = result
+                    try {
+                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(service)
+                        else startService(service)
+                    } catch (e: Exception) {
+                        ScreenShareService.ready = null
+                        result.error("projection", "Open the app and approve screen sharing.", null)
+                    }
+                }
+                "stop" -> {
+                    ScreenShareService.onStopRequest = null
+                    stopService(service)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         val power = getSystemService(PowerManager::class.java)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/windows")
             .setMethodCallHandler { call, result ->

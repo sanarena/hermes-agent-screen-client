@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'hermes.dart';
+import 'relay.dart';
 
 const peerPort = 5943;
 const maxSignal = 128 * 1024;
@@ -93,6 +94,14 @@ class PeerSignal {
     if (url.scheme != 'rtc' || pin.isEmpty) {
       throw const Problem('Verify the host fingerprint first.');
     }
+    final id = relayId(url);
+    if (id != null) {
+      _client.connectionFactory = (uri, proxy, port) async {
+        final socket = await relaySocket(id, pin);
+        return ConnectionTask.fromSocket(Future.value(socket), socket.destroy);
+      };
+      _client.idleTimeout = const Duration(seconds: 12);
+    }
     _client
       ..findProxy = ((_) => 'DIRECT')
       ..connectionTimeout = const Duration(seconds: 7)
@@ -157,18 +166,24 @@ class PeerSignal {
   }
 
   void close() => _client.close(force: true);
-  static Future<String> pair(Uri url, String pin, String code) async {
+  static Future<String> pair(Uri url, String pin, String code) async =>
+      (await enroll(url, pin, code)).token;
+  static Future<({String token, bool permanent})> enroll(
+    Uri url,
+    String pin,
+    String code,
+  ) async {
     final link = PeerSignal(url, pin);
     try {
       final result = await link.request('/pair', {
-        'code': code.trim().toUpperCase().replaceAll(' ', ''),
+        'code': normalizeCode(code),
         'name': Platform.operatingSystem,
       });
       final token = result['token'];
       if (token is! String || token.length != 44) {
         throw const Problem('Invalid pairing response.');
       }
-      return token;
+      return (token: token, permanent: result['permanent'] != false);
     } finally {
       link.close();
     }
@@ -182,8 +197,8 @@ Future<RTCPeerConnection> newPeer() => createPeerConnection({
   'iceTransportPolicy': 'all',
 });
 
-// LAN/VPN only. Exchange the complete host candidates in one pinned HTTPS
-// round trip, without a signaling service, STUN server or TURN relay.
+// Gather before exchanging SDP. For remote sessions only the paired local
+// media adapter supplies the remote candidate.
 Future<String> localDescription(
   RTCPeerConnection peer,
   RTCSessionDescription description,

@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'hermes.dart';
 import 'peer_host.dart';
 import 'peer_signal.dart';
+import 'relay.dart';
 
 class HostingBar extends StatelessWidget {
   const HostingBar(this.host, this.open, {super.key});
@@ -28,7 +30,11 @@ class HostingBar extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 10),
                       child: Text(
                         host.connected == null
-                            ? 'Hosting · ${host.endpoint}'
+                            ? host.endpoint.startsWith('127.0.0.1:')
+                                  ? 'Hosting'
+                                  : 'Hosting · ${host.endpoint}'
+                            : !host.streaming
+                            ? 'Connecting…'
                             : '${host.allowControl ? "Remote control allowed" : "Viewing"} · ${host.connected}',
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -59,7 +65,7 @@ class _HostPanelState extends State<HostPanel> {
   final addresses = <String, String>{};
   String? selected, error, source;
   Map<String, String> displays = {};
-  bool control = false, loading = true;
+  bool control = false, loading = true, remote = true;
   @override
   void initState() {
     super.initState();
@@ -76,7 +82,7 @@ class _HostPanelState extends State<HostPanel> {
         }
       }
       selected = addresses.keys.firstOrNull;
-      if (!Platform.isMacOS) {
+      if (!Platform.isMacOS && !phoneHost) {
         try {
           displays = await hostDisplays();
           if (displays.length == 1) source = displays.keys.single;
@@ -95,10 +101,15 @@ class _HostPanelState extends State<HostPanel> {
     setState(() => error = null);
     try {
       await host.start(
-        InternetAddress(selected!),
+        selected == null
+            ? InternetAddress.loopbackIPv4
+            : InternetAddress(selected!),
+        remote: remote,
         control: control,
         source: source,
       );
+    } on PlatformException {
+      error = 'Screen sharing needs your approval. Please open this app and try again.';
     } on SocketException {
       error =
           'Could not listen on this address. Check the network and port $peerPort.';
@@ -123,26 +134,35 @@ class _HostPanelState extends State<HostPanel> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (!host.running) ...[
-              if (!Platform.isMacOS)
-                const Text(
-                  'Share one display with a paired viewer on your private network. Stop hosting before leaving this computer unattended.',
-                )
-              else
-                const Text(
-                  'Share the main display with one paired viewer over your private network. Hosting stops when this Mac locks or sleeps, or when you quit the app.',
+              Text(
+                phoneHost
+                    ? Platform.isIOS
+                          ? 'Share Hermes Screens while this app is open. Your helper can watch but cannot control your iPhone or iPad.'
+                          : 'Approve Android’s prompt to share an app or your screen. Your helper can watch but cannot control your phone.'
+                    : 'Give the code only to someone you trust. Stop hosting when you’re finished.',
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Allow remote support'),
+                subtitle: const Text(
+                  'Connect by code over the internet. Turn off for local connections only.',
                 ),
-              const SizedBox(height: 18),
+                value: remote,
+                onChanged: host.busy ? null : (v) => setState(() => remote = v),
+              ),
               if (loading)
                 const LinearProgressIndicator()
               else if (selected == null)
-                const Text(
-                  'Connect to a private IPv4 LAN or VPN and reopen this panel.',
+                Text(
+                  remote
+                      ? 'Remote only · no private network available.'
+                      : 'Connect to Wi-Fi or enable remote support.',
                 )
-              else
+              else if (addresses.length > 1)
                 DropdownButtonFormField<String>(
                   initialValue: selected,
                   isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Listen on'),
+                  decoration: const InputDecoration(labelText: 'Local network'),
                   items: [
                     for (final item in addresses.entries)
                       DropdownMenuItem(
@@ -154,7 +174,7 @@ class _HostPanelState extends State<HostPanel> {
                       ? null
                       : (v) => setState(() => selected = v),
                 ),
-              if (!Platform.isMacOS && !loading) ...[
+              if (!Platform.isMacOS && !phoneHost && !loading) ...[
                 const SizedBox(height: 12),
                 if (source == portalDisplay)
                   const ListTile(
@@ -188,17 +208,18 @@ class _HostPanelState extends State<HostPanel> {
                         : (v) => setState(() => source = v),
                   ),
               ],
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: control,
-                onChanged: host.busy
-                    ? null
-                    : (v) => setState(() => control = v),
-                title: const Text('Allow remote control'),
-                subtitle: const Text(
-                  'Paired viewers can use this computer’s mouse, keyboard and clipboard and request file transfers.',
+              if (!phoneHost)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: control,
+                  onChanged: host.busy
+                      ? null
+                      : (v) => setState(() => control = v),
+                  title: const Text('Allow remote control'),
+                  subtitle: const Text(
+                    'Paired viewers can use this computer’s mouse, keyboard and clipboard and request file transfers.',
+                  ),
                 ),
-              ),
               if (source == portalDisplay)
                 Text(
                   control
@@ -218,14 +239,14 @@ class _HostPanelState extends State<HostPanel> {
                 host.allowControl ? 'Remote control allowed' : 'View only',
                 style: Theme.of(context).textTheme.labelLarge,
               ),
-              SelectableText(
-                host.endpoint,
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
+
               if (host.connected case final viewer?)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(viewer),
+                  subtitle: Text(
+                    host.streaming ? 'Sharing now' : 'Connecting…',
+                  ),
                   trailing: TextButton(
                     onPressed: host.disconnect,
                     child: const Text('Disconnect'),
@@ -233,39 +254,95 @@ class _HostPanelState extends State<HostPanel> {
                 )
               else if (host.code case final code?) ...[
                 const SizedBox(height: 12),
-                const Text(
-                  'On the other device choose Add server → Hermes Screens · WebRTC. Compare the fingerprint before pairing.',
-                ),
-                const SizedBox(height: 12),
-                const Text('SHA-256 fingerprint'),
-                SelectableText(
-                  host.pin.replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} '),
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-                const Text('One-time code · valid for 2 minutes'),
-                SelectableText(
-                  code.replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} '),
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 25),
-                ),
-                TextButton(
-                  onPressed: host.cancelInvite,
-                  child: const Text('Cancel invitation'),
-                ),
-              ] else
-                TextButton.icon(
-                  onPressed: host.invite,
-                  icon: const Icon(Icons.add),
-                  label: Text(
-                    host.devices.isEmpty
-                        ? 'Create pairing code'
-                        : 'Pair another device',
+                const Text('Your pairing code'),
+                Container(
+                  margin: const EdgeInsets.symmetric(vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 14,
+                    horizontal: 12,
                   ),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primary
+                        .withValues(alpha: .10),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  alignment: Alignment.center,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: SelectableText(
+                      displayCode(code),
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        letterSpacing: 2,
+                        fontSize: 36,
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+                Text(
+                  host.online
+                      ? 'Ask your helper to choose “Enter a code”. This code works once within 10 minutes.'
+                      : host.remoteEnabled
+                      ? 'Connecting to the relay… Local sharing is still available on a private network.'
+                      : 'Local only · use the address below with this code.',
+                ),
+              ] else if (host.devices.isEmpty)
+                const Text(
+                  'The code expired or was cancelled. Get a new code to pair.',
+                ),
+              CheckboxListTile(
+                value: host.permanently,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('Pair permanently'),
+                subtitle: Text(
+                  host.permanently
+                      ? 'The paired device can reconnect while hosting is on.'
+                      : 'The paired device can connect only once.',
+                ),
+                onChanged: host.renewing
+                    ? null
+                    : (v) => host.renew(permanent: v),
+              ),
+              OutlinedButton.icon(
+                onPressed: host.renewing ? null : host.renew,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Get new pairing code'),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Changing the checkbox or getting a new code disconnects viewers and revokes all previous pairings.',
+                style: TextStyle(fontSize: 13),
+              ),
+              if (!host.endpoint.startsWith('127.0.0.1:'))
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Local connection'),
+                  children: [
+                    SelectableText(host.endpoint),
+                    const Text('SHA-256 fingerprint'),
+                    SelectableText(
+                      host.pin.replaceAllMapped(
+                        RegExp('.{4}'),
+                        (m) => '${m[0]} ',
+                      ),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
                 ),
               if (host.notice != null) Text(host.notice!),
               if (host.devices.isNotEmpty) ...[
                 const Divider(),
-                const Text('Paired devices can reconnect while hosting is on.'),
+                Text(
+                  host.permanently
+                      ? 'Paired devices'
+                      : 'Waiting for one connection',
+                ),
                 for (final item in host.devices.entries)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -312,8 +389,9 @@ class _HostPanelState extends State<HostPanel> {
           FilledButton(
             onPressed:
                 host.busy ||
-                    selected == null ||
-                    !Platform.isMacOS && source == null
+                    loading ||
+                    (selected == null && !remote) ||
+                    !Platform.isMacOS && !phoneHost && source == null
                 ? null
                 : start,
             child: Text(

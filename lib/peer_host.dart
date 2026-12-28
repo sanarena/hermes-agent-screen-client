@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'relay.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -14,10 +16,14 @@ import 'peer_desktop.dart';
 import 'processor.dart';
 import 'transfers.dart' show fileBridge, validRelativeName;
 
+bool get phoneHost => Platform.isAndroid || Platform.isIOS;
 bool get canHostDesktop =>
-    Platform.isMacOS || Platform.isLinux || Platform.isWindows;
-String get hostTitle =>
-    Platform.isMacOS ? 'Host this Mac' : 'Host this computer';
+    phoneHost || Platform.isMacOS || Platform.isLinux || Platform.isWindows;
+String get hostTitle => phoneHost
+    ? 'Share this phone'
+    : Platform.isMacOS
+    ? 'Host this Mac'
+    : 'Host this computer';
 const portalDisplay = 'hs-wayland';
 
 Future<Map<String, String>> hostDisplays() async {
@@ -39,7 +45,55 @@ class PeerHost extends ChangeNotifier {
       _devicesKey = 'webrtc.host.devices.v1';
   PeerIdentity? _identity;
   final _trusted = <String, String>{};
-  HttpServer? _server;
+  HttpServer? _server, _remote;
+  RelayHost? _relay;
+  bool get online => _relay?.online ?? false;
+  bool get remoteEnabled => _relay != null;
+  bool permanently = true;
+  final _once = <String, String>{};
+  bool _renewing = false;
+  bool get renewing => _renewing;
+  int _epoch = 0;
+  MediaStream? _phone;
+  static const _projection = MethodChannel('dev.hermesscreens/projection');
+  Future<void> _releasePhone() async {
+    final stream = _phone;
+    _phone = null;
+    try {
+      if (stream != null) {
+        for (final t in stream.getTracks()) {
+          t.onEnded = null;
+          await t.stop();
+        }
+        await stream.dispose();
+      }
+    } finally {
+      if (Platform.isAndroid) {
+        _projection.setMethodCallHandler(null);
+        await _projection.invokeMethod<void>('stop').catchError((_) {});
+      }
+    }
+  }
+
+  Future<void> _startPhone() async {
+    if (Platform.isAndroid) {
+      if (!await Helper.requestCapturePermission()) {
+        throw const Problem('Screen sharing was cancelled.');
+      }
+      _projection.setMethodCallHandler((c) async {
+        if (c.method == 'stop') stop();
+      });
+      await _projection
+          .invokeMethod<void>('start')
+          .timeout(const Duration(seconds: 6));
+    }
+    final stream = _phone = await navigator.mediaDevices.getDisplayMedia({
+      'video': true,
+      'audio': false,
+    });
+    stream.getVideoTracks().single.onEnded = stop;
+  }
+
   _HostCall? _call;
   String? code, notice;
   int _failures = 0;
@@ -48,6 +102,7 @@ class PeerHost extends ChangeNotifier {
   bool get busy => _busy;
   bool get running => _server != null;
   String? get connected => _call?.name;
+  bool get streaming => _call?.streaming ?? false;
   bool get allowControl => _control;
   bool _control = false;
   bool _native = false;
@@ -71,7 +126,7 @@ class PeerHost extends ChangeNotifier {
 
   String get endpoint => '${_server!.address.address}:${_server!.port}';
   String get pin => _identity!.pin;
-  Map<String, String> get devices => Map.unmodifiable(_trusted);
+  Map<String, String> get devices => Map.unmodifiable({..._trusted, ..._once});
   void _update() {
     _publishStatus();
     if (!_disposed) notifyListeners();
@@ -81,8 +136,10 @@ class PeerHost extends ChangeNotifier {
     InternetAddress address, {
     required bool control,
     String? source,
+    bool remote = true,
   }) async {
-    if (!canHostDesktop || !privateNetwork(address)) {
+    if (!canHostDesktop ||
+        (!privateNetwork(address) && !(address.isLoopback && remote))) {
       throw const Problem('Choose a private LAN or VPN address.');
     }
     if (running || busy || _disposed) return;
@@ -91,7 +148,9 @@ class PeerHost extends ChangeNotifier {
     notice = null;
     _update();
     try {
-      if (!Platform.isMacOS) {
+      if (phoneHost) {
+        control = false;
+      } else if (!Platform.isMacOS) {
         final displays = await hostDisplays();
         if (source == null || !displays.containsKey(source)) {
           throw const Problem('Select an available display first.');
@@ -167,7 +226,9 @@ class PeerHost extends ChangeNotifier {
               : Map<String, String>.from(jsonDecode(saved)),
         );
       if (_disposed) return;
-      _native = true;
+      if (phoneHost) await _startPhone();
+      if (_disposed) return;
+      _native = !phoneHost;
       await _listen(address, peerPort, control);
       if (!running) return;
       if (_native) {
@@ -180,8 +241,10 @@ class PeerHost extends ChangeNotifier {
           }
         });
       }
-      if (_trusted.isEmpty) invite();
+      if (remote) await _startRelay();
+      if (running) invite();
     } finally {
+      if (phoneHost && !running) await _releasePhone();
       if (portal && !running) {
         await hostPlatform
             .invokeMethod<void>('cancelPortal')
@@ -193,9 +256,14 @@ class PeerHost extends ChangeNotifier {
   }
 
   @visibleForTesting
-  Future<void> bindTest(PeerIdentity identity, {bool control = false}) async {
+  Future<void> bindTest(
+    PeerIdentity identity, {
+    bool control = false,
+    bool remote = false,
+  }) async {
     _identity = identity;
     await _listen(InternetAddress.loopbackIPv4, 0, control);
+    if (remote) await _startRelay();
     invite();
   }
 
@@ -217,27 +285,85 @@ class PeerHost extends ChangeNotifier {
     _update();
   }
 
+  Future<void> _startRelay() async {
+    final server = _server!;
+    final local = await HttpServer.bindSecure(
+      InternetAddress.loopbackIPv4,
+      0,
+      _identity!.context,
+      backlog: 8,
+    );
+    if (server != _server) {
+      await local.close(force: true);
+      return;
+    }
+    _remote = local;
+    local.idleTimeout = const Duration(seconds: 15);
+    local.listen((r) => _handle(r, server, relayed: true), onError: (_) {});
+    final relay = _relay = RelayHost(
+      _identity!.key,
+      pin,
+      local.address,
+      local.port,
+      _update,
+      () => _call?.media,
+    );
+    unawaited(relay.start());
+  }
+
   void invite() {
     if (!running || connected != null) return;
-    final random = Random.secure();
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    code = List.generate(12, (_) => chars[random.nextInt(chars.length)]).join();
+    code = newPairCode();
     _failures = 0;
     _expiry?.cancel();
-    _expiry = Timer(const Duration(minutes: 2), cancelInvite);
+    _expiry = Timer(const Duration(minutes: 10), cancelInvite);
+    _relay?.publish(code);
     _update();
   }
 
   void cancelInvite() {
     code = null;
     _expiry?.cancel();
+    _relay?.publish(null);
     _update();
   }
 
-  Future<void> _save() =>
-      Server.storage.write(key: _devicesKey, value: jsonEncode(_trusted));
+  Future<void> renew({bool? permanent}) async {
+    if (!running || _renewing) return;
+    final server = _server;
+    _renewing = true;
+    ++_epoch;
+    cancelInvite();
+    disconnect();
+    _trusted.clear();
+    _once.clear();
+    try {
+      await _save();
+      if (server != _server) return;
+      permanently = permanent ?? permanently;
+      invite();
+    } catch (_) {
+      stop();
+      notice = 'Could not revoke saved pairings. Check secure storage before hosting again.';
+    } finally {
+      _renewing = false;
+      _update();
+    }
+  }
+
+  Future<void> _pending = Future.value();
+  Future<void> _save() {
+    final contents = jsonEncode(_trusted);
+    final write = _pending.then(
+      (_) => Server.storage.write(key: _devicesKey, value: contents),
+    );
+    _pending = write.catchError((_) {});
+    return write;
+  }
+
   Future<void> revoke(String id) async {
     if (_call?.id == id) disconnect();
+    _once.remove(id);
     _trusted.remove(id);
     _update();
     await _save();
@@ -254,6 +380,13 @@ class PeerHost extends ChangeNotifier {
   void stop() {
     final server = _server;
     _server = null;
+    ++_epoch;
+    _relay?.close();
+    _relay = null;
+    unawaited(_remote?.close(force: true));
+    _remote = null;
+    _once.clear();
+    if (phoneHost) unawaited(_releasePhone());
 
     _control = false;
     cancelInvite();
@@ -272,19 +405,27 @@ class PeerHost extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> _handle(HttpRequest r, HttpServer server) async {
+  Future<void> _handle(
+    HttpRequest r,
+    HttpServer server, {
+    bool relayed = false,
+  }) async {
     final out = r.response;
     out.headers.set('Cache-Control', 'no-store');
     void deny(int status) {
       out.statusCode = status;
     }
 
-    bool current() => server == _server && !_disposed;
+    final generation = _epoch;
+    bool current() =>
+        generation == _epoch && server == _server && !_disposed && !_renewing;
     try {
       final ip = r.connectionInfo?.remoteAddress;
       if (!current() ||
           ip == null ||
-          !(server.address.isLoopback ? ip.isLoopback : privateNetwork(ip)) ||
+          !(relayed || server.address.isLoopback
+              ? ip.isLoopback
+              : privateNetwork(ip)) ||
           r.method != 'POST' ||
           r.headers.value('Origin') != null ||
           r.uri.hasQuery) {
@@ -316,9 +457,19 @@ class PeerHost extends ChangeNotifier {
         _writing = true;
         cancelInvite();
         try {
-          _trusted[id] = '$os · ${ip.address}';
-          await _save();
-          if (current()) out.write(jsonEncode({'token': token}));
+          final name = '$os · ${relayed ? "Remote" : ip.address}';
+          if (permanently) {
+            _trusted[id] = name;
+            await _save();
+          } else {
+            _once[id] = name;
+            Timer(const Duration(minutes: 10), () {
+              if (_once.remove(id) != null) _update();
+            });
+          }
+          if (current()) {
+            out.write(jsonEncode({'token': token, 'permanent': permanently}));
+          }
         } catch (_) {
           _trusted.remove(id);
           rethrow;
@@ -332,11 +483,11 @@ class PeerHost extends ChangeNotifier {
       if (!auth.startsWith('Bearer ')) return deny(401);
       final id = digest(auth.substring(7));
       if (path == '/connect') {
-        if (!_trusted.containsKey(id)) return deny(401);
+        if (!devices.containsKey(id)) return deny(401);
         if (_call != null) return deny(409);
         final data =
             jsonDecode(utf8.decode(await bounded(r, maxSignal))) as Json;
-        if (!current() || !_trusted.containsKey(id)) return deny(401);
+        if (!current() || !devices.containsKey(id)) return deny(401);
         if (_call != null) return deny(409);
         final sdp = data['sdp'] as String;
         if (!sdp.contains('m=video ') ||
@@ -346,25 +497,29 @@ class PeerHost extends ChangeNotifier {
           return deny(400);
         }
         late final _HostCall call;
-        call = _HostCall(
-          id,
-          '${_trusted[id]!.split(' · ').first} · ${ip.address}',
-          _control,
-          () {
-            if (_call == call) disconnect('Viewer disconnected.');
-          },
-        );
+        call = _HostCall(id, devices[id]!, _control, () {
+          if (_call == call) disconnect('Viewer disconnected.');
+        }, _update);
+        _once.remove(id);
         _call = call;
         notice = null;
         cancelInvite();
         try {
           final answer = await call
-              .answer(sdp, _source, compact: data['compact'] == true)
+              .answer(
+                sdp,
+                _source,
+                compact: data['compact'] == true,
+                phone: _phone,
+                relayed: relayed,
+                address: server.address,
+              )
               .timeout(const Duration(seconds: 18));
           if (!current() || _call != call) return deny(403);
           out.write(
             jsonEncode({
-              'sdp': answer,
+              'sdp': relayed ? RelayMedia.withoutCandidates(answer) : answer,
+              if (call.media != null) 'media': call.media!.key,
               'session': call.ticket,
               'control': call.control,
               'platform': Platform.operatingSystem,
@@ -412,8 +567,10 @@ class PeerHost extends ChangeNotifier {
 class _HostCall {
   final String id, name, ticket = peerSecret();
   final bool control;
-  final VoidCallback end;
-  _HostCall(this.id, this.name, this.control, this.end);
+  final VoidCallback end, changed;
+  bool streaming = false;
+  _HostCall(this.id, this.name, this.control, this.end, this.changed);
+  RelayMedia? media;
   RTCPeerConnection? _peer;
   RTCDataChannel? _input;
   MediaStream? _capture;
@@ -431,6 +588,9 @@ class _HostCall {
     String offer,
     String? source, {
     required bool compact,
+    required bool relayed,
+    required InternetAddress address,
+    MediaStream? phone,
   }) async {
     _deadline = Timer(const Duration(seconds: 30), end);
     final peer = await newPeer();
@@ -468,6 +628,12 @@ class _HostCall {
             case 'close':
               end();
             case 'ping':
+              // Updating the visible sharing indicator also gives a static
+              // mobile screen a fresh frame after the decoder is ready.
+              if (!streaming) {
+                streaming = true;
+                changed();
+              }
               if (data.length == 2 && data[1] is int) {
                 unawaited(
                   channel
@@ -506,6 +672,14 @@ class _HostCall {
       };
     };
     // Use only the video transceiver and input channel offered by the viewer.
+    if (relayed) {
+      media = RelayMedia(
+        onDisconnect: () {
+          if (!closed) end();
+        },
+      );
+      offer = RelayMedia.withoutCandidates(offer);
+    }
     await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
     if (closed) throw StateError('closed');
     _portal = Platform.isLinux && source == portalDisplay;
@@ -516,20 +690,22 @@ class _HostCall {
       throw const Problem('The selected display is no longer available.');
     }
     if (closed) throw StateError('closed');
-    final stream = await navigator.mediaDevices.getDisplayMedia({
-      'audio': false,
-      'video': {
-        if (source != null) 'deviceId': {'exact': source},
-        'mandatory': {'frameRate': 60.0},
-      },
-    });
+    final stream =
+        phone ??
+        await navigator.mediaDevices.getDisplayMedia({
+          'audio': false,
+          'video': {
+            if (source != null) 'deviceId': {'exact': source},
+            'mandatory': {'frameRate': 60.0},
+          },
+        });
     if (closed) {
-      await _stop(stream);
+      if (phone == null) await _stop(stream);
       throw StateError('closed');
     }
-    _capture = stream;
+    if (phone == null) _capture = stream;
     final track = stream.getVideoTracks().single;
-    track.onEnded = end;
+    if (phone == null) track.onEnded = end;
     _sender = await peer.addTrack(track, stream);
     if (closed) throw StateError('closed');
     final answer = await localDescription(
@@ -537,6 +713,17 @@ class _HostCall {
       await peer.createAnswer(const {}),
     );
     if (closed) throw StateError('closed');
+    if (media case final m?) {
+      await m.prepare(answer, address);
+      if (closed) throw StateError('closed');
+      final mid = RegExp(
+        r'^a=mid:(\S+)',
+        multiLine: true,
+      ).firstMatch(offer)?[1];
+      if (mid == null) throw const Problem('Invalid media offer.');
+      await peer.addCandidate(RTCIceCandidate(m.candidate, mid, 0));
+      if (closed) throw StateError('closed');
+    }
     // Fetch negotiated encodings. Some native senders have none at addTrack.
     try {
       final senders = await peer.getSenders();
@@ -611,6 +798,7 @@ class _HostCall {
   Future<void> close() async {
     if (closed) return;
     closed = true;
+    media?.close();
     _deadline?.cancel();
     _throttle?.cancel();
     _release();

@@ -1,0 +1,394 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+
+import 'hermes.dart';
+
+const relayEndpoint = String.fromEnvironment(
+  'HERMES_RELAY',
+  defaultValue: 'wss://remote.arminnikdel.com/v1',
+);
+String _hash(String s) => sha256.convert(utf8.encode(s)).toString();
+String normalizeCode(String input) =>
+    input.toUpperCase().replaceAll(RegExp(r'[-\s]'), '');
+String displayCode(String s) => s
+    .replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]}-')
+    .replaceAll(RegExp(r'-$'), '');
+bool validCode(String s) =>
+    RegExp(r'^[A-HJ-NP-Z2-9]{8}$').hasMatch(normalizeCode(s));
+String newPairCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  final r = Random.secure();
+  return List.generate(8, (_) => chars[r.nextInt(chars.length)]).join();
+}
+
+String _lookup(String code) => _hash('hermes-code-v1:${normalizeCode(code)}');
+final _hex = RegExp(r'^[0-9a-f]{64}$');
+String? relayId(Uri u) {
+  if (u.scheme != 'rtc' || !u.host.endsWith('.relay.invalid')) return null;
+  final id = u.host.split('.').take(2).join();
+  return _hex.hasMatch(id) ? id : null;
+}
+
+Future<WebSocket> _dial(Map<String, dynamic> message) async {
+  final ws = await WebSocket.connect(
+    relayEndpoint,
+    compression: CompressionOptions.compressionOff,
+  ).timeout(const Duration(seconds: 10));
+  ws.pingInterval = const Duration(seconds: 17);
+  ws.add(jsonEncode(message));
+  return ws;
+}
+
+class _Pipe {
+  final WebSocket ws;
+  final StreamIterator<dynamic> messages;
+  _Pipe(this.ws) : messages = StreamIterator(ws);
+  static Future<(_Pipe, Json)> open(Json query) async {
+    final pipe = _Pipe(await _dial(query));
+    try {
+      if (!await pipe.messages.moveNext().timeout(
+        const Duration(seconds: 15),
+      )) {
+        throw const Problem('The host did not respond.');
+      }
+      final reply = jsonDecode(pipe.messages.current as String) as Json;
+      if (reply.containsKey('error')) {
+        throw Problem(switch (reply['error']) {
+          'slow' => 'Too many attempts. Wait a minute before trying again.',
+          'unknown' =>
+            'This code is invalid or expired. Ask the host for a new code.',
+          _ => 'The remote host is offline or busy.',
+        });
+      }
+      return (pipe, reply);
+    } catch (_) {
+      pipe.close();
+      rethrow;
+    }
+  }
+
+  void close() {
+    unawaited(messages.cancel().catchError((_) {}));
+    unawaited(ws.close().catchError((_) => null));
+  }
+
+  Future<void> bridge(Socket socket) async {
+    socket.setOption(SocketOption.tcpNoDelay, true);
+    Future<void> receive() async {
+      while (await messages.moveNext()) {
+        socket.add(messages.current as List<int>);
+        await socket.flush();
+      }
+      await socket.close();
+    }
+
+    try {
+      await Future.any([receive(), ws.addStream(socket)]);
+    } catch (_) {
+    } finally {
+      socket.destroy();
+      close();
+    }
+  }
+}
+
+Future<({Uri address, String pin})> findRemote(String code) async {
+  if (!validCode(code)) {
+    throw const Problem('Enter the eight characters shown on the host.');
+  }
+  final (pipe, reply) = await _Pipe.open({
+    'op': 'resolve',
+    'code': _lookup(code),
+  });
+  pipe.close();
+  final id = reply['id'] as String, pin = reply['pin'] as String;
+  if (!_hex.hasMatch(id) || !_hex.hasMatch(pin)) {
+    throw const Problem('Invalid relay response.');
+  }
+  return (
+    address: Uri.parse(
+      'rtc://${id.substring(0, 32)}.${id.substring(32)}.relay.invalid:5943',
+    ),
+    pin: pin,
+  );
+}
+
+// The outer WebSockets carry an inner HTTPS connection, authenticated with
+// the same certificate pin as the LAN listener. Never follow a relay URL.
+Future<SecureSocket> relaySocket(String id, String pin) async {
+  final (pipe, _) = await _Pipe.open({'op': 'open', 'id': id});
+  ServerSocket? listener;
+  Socket? client;
+  try {
+    listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final incoming = listener.first.timeout(const Duration(seconds: 4));
+    client = await Socket.connect(listener.address, listener.port);
+    final socket = await incoming;
+    if (socket.remotePort != client.port) {
+      socket.destroy();
+      throw const SocketException('Unexpected local connector');
+    }
+    unawaited(pipe.bridge(socket));
+    return await SecureSocket.secure(
+      client,
+      host: 'localhost',
+      context: SecurityContext(withTrustedRoots: false),
+      onBadCertificate: (cert) {
+        final now = DateTime.now();
+        return fingerprint(cert) == pin &&
+            now.isAfter(cert.startValidity) &&
+            now.isBefore(cert.endValidity);
+      },
+    ).timeout(const Duration(seconds: 10));
+  } catch (_) {
+    client?.destroy();
+    pipe.close();
+    rethrow;
+  } finally {
+    await listener?.close();
+  }
+}
+
+class RelayHost {
+  RelayHost(
+    String key,
+    this.pin,
+    this.address,
+    this.port,
+    this.changed,
+    this.media,
+  ) : _secret = _hash('registration-v1:$key');
+  final String _secret, pin;
+  final InternetAddress address;
+  final int port;
+  final void Function() changed;
+  final RelayMedia? Function() media;
+  WebSocket? _ws;
+  final _sockets = <Socket>{};
+  bool online = false, closed = false;
+  String _code = '';
+  void publish(String? code) {
+    _code = code == null ? '' : _lookup(code);
+    _ws?.add(jsonEncode({'op': 'update', 'code': _code}));
+  }
+
+  Future<void> start() async {
+    var retry = 1;
+    while (!closed) {
+      Timer? heartbeat;
+      try {
+        final ws = await _dial({
+          'op': 'host',
+          'secret': _secret,
+          'pin': pin,
+          'code': _code,
+        });
+        if (closed) {
+          await ws.close();
+          break;
+        }
+        _ws = ws;
+        void refresh() => ws.add(jsonEncode({'op': 'update', 'code': _code}));
+        refresh();
+        heartbeat = Timer.periodic(
+          const Duration(seconds: 28),
+          (_) => refresh(),
+        );
+        await for (final event in ws) {
+          if (closed) break;
+          final data = jsonDecode(event as String) as Json;
+          if (data['op'] == 'status') {
+            online = data['ok'] == true;
+            retry = 1;
+            changed();
+          } else if (data['op'] == 'offer') {
+            unawaited(_accept(data['ticket'], data['media']));
+          }
+        }
+      } catch (_) {
+      } finally {
+        heartbeat?.cancel();
+        unawaited(_ws?.close());
+        _ws = null;
+        online = false;
+        if (!closed) changed();
+      }
+      if (!closed) await Future<void>.delayed(Duration(seconds: retry));
+      retry = min(20, retry * 2);
+    }
+  }
+
+  Future<void> _accept(String ticket, String key) async {
+    final stream = media();
+    if (!_hex.hasMatch(ticket) ||
+        closed ||
+        key.isNotEmpty &&
+            (stream == null || key != stream.key || stream.attached)) {
+      return;
+    }
+    _Pipe? pipe;
+    try {
+      final (link, _) = await _Pipe.open({
+        'op': 'accept',
+        'ticket': ticket,
+        'secret': _secret,
+      });
+      pipe = link;
+      if (closed) return;
+      if (key.isNotEmpty) {
+        if (stream == media() && !stream!.attached) await stream._attach(link);
+        return;
+      }
+      final socket = await Socket.connect(
+        address,
+        port,
+        timeout: const Duration(seconds: 4),
+      );
+      if (closed) {
+        socket.destroy();
+        return;
+      }
+      _sockets.add(socket);
+      try {
+        await link.bridge(socket);
+      } finally {
+        _sockets.remove(socket);
+      }
+    } catch (_) {
+    } finally {
+      pipe?.close();
+    }
+  }
+
+  void close() {
+    closed = true;
+    unawaited(_ws?.close());
+    for (final s in _sockets) {
+      s.destroy();
+    }
+    _sockets.clear();
+  }
+}
+
+// WebRTC still negotiates DTLS-SRTP and SCTP between the two devices. A
+// single bundled local ICE socket exchanges encrypted datagrams over WSS.
+// Only the local WebRTC engine's own candidate can be the UDP destination.
+class RelayMedia {
+  RelayMedia({this.onDisconnect});
+  final void Function()? onDisconnect;
+  static final _random = Random.secure();
+  final key = _hash('media:${List.generate(32, (_) => _random.nextInt(256))}');
+  RawDatagramSocket? _udp;
+  InternetAddress? _address;
+  int? _port;
+  _Pipe? _pipe;
+  bool _closed = false;
+  bool get attached => _pipe != null || _closed;
+  // Use only candidates gathered by our own engine. Android may have
+  // both cellular and Wi-Fi, and desktop VPNs may omit physical interfaces.
+  Future<void> prepare(String localSdp, [InternetAddress? preferred]) async {
+    final interfaces = await NetworkInterface.list(includeLoopback: true);
+    final all = interfaces.expand((i) => i.addresses).toList();
+    final ports = <InternetAddress, int>{};
+    for (final c in RegExp(
+      r'^a=candidate:\S+ 1 udp \d+ (\S+) (\d+) typ host',
+      caseSensitive: false,
+      multiLine: true,
+    ).allMatches(localSdp)) {
+      final ip = InternetAddress.tryParse(c[1]!);
+      if (ip == null || ip.isLinkLocal || !all.contains(ip)) continue;
+      ports.putIfAbsent(ip, () => int.parse(c[2]!));
+    }
+    final addr =
+        ports.keys.where((ip) => ip == preferred).firstOrNull ??
+        ports.keys
+            .where(
+              (ip) => !ip.isLoopback && ip.type == InternetAddressType.IPv4,
+            )
+            .firstOrNull ??
+        ports.keys.firstOrNull;
+    if (addr == null) {
+      throw const Problem('No usable WebRTC network. Check your connection.');
+    }
+    _port = ports[addr];
+    final udp = await RawDatagramSocket.bind(addr, 0);
+    if (_closed) {
+      udp.close();
+      throw const SocketException('Closed');
+    }
+    _udp = udp;
+    _address = addr;
+    udp.writeEventsEnabled = false;
+    udp.listen((event) {
+      if (event != RawSocketEvent.read) return;
+      for (var d = udp.receive(); d != null; d = udp.receive()) {
+        if (d.address.address == addr.address &&
+            d.port == _port &&
+            d.data.length <= 4096) {
+          _pipe?.ws.add(d.data);
+        }
+      }
+    }, onError: (_) => close());
+  }
+
+  String get candidate =>
+      'candidate:1 1 udp 2122260223 ${_address!.address} ${_udp!.port} typ host';
+
+  static String withoutCandidates(String sdp) => sdp
+      .split(RegExp(r'\r?\n'))
+      .where(
+        (l) =>
+            !l.startsWith('a=candidate:') &&
+            l != 'a=end-of-candidates' &&
+            !l.startsWith('a=remote-candidates:'),
+      )
+      .join('\r\n');
+
+  String remote(String sdp) {
+    final rows = withoutCandidates(sdp).split('\r\n');
+    final idx = rows.indexWhere((l) => l.startsWith('a=mid:'));
+    if (idx < 0) throw const Problem('Invalid media offer.');
+    rows.insert(idx + 1, 'a=$candidate');
+    return rows.join('\r\n');
+  }
+
+  Future<void> join(String id, String secret, void Function() done) async {
+    final (link, _) = await _Pipe.open({
+      'op': 'open',
+      'id': id,
+      'media': secret,
+    });
+    unawaited(_attach(link).whenComplete(done));
+  }
+
+  Future<void> _attach(_Pipe pipe) async {
+    if (attached) {
+      pipe.close();
+      return;
+    }
+    _pipe = pipe;
+    try {
+      while (!_closed && await pipe.messages.moveNext()) {
+        final bytes = pipe.messages.current as List<int>;
+        if (_port != null && bytes.isNotEmpty && bytes.length <= 4096) {
+          _udp?.send(bytes, _address!, _port!);
+        }
+      }
+    } catch (_) {
+    } finally {
+      close();
+    }
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _udp?.close();
+    _pipe?.close();
+    onDisconnect?.call();
+  }
+}
