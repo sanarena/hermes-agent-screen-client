@@ -247,6 +247,14 @@ class PhoneShare {
             return; // No keyboard, pointer or clipboard input.
         }
       }
+    } on PlatformException catch (error) {
+      if (authenticated) close(error.message ?? 'Screen sharing stopped.');
+    } on TimeoutException {
+      if (authenticated) {
+        close('Screen sharing timed out. Create a new invitation.');
+      }
+    } on SocketException {
+      if (authenticated) close('Viewer disconnected.');
     } catch (_) {
       if (authenticated) {
         close(
@@ -274,6 +282,7 @@ class _SharePhoneState extends State<SharePhone> {
   List<InternetAddress> addresses = [];
   InternetAddress? selected;
   PhoneShare? broadcast;
+  bool appOnly = false;
   bool disposing = false;
   String message = 'Checking network…';
   @override
@@ -319,7 +328,7 @@ class _SharePhoneState extends State<SharePhone> {
 
   Future<void> invite() async {
     final share = PhoneShare(
-      start: () => channel.invokeMethod<void>('start'),
+      start: () => channel.invokeMethod<void>('start', appOnly),
       nextFrame: () async {
         final m = await channel.invokeMapMethod<String, dynamic>('frame');
         if (m == null) return null;
@@ -372,6 +381,21 @@ class _SharePhoneState extends State<SharePhone> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(message),
+            if (!active && selected != null)
+              SwitchListTile(
+                title: const Text('Share only Hermes Screens'),
+                contentPadding: EdgeInsets.zero,
+                value: appOnly,
+                onChanged: (v) => setState(() => appOnly = v),
+              ),
+            if (active) ...[
+              const SizedBox(height: 10),
+              Text(
+                appOnly
+                    ? 'Hermes Screens only'
+                    : 'Entire iPhone or iPad screen',
+              ),
+            ],
             if (!active && addresses.isNotEmpty)
               DropdownButton<InternetAddress>(
                 value: selected,

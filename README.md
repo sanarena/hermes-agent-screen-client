@@ -10,11 +10,11 @@ A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Con
 
 | Device to share | What to set up |
 | --- | --- |
-| Mac | Enable Screen Sharing in System Settings → General → Sharing. Allow VNC viewers with a separate password in the sharing settings. [Apple's VNC guide](https://support.apple.com/guide/remote-desktop/apde0dd523e/mac) |
+| Mac | Enable Screen Sharing in System Settings → General → Sharing. Allow VNC viewers with a separate password in the sharing settings. If macOS presents a login screen after connecting, sign in to your Mac there over a private VPN or trusted encrypted connection. [Apple's VNC guide](https://support.apple.com/guide/remote-desktop/apde0dd523e/mac) |
 | Windows | Run [TightVNC Server](https://www.tightvnc.com/winst.php) with a primary password. Allow the chosen port only from your private network. The Windows RDP service alone does not provide VNC. |
 | Linux | On an X11 desktop use [TigerVNC x0vncserver](https://tigervnc.org/doc/x0vncserver.html) with a password file and VNC authentication. A Wayland session needs a compatible host that supports that compositor. |
 | Android | Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG), set a password, start the server and approve screen sharing. Grant its optional Accessibility permission only if you want to allow input. |
-| iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Share my screen** on the empty library or under **Session options**. Choose a private IPv4 address and create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
+| iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Share my screen** on the empty library or under **Session options**. Choose a private IPv4 address. Turn on **Share only Hermes Screens** to limit capture to this app, then create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
 
 **Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. The client supports classic VNC password authentication. It does not negotiate RDP, VeNCrypt, proprietary logins or passwordless sessions.
 

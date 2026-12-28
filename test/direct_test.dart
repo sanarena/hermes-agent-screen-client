@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/direct.dart';
 import 'package:hermes_screens/hermes.dart';
@@ -55,6 +56,36 @@ void main() {
       }
     },
   );
+  test('Cancelling the iOS picker ends the invitation without a frame', () async {
+    final events = <String>[];
+    var stops = 0;
+    var requests = 0;
+    final share = PhoneShare(
+      start: () async => throw PlatformException(
+        code: 'cancelled',
+        message: 'Screen sharing cancelled.',
+      ),
+      nextFrame: () async {
+        requests++;
+        return null;
+      },
+      stop: () => stops++,
+      status: events.add,
+    );
+    final port = await share.listen(InternetAddress.loopbackIPv4, port: 0);
+    addTearDown(share.close);
+    final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+    addTearDown(socket.destroy);
+    final client = Rfb(socket, socket.add, (_, _, _) => fail('Unexpected frame'));
+    await expectLater(
+      client.run(password: share.password).timeout(const Duration(seconds: 5)),
+      throwsA(isA<Problem>()),
+    );
+    expect(share.ended, isTrue);
+    expect(events.last, 'Screen sharing cancelled.');
+    expect(requests, 0);
+    expect(stops, 1);
+  });
   test('A phone invitation requires approval, streams resized frames and prevents control', () async {
     var started = 0, stopped = 0, requests = 0;
     final share = PhoneShare(

@@ -241,7 +241,11 @@ import UserNotifications
         startup = result
         picker.add(self)
         picker.isActive = true
-        picker.present()
+        if call.arguments as? Bool == true {
+          picker.presentForCurrentApplication()
+        } else {
+          picker.present()
+        }
       case "stop":
         finish()
         result(nil)
@@ -275,7 +279,7 @@ import UserNotifications
       default: result(FlutterMethodNotImplemented)
       }
     }
-    private func finish() {
+    private func finish(_ error: Error? = nil, cancelled: Bool = false) {
       picker.remove(self)
       picker.isActive = false
       let current = stream
@@ -284,13 +288,27 @@ import UserNotifications
       work.async { self.latest = nil }
       let reply = startup
       startup = nil
-      reply?(FlutterError(code: "stopped", message: "Screen sharing stopped", details: nil))
+      if let error {
+        let code = (error as NSError).code
+        reply?(
+          FlutterError(
+            code: "capture", message: "iOS could not start screen sharing (\(code)).", details: nil)
+        )
+      } else {
+        reply?(
+          FlutterError(
+            code: cancelled ? "cancelled" : "stopped",
+            message: cancelled ? "Screen sharing cancelled." : "Screen sharing stopped.",
+            details: nil))
+      }
     }
     func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
-      DispatchQueue.main.async { if self.startup != nil { self.finish() } }
+      DispatchQueue.main.async {
+        if self.startup != nil { self.finish(cancelled: true) }
+      }
     }
     func contentSharingPickerStartDidFailWithError(_ error: Error) {
-      DispatchQueue.main.async { self.finish() }
+      DispatchQueue.main.async { self.finish(error) }
     }
     func contentSharingPicker(
       _ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?
@@ -305,8 +323,8 @@ import UserNotifications
           capture.startCapture { error in
             DispatchQueue.main.async {
               guard self.stream === capture else { return }
-              if error != nil {
-                self.finish()
+              if let error {
+                self.finish(error)
                 return
               }
               let reply = self.startup
@@ -314,7 +332,7 @@ import UserNotifications
               reply?(nil)
             }
           }
-        } catch { finish() }
+        } catch { finish(error) }
       }
     }
     func stream(
@@ -328,8 +346,9 @@ import UserNotifications
     func stream(_ stream: SCStream, didStopWithError error: Error) {
       DispatchQueue.main.async {
         guard self.stream === stream else { return }
-        self.finish()
-        self.channel.invokeMethod("ended", arguments: nil)
+        let pending = self.startup != nil
+        self.finish(error)
+        if !pending { self.channel.invokeMethod("ended", arguments: nil) }
       }
     }
   }
