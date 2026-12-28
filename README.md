@@ -62,6 +62,14 @@ To check compatibility, open [passkey-check.html](tool/passkey-check.html) as a 
 
 Hermes Screens does not forward Apple Passwords or Touch ID to remote websites. For a distant host, use the site's own second-device approval option where available. Keep your personal password vault off an agent-controlled desktop.
 
+### Optional Chromium launcher for XFCE
+
+On the Linux host, run `sh tool/passkey-browser/install.sh` from this checkout as the Hermes desktop user. The launcher requires Python 3, Chromium or Google Chrome, and the standard `~/.hermes` directory layout. In the remote desktop, choose **Applications → Internet → Hermes Passkey Browser**. You can also launch it from a terminal inside the agent screen with `python3 ~/.local/share/hermes-passkey-browser/launch.py`.
+
+The launcher opens a persistent Chromium data directory for the current Hermes profile. Use the address bar in that window to visit the website. Existing browser sessions stay separate. With a nearby phone, the site's normal passkey prompt works in any compatible browser. For hosts without Bluetooth, the start page links to an optional [Bitwarden extension](https://bitwarden.com/help/storing-passkeys/). To use it, install it in this browser, use an agent-only account, then register an additional passkey on each supported site. The launcher does not install extensions or connect accounts.
+
+The agent can access browser data under its Linux account. Lock the provider when finished. Before deleting or reusing a Hermes profile, sign out, remove any site access you no longer want and clear its browser data. The browser data persists separately under `~/.local/share/hermes-passkey-browser` or `~/snap/chromium/common/hermes-passkey-browser` for Snap Chromium. The same profile path reuses the same browser data.
+
 ## Clipboard formats
 
 One media item per transfer up to **24 MiB** or up to **256 KiB** of UTF-8 text. Supported representations include PNG, JPEG, GIF, WebP, MP4, MOV, M4A, MP3 and WAV. The source must put a supported format on the clipboard. Apple Photos may convert images. The destination must support the format. For video and audio, paste into a file manager. Remote file selection supports a single regular media file in a visible location under the Hermes user’s home directory. A link to a video is text.

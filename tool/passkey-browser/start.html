@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Hermes Passkey Browser</title>
+<style>
+  :root {color-scheme:dark; background:#0b141f; color:#f0f7fb; font:16px/1.5 system-ui,sans-serif}
+  * {box-sizing:border-box}
+  body {margin:0; display:grid; min-height:100vh; align-items:center; background:radial-gradient(ellipse at 75% -40%,#1e4046,transparent 65%)}
+  main {width:min(930px,92vw); margin:40px auto}
+  header {display:flex; align-items:center; gap:12px; color:#79ebd3; font-weight:680; letter-spacing:.03em}
+  h1 {font-size:clamp(28px,4vw,44px); line-height:1.15; letter-spacing:-.04em; margin:24px 0 8px}
+  h2 {margin:10px 0; font-size:23px; letter-spacing:-.025em}
+  p,li {color:#b8c8d8}
+  p {margin:0}
+  strong {color:#eef5ff}
+  section {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr)); gap:16px; margin:26px 0}
+  article {background:#162230; border:1px solid #2a3949; border-radius:20px; padding:24px}
+  small {font-weight:620; color:#7eedd0}
+  [data-state=no] small {color:#f9c790}
+  ol {padding-left:22px; margin:12px 0}
+  li {padding-left:4px; margin-bottom:8px}
+  a,button {border:1px solid #43576b; padding:10px 16px; display:inline-block; text-decoration:none; border-radius:11px; font:inherit; font-weight:650; color:#e4eff7; background:none; cursor:pointer}
+  a {background:#76eed4; border-color:#76eed4; color:#0e202a; margin-top:6px}
+  a:hover,button:hover {filter:brightness(1.13); border-color:#76eed4}
+  footer {border-left:3px solid #efb16e; padding-left:16px; color:#c7d1dc; font-size:15px}
+</style>
+<main>
+<header><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="28" height="20" rx="4"/><path d="M12 28h8M16 24v4M16 14h7v3m-4-3v2"/><circle cx="12" cy="14" r="4"/></svg>Hermes Screens</header>
+<h1>Sign in with a passkey</h1>
+<p>Use the address bar above to open your site in this agent’s browser. Other browser windows keep their own sign-ins.</p>
+<section>
+  <article aria-live="polite">
+    <small id="status">Checking this browser…</small>
+    <h2>Nearby iPhone</h2>
+    <p id="help">Choose a phone at the website’s passkey prompt.</p>
+    <ol id="steps">
+      <li>On the website, choose <strong>Use a phone or tablet</strong>.</li>
+      <li>Display the QR code on your Mac and scan it with iPhone Camera.</li>
+      <li>Check the site and account on your phone before approving.</li>
+    </ol>
+    <button id="check" type="button">Check again</button>
+  </article>
+  <article>
+    <small>Works without Bluetooth</small>
+    <h2>Agent-only passkeys</h2>
+    <p>Use a dedicated password manager account on this screen. Bitwarden is one option.</p>
+    <ol>
+      <li>Install the provider here and sign in with an <strong>agent-only account</strong>.</li>
+      <li>Sign in to your site using an existing method. In account security, add a new passkey and save it with the provider.</li>
+      <li>Next time, sign in through the extension. Lock the vault when finished.</li>
+    </ol>
+    <a target="_blank" rel="noopener noreferrer" href="https://chromewebstore.google.com/detail/bitwarden-password-manage/nngceckbapebfimnlniiiahkandclblb">View Bitwarden in Chrome Web Store ↗</a>
+  </article>
+</section>
+<footer><strong>Keep personal vaults off this desktop.</strong> The agent can use signed-in pages after hand-back. Browser profiles under the same Linux account share an OS security boundary. This page never requests a passkey or signs you in.</footer>
+</main>
+<script>
+  const statusText = document.getElementById('status');
+  const help = document.getElementById('help');
+  const steps = document.getElementById('steps');
+  const button = document.getElementById('check');
+  async function check() {
+    button.disabled = true;
+    let available;
+    try {
+      available = (await window.PublicKeyCredential?.getClientCapabilities?.())?.hybridTransport;
+    } catch { /* Missing capability data is inconclusive. */ }
+    statusText.parentElement.dataset.state = available === false ? 'no' : 'other';
+    steps.hidden = available === false;
+    if (available === true) {
+      statusText.textContent = 'Phone sign-in supported';
+      help.textContent = 'Keep the iPhone close to the computer hosting this browser. The site must offer passkeys.';
+    } else if (available === false) {
+      statusText.textContent = 'Phone sign-in unavailable';
+      help.textContent = 'This browser cannot use a nearby phone. Check Bluetooth on the remote computer. A VM needs access to a Bluetooth Low Energy adapter. Restart Chromium after enabling it, or use an agent-only passkey.';
+    } else {
+      statusText.textContent = 'Phone support unknown';
+      help.textContent = 'Look for the phone option when signing in. The phone must be within Bluetooth range of the remote computer.';
+    }
+    button.disabled = false;
+  }
+  button.addEventListener('click', check);
+  check();
+</script>
+</html>
