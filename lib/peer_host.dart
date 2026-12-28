@@ -504,7 +504,10 @@ class _HostCall {
       final senders = await peer.getSenders();
       if (senders.length == 1) _sender = senders.single;
       if (compact && Platform.isMacOS) {
-        final edge = await hostPlatform.invokeMethod<int>('captureEdge');
+        final edge = await hostPlatform.invokeMethod<int>(
+          'captureEdge',
+          track.id,
+        );
         if (edge != null) _scale = max(1.0, edge / 1920);
       }
     } catch (_) {

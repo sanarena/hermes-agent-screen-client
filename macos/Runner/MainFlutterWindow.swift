@@ -2,6 +2,8 @@ import Carbon.HIToolbox
 import Cocoa
 import CryptoKit
 import FlutterMacOS
+import flutter_webrtc
+import WebRTC
 import UserNotifications
 
 class MainFlutterWindow: NSWindow, NSDraggingDestination {
@@ -761,6 +763,17 @@ final class MacScreenHost {
     case "status":
       status = call.arguments as? String
     case "captureEdge":
+      // Seed the initial estimate once, before the first desktop keyframe.
+      // Keep native congestion control free to reduce it on slower links.
+      if let trackID = call.arguments as? String,
+        let connections = FlutterWebRTCPlugin.sharedSingleton()?.peerConnections?.allValues
+          as? [RTCPeerConnection],
+        let peer = connections.first(where: { pc in
+          pc.senders.contains { $0.track?.trackId == trackID }
+        })
+      {
+        _ = peer.setBweMinBitrateBps(nil, currentBitrateBps: 4_000_000, maxBitrateBps: nil)
+      }
       let display = CGMainDisplayID()
       guard let mode = CGDisplayCopyDisplayMode(display) else { result(nil); return }
       result(max(mode.pixelWidth, mode.pixelHeight))
