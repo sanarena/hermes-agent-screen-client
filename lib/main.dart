@@ -3433,60 +3433,64 @@ class _RemotePairState extends State<RemotePair> {
             widget.active
                 ? 'Disconnect the viewer to pair again. You can rename this screen now.'
                 : widget.editing
-                ? 'Use a new code from this device to replace the saved pairing.'
+                ? 'Leave the code blank to rename this screen. Enter a new code to replace the saved pairing.'
                 : 'Ask the person sharing their screen for the eight characters shown in Hermes Screens.',
           ),
 
           const SizedBox(height: 16),
-          TextField(
-            controller: code,
-            inputFormatters: const [CodeFormatter()],
-            textInputAction: TextInputAction.go,
-            onChanged: (_) => setState(() => error = null),
-            enabled: !busy && !widget.active,
-            autofocus: !widget.editing,
-            autocorrect: false,
-            enableSuggestions: false,
-            textCapitalization: TextCapitalization.characters,
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 24,
-              letterSpacing: 2,
-            ),
-            decoration: InputDecoration(
-              labelText: widget.editing
-                  ? 'New code (optional)'
-                  : 'Pairing code',
-              hintText: 'XXXX-XXXX',
-              suffixIcon: widget.active
-                  ? null
-                  : IconButton(
-                      tooltip: code.text.isEmpty ? 'Paste code' : 'Clear code',
-                      onPressed: busy
-                          ? null
-                          : code.text.isEmpty
-                          ? paste
-                          : () => setState(() {
-                              code.clear();
-                              error = null;
-                            }),
-                      icon: Icon(
-                        code.text.isEmpty
-                            ? Icons.content_paste_rounded
-                            : Icons.clear_rounded,
+          // Keep the entire invitation visible beside Paste on small phones.
+          // Leave instructions, errors and actions at the user's text size.
+          MediaQuery.withClampedTextScaling(
+            maxScaleFactor: ((MediaQuery.sizeOf(context).width - 166) / 140)
+                .clamp(1.0, 1.9),
+            child: TextField(
+              controller: code,
+              inputFormatters: const [CodeFormatter()],
+              textInputAction: TextInputAction.go,
+              onChanged: (_) => setState(() => error = null),
+              enabled: !busy && !widget.active,
+              autofocus: !widget.editing,
+              autocorrect: false,
+              enableSuggestions: false,
+              textCapitalization: TextCapitalization.characters,
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 24,
+                letterSpacing: 2,
+              ),
+              decoration: InputDecoration(
+                labelText: widget.editing ? 'New code' : 'Pairing code',
+                hintText: 'XXXX-XXXX',
+                suffixIcon: widget.active
+                    ? null
+                    : IconButton(
+                        tooltip: code.text.isEmpty
+                            ? 'Paste code'
+                            : 'Clear code',
+                        onPressed: busy
+                            ? null
+                            : code.text.isEmpty
+                            ? paste
+                            : () => setState(() {
+                                code.clear();
+                                error = null;
+                              }),
+                        icon: Icon(
+                          code.text.isEmpty
+                              ? Icons.content_paste_rounded
+                              : Icons.clear_rounded,
+                        ),
                       ),
-                    ),
+              ),
+              onSubmitted: (_) => submit(),
             ),
-            onSubmitted: (_) => submit(),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: label,
             textInputAction: TextInputAction.done,
             enabled: !busy,
-            decoration: const InputDecoration(
-              labelText: 'Device name (optional)',
-            ),
+            decoration: const InputDecoration(labelText: 'Name (optional)'),
             onSubmitted: (_) => submit(),
           ),
           if (error != null)
