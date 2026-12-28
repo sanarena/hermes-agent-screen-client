@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'design.dart';
+
 /// Instructions only. Installation runs in Hermes on the Linux gateway.
 class ScreenSetup extends StatefulWidget {
   final String? host;
@@ -39,7 +41,7 @@ class _ScreenSetupState extends State<ScreenSetup> {
       margin: const EdgeInsets.only(top: 8),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10),
-        color: const Color(0xff0a121d),
+        color: bg,
       ),
       child: Row(
         children: [
@@ -68,8 +70,7 @@ class _ScreenSetupState extends State<ScreenSetup> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-    backgroundColor: const Color(0xff18212e),
-    title: const Text('Agent Screen setup'),
+    title: const DialogHeading(Icons.layers_outlined, 'Agent Screen setup'),
     scrollable: true,
     content: SizedBox(
       width: 460,

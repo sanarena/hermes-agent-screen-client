@@ -11,6 +11,9 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+
+import 'design.dart' as design;
+
 import 'package:flutter/services.dart';
 
 import 'desktop_cursor.dart';
@@ -992,7 +995,17 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       minimumSize: const Size(40, 44),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
-    icon: Icon(icon, size: 20),
+    icon: Icon(
+      icon,
+      size: 20,
+      color: action == null
+          ? null
+          : icon == Icons.close_rounded
+          ? const Color(0xffffa4ae)
+          : icon == Icons.keyboard_rounded
+          ? design.iris
+          : null,
+    ),
     onPressed: action,
   );
   @override
@@ -1034,7 +1047,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         }
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: s.active ? Colors.black : design.bg,
         body: SafeArea(
           child: Focus(
             focusNode: focus,
@@ -1045,10 +1058,22 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                   children: [
                     if (!hidden || !s.active)
                       ColoredBox(
-                        color: const Color(0xff141e2b),
+                        color: design.panel,
                         child: Row(
                           children: [
                             button('Disconnect', Icons.close_rounded, close),
+                            if (MediaQuery.sizeOf(context).width >= 630) ...[
+                              design.IconWell(
+                                s.viewOnly
+                                    ? Icons.visibility_outlined
+                                    : Icons.desktop_windows_outlined,
+                                size: 33,
+                                color: s.active && s.control
+                                    ? design.mint
+                                    : design.iris,
+                              ),
+                              const SizedBox(width: 10),
+                            ],
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1057,6 +1082,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                     widget.server.names[widget.name] ??
                                         widget.name,
                                     overflow: TextOverflow.ellipsis,
+                                    maxLines: 1,
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w600,
                                     ),
@@ -1067,7 +1093,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                         : '${widget.server.label}  ${s.display}',
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      color: Colors.white60,
+                                      color: design.muted,
                                       fontSize: 12,
                                     ),
                                   ),
@@ -1090,6 +1116,15 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                               )
                             else if (s.active)
                               TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: s.control
+                                      ? design.mint
+                                      : design.iris,
+                                  backgroundColor:
+                                      (s.control ? design.mint : design.iris)
+                                          .withValues(alpha: .11),
+                                  minimumSize: const Size(0, 34),
+                                ),
                                 onPressed: s.busy ? null : handBack,
                                 icon: Icon(leaseIcon, size: 16),
                                 label: Text(leaseLabel),
@@ -1108,7 +1143,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 isSelected: widget.showSwitcher,
                                 selectedIcon: const Icon(
                                   Icons.view_carousel_rounded,
-                                  color: Color(0xff70ead1),
+                                  color: design.iris,
                                   size: 21,
                                 ),
                                 icon: const Icon(
@@ -1159,11 +1194,31 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     if (s.failure == null)
-                                      const CircularProgressIndicator()
+                                      const SizedBox.square(
+                                        dimension: 54,
+                                        child: Stack(
+                                          alignment: Alignment.center,
+                                          children: [
+                                            SizedBox.square(
+                                              dimension: 35,
+                                              child: CustomPaint(
+                                                painter: design.ScreenMark(),
+                                              ),
+                                            ),
+                                            Positioned.fill(
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                backgroundColor: design.line,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      )
                                     else
-                                      const Icon(
+                                      const design.IconWell(
                                         Icons.portable_wifi_off,
-                                        size: 34,
+                                        size: 56,
+                                        color: design.amber,
                                       ),
                                     const SizedBox(height: 18),
                                     Text(
@@ -1172,6 +1227,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                                 ? 'Disconnecting…'
                                                 : 'Handing back…'
                                           : s.failure ?? s.state,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w500,
+                                        height: 1.45,
+                                      ),
                                       textAlign: TextAlign.center,
                                     ),
                                     if (!leaving) ...[
@@ -1252,7 +1312,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       ),
                     if (mobile && !hidden && ready && !typing)
                       Container(
-                        color: const Color(0xff141e2b),
+                        color: design.panel,
                         width: double.infinity,
                         alignment: Alignment.center,
                         child: SingleChildScrollView(
@@ -1263,6 +1323,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 releaseKeys();
                                 setState(() => typing = true);
                               }),
+                              const SizedBox(
+                                height: 20,
+                                child: VerticalDivider(width: 6),
+                              ),
                               button(
                                 'Copy selection',
                                 Icons.copy_rounded,
@@ -1290,7 +1354,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 isSelected: pad.dragLock,
                                 selectedIcon: const Icon(
                                   Icons.pan_tool,
-                                  color: Color(0xff70ead1),
+                                  color: design.iris,
                                 ),
                                 icon: const Icon(Icons.pan_tool_outlined),
                                 onPressed: () {

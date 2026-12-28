@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'design.dart';
 import 'hermes.dart';
 import 'peer_host.dart';
 import 'peer_signal.dart';
@@ -17,7 +18,7 @@ class HostingBar extends StatelessWidget {
     listenable: host,
     builder: (_, _) => host.running
         ? Material(
-            color: const Color(0xff174941),
+            color: const Color(0xff123c34),
             child: SafeArea(
               bottom: false,
               child: Row(
@@ -130,7 +131,11 @@ class _HostPanelState extends State<HostPanel> {
     listenable: host,
     builder: (_, _) => AlertDialog(
       insetPadding: const EdgeInsets.all(16),
-      title: Text(host.running ? 'Sharing your screen' : hostTitle),
+      title: DialogHeading(
+        Icons.screen_share_outlined,
+        host.running ? 'Sharing your screen' : hostTitle,
+        tint: host.running ? mint : iris,
+      ),
       scrollable: true,
       content: SizedBox(
         width: 420,
@@ -264,7 +269,7 @@ class _HostPanelState extends State<HostPanel> {
                     Icon(
                       host.online ? Icons.public : Icons.lan_outlined,
                       size: 16,
-                      color: Theme.of(context).colorScheme.primary,
+                      color: host.online ? mint : iris,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -384,7 +389,14 @@ class _HostPanelState extends State<HostPanel> {
           child: Text(host.running ? 'Done' : 'Cancel'),
         ),
         if (host.running)
-          FilledButton(onPressed: host.stop, child: const Text('Stop hosting'))
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xffffa4a9),
+              foregroundColor: const Color(0xff360d18),
+            ),
+            onPressed: host.stop,
+            child: const Text('Stop hosting'),
+          )
         else
           FilledButton(
             onPressed:

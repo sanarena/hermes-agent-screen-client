@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
-const _mint = Color(0xff70ead1), _muted = Color(0xff9aa9bb);
+import 'design.dart' as design;
+
 const noThumbnail = Center(
-  child: Icon(Icons.desktop_windows_outlined, size: 16, color: _muted),
+  child: Icon(Icons.desktop_windows_outlined, size: 16, color: design.muted),
 );
 
 class ScreenTab {
@@ -30,17 +31,20 @@ class ScreenStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final previews = entries.any((e) => e.preview != null);
     return Material(
-      color: const Color(0xff101924),
+      color: design.panel,
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: previews ? 56 : 48,
+          height:
+              (previews ? 60 : 52) +
+              (MediaQuery.textScalerOf(context).scale(13) - 13).clamp(0, 20) *
+                  3,
           child: Row(
             children: [
               IconButton(
                 tooltip: 'Screen library',
                 onPressed: library,
-                color: selected == null ? _mint : _muted,
+                color: selected == null ? design.iris : design.muted,
                 icon: const Icon(Icons.grid_view_rounded),
               ),
               const VerticalDivider(width: 1, indent: 8, endIndent: 8),
@@ -92,7 +96,9 @@ class _TileState extends State<_Tile> {
         Scrollable.ensureVisible(
           context,
           alignment: .5,
-          duration: const Duration(milliseconds: 160),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 160),
         );
       }
     });
@@ -120,19 +126,22 @@ class _TileState extends State<_Tile> {
       button: true,
       label: '${item.title} · ${item.host} · ${item.status}',
       child: InkWell(
+        borderRadius: BorderRadius.circular(15),
         onTap: item.select,
         canRequestFocus: false,
-        child: Container(
-          width: widget.width,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: AnimatedContainer(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 130),
+          margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
+          width: widget.width - 4,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           decoration: BoxDecoration(
-            color: active ? _mint.withValues(alpha: .09) : null,
-            border: Border(
-              top: BorderSide(
-                width: 2,
-                color: active ? _mint : Colors.transparent,
-              ),
+            color: active ? const Color(0xff302d48) : design.panel,
+            border: Border.all(
+              color: active ? const Color(0xff68618d) : Colors.transparent,
             ),
+            borderRadius: BorderRadius.circular(14),
           ),
           child: Row(
             children: [
@@ -144,7 +153,7 @@ class _TileState extends State<_Tile> {
                   decoration: BoxDecoration(
                     color: const Color(0xff080d15),
                     border: Border.all(
-                      color: active ? _mint : const Color(0xff293443),
+                      color: active ? design.iris : design.line,
                       width: 1.3,
                     ),
                     borderRadius: BorderRadius.circular(7),
@@ -167,7 +176,7 @@ class _TileState extends State<_Tile> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: active ? _mint : Colors.white,
+                          color: active ? design.ink : const Color(0xffc7c9d8),
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
@@ -181,12 +190,12 @@ class _TileState extends State<_Tile> {
                                 Icons.circle,
                                 size: 7,
                                 color: switch (item.status) {
-                                  'Control' || 'SSH' || 'SFTP' => _mint,
+                                  'Control' || 'SSH' || 'SFTP' => design.mint,
                                   'Away' => Colors.amber,
                                   'In use' => Colors.orange,
                                   'Offline' ||
                                   'Disconnected' => Colors.redAccent,
-                                  _ => _muted,
+                                  _ => design.muted,
                                 },
                               ),
                             ),
@@ -198,7 +207,7 @@ class _TileState extends State<_Tile> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                color: _muted,
+                                color: design.muted,
                                 fontSize: 11,
                               ),
                             ),

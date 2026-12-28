@@ -17,6 +17,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hermes.dart';
+import 'design.dart';
 import 'direct.dart';
 import 'rdp.dart';
 import 'phone_share.dart';
@@ -27,18 +28,8 @@ import 'viewer.dart';
 import 'desktop_switcher.dart';
 import 'switcher.dart';
 import 'screen_setup.dart';
+import 'screen_art.dart';
 
-const mint = Color(0xff70ead1),
-    muted = Color(0xff9aa9bb),
-    panel = Color(0xff18212e),
-    line = Color(0xff293443),
-    bg = Color(0xff0e141e);
-const caption = TextStyle(color: muted, fontSize: 13);
-const heading = TextStyle(
-  fontSize: 19,
-  fontWeight: FontWeight.w600,
-  letterSpacing: -.4,
-);
 const windows = MethodChannel('dev.hermesscreens/windows');
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -103,36 +94,7 @@ class Screens extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Hermes Screens',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: bg,
-      colorScheme: const ColorScheme.dark(
-        primary: mint,
-        onPrimary: bg,
-        surface: panel,
-        outline: line,
-      ),
-      dividerColor: line,
-      tooltipTheme: const TooltipThemeData(
-        waitDuration: Duration(milliseconds: 450),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: bg,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: line),
-        ),
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(11),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        ),
-      ),
-    ),
+    theme: screensTheme,
     home: child ?? Home(library!, trackWindow: trackWindow),
   );
 }
@@ -1163,7 +1125,8 @@ class _HomeState extends State<Home> {
 
   Widget libraryView(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final small = width < 750;
+    final small =
+        width < 750 || MediaQuery.textScalerOf(context).scale(16) > 20;
     final margin = small ? 16.0 : 32.0;
     final available = width.clamp(0, 1280) - 2 * margin;
     final columns = (available / 288).floor().clamp(1, 4);
@@ -1216,14 +1179,7 @@ class _HomeState extends State<Home> {
           autofocus: true,
           child: Scaffold(
             body: DecoratedBox(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xff112130), bg, bg],
-                  stops: [0, .48, 1],
-                ),
-              ),
+              decoration: libraryLight,
               child: SafeArea(
                 child: Center(
                   child: ConstrainedBox(
@@ -1266,7 +1222,7 @@ class _HomeState extends State<Home> {
                               ),
                             ] else ...[
                               SizedBox(height: small ? 16 : 24),
-                              searchBar(width < 750),
+                              searchBar(small),
                               if (lib.servers.length > 1) organization(),
                               ...libraryResults(columns, small),
                             ],
@@ -1353,18 +1309,9 @@ class _HomeState extends State<Home> {
     final servers = lib.servers.length;
     return Row(
       children: [
-        Container(
-          width: small ? 37 : 44,
-          height: small ? 37 : 44,
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [mint, Color(0xff61b7ff)],
-            ),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(Icons.terminal_rounded, size: small ? 23 : 27, color: bg),
+        CustomPaint(
+          size: Size.square(small ? 36 : 43),
+          painter: const ScreenMark(),
         ),
         SizedBox(width: small ? 10 : 14),
         Expanded(
@@ -1377,7 +1324,7 @@ class _HomeState extends State<Home> {
                 child: Text(
                   'Hermes Screens',
                   style: TextStyle(
-                    fontSize: small ? 20 : 27,
+                    fontSize: small ? 20 : 25,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -.8,
                   ),
@@ -1398,50 +1345,39 @@ class _HomeState extends State<Home> {
             ],
           ),
         ),
-        if (!small && servers > 0)
-          TextButton.icon(
-            onPressed: byCode,
-            icon: const Icon(Icons.pin_outlined),
-            label: const Text('Enter a code'),
-          ),
-        if (canHostDesktop &&
-            activeShare == null &&
-            servers > 0 &&
-            (!small || MediaQuery.sizeOf(context).width >= 380))
-          IconButton(
-            tooltip: hostTitle,
-            onPressed: openHost,
-            icon: const Icon(Icons.screen_share_outlined),
-          ),
         if (servers > 0) ...[
-          actions(),
-          if (!small)
-            IconButton(
-              tooltip: showPreviews ? 'Hide previews' : 'Show previews',
-              onPressed: togglePreviews,
-              icon: Icon(
-                showPreviews
-                    ? Icons.grid_view_rounded
-                    : Icons.view_list_rounded,
-                color: muted,
-                size: 21,
+          if (!small) ...[
+            const SizedBox(width: 16),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 15,
+                ),
+                backgroundColor: panel,
               ),
+              onPressed: byCode,
+              icon: const Icon(Icons.pin_outlined, size: 19),
+              label: const Text('Enter a code'),
             ),
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: reloading ? null : reload,
-            icon: reloading
-                ? const Icon(Icons.hourglass_top_rounded, size: 20, color: mint)
-                : const Icon(Icons.refresh_rounded, size: 22, color: muted),
-          ),
-        ],
-        if (servers > 0) ...[
+            const SizedBox(width: 12),
+          ],
+          if (canHostDesktop &&
+              activeShare == null &&
+              (!small || MediaQuery.sizeOf(context).width >= 380))
+            IconButton(
+              tooltip: hostTitle,
+              onPressed: openHost,
+              icon: const Icon(Icons.screen_share_outlined, size: 21),
+            ),
+          if (!small) refreshButton(),
+          actions(),
           SizedBox(width: small ? 3 : 12),
           if (small)
             IconButton.filled(
               tooltip: 'Add server',
               onPressed: signin,
-              icon: const Icon(Icons.add),
+              icon: const Icon(Icons.add, color: bg),
             )
           else
             FilledButton.icon(
@@ -1453,6 +1389,14 @@ class _HomeState extends State<Home> {
       ],
     );
   }
+
+  Widget refreshButton() => IconButton(
+    tooltip: 'Refresh',
+    onPressed: reloading ? null : reload,
+    icon: reloading
+        ? const Icon(Icons.hourglass_top_rounded, size: 20, color: mint)
+        : const Icon(Icons.refresh_rounded, size: 22, color: muted),
+  );
 
   Widget searchBar(bool stack) {
     final field = TextField(
@@ -1468,12 +1412,14 @@ class _HomeState extends State<Home> {
       style: const TextStyle(fontSize: 15),
       decoration: InputDecoration(
         isDense: true,
-        fillColor: const Color(0xff151f2c),
+        fillColor: panel,
         contentPadding: const EdgeInsets.symmetric(vertical: 15),
         prefixIcon: const Icon(Icons.search_rounded, color: muted, size: 21),
         hintStyle: const TextStyle(fontSize: 14, color: muted),
         hintText: stack
-            ? 'Find a screen or device'
+            ? MediaQuery.sizeOf(context).width < 365
+                  ? 'Find a screen'
+                  : 'Find a screen or device'
             : 'Search name, address or protocol',
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -1488,8 +1434,38 @@ class _HomeState extends State<Home> {
                   setState(() {});
                 },
               )
-            : !stack && Platform.isMacOS
-            ? const Center(widthFactor: 1, child: Text('⌘ K', style: caption))
+            : !stack && MediaQuery.sizeOf(context).width > 910
+            ? Padding(
+                padding: const EdgeInsets.only(right: 11),
+                child: Center(
+                  widthFactor: 1,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: raised,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(color: line),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (Platform.isMacOS)
+                          const Icon(
+                            Icons.keyboard_command_key_rounded,
+                            size: 13,
+                            color: muted,
+                          )
+                        else
+                          const Text('Ctrl', style: caption),
+                        const Text(' K', style: caption),
+                      ],
+                    ),
+                  ),
+                ),
+              )
             : null,
       ),
     );
@@ -1504,7 +1480,7 @@ class _HomeState extends State<Home> {
     final filters = Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: const Color(0xff0a121d),
+        color: const Color(0xff11121a),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: line),
       ),
@@ -1517,9 +1493,9 @@ class _HomeState extends State<Home> {
           ])
             TextButton(
               style: TextButton.styleFrom(
-                foregroundColor: current == choice ? mint : muted,
+                foregroundColor: current == choice ? ink : muted,
                 backgroundColor: current == choice
-                    ? const Color(0xff1a3340)
+                    ? const Color(0xff3d3759)
                     : Colors.transparent,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8),
@@ -1545,19 +1521,36 @@ class _HomeState extends State<Home> {
         ],
       ),
     );
+    final layout = IconButton(
+      tooltip: showPreviews ? 'Hide previews' : 'Show previews',
+      onPressed: togglePreviews,
+      icon: Icon(
+        showPreviews ? Icons.view_list_outlined : Icons.grid_view_rounded,
+        color: muted,
+        size: 21,
+      ),
+    );
     if (!stack) {
       return Row(
         children: [
           Expanded(child: field),
           const SizedBox(width: 18),
           filters,
+          const SizedBox(width: 8),
           sortMenu(),
+          layout,
         ],
       );
     }
     return Column(
       children: [
-        field,
+        Row(
+          children: [
+            Expanded(child: field),
+            const SizedBox(width: 4),
+            refreshButton(),
+          ],
+        ),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -1568,18 +1561,7 @@ class _HomeState extends State<Home> {
               ),
             ),
             sortMenu(),
-            if (MediaQuery.sizeOf(context).width < 750)
-              IconButton(
-                tooltip: showPreviews ? 'Hide previews' : 'Show previews',
-                icon: Icon(
-                  showPreviews
-                      ? Icons.grid_view_rounded
-                      : Icons.view_list_rounded,
-                  color: muted,
-                  size: 21,
-                ),
-                onPressed: togglePreviews,
-              ),
+            layout,
           ],
         ),
       ],
@@ -1587,39 +1569,53 @@ class _HomeState extends State<Home> {
   }
 
   Widget organization() => Padding(
-    padding: const EdgeInsets.only(top: 12, bottom: 6),
-    child: Wrap(
-      children: [
-        for (final choice in [true, false]) ...[
-          TextButton.icon(
-            onPressed: () {
-              if (combined == choice) return;
-              setState(() => combined = choice);
-              lib.prefs.setBool('combineServers', choice);
-            },
-            style: TextButton.styleFrom(
-              foregroundColor: combined == choice ? mint : muted,
-              backgroundColor: combined == choice
-                  ? mint.withValues(alpha: .09)
-                  : Colors.transparent,
-              minimumSize: const Size(0, 40),
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+    padding: const EdgeInsets.only(top: 10, bottom: 16),
+    child: DecoratedBox(
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: line)),
+      ),
+      child: Wrap(
+        spacing: 8,
+        children: [
+          for (final choice in [true, false])
+            Semantics(
+              selected: combined == choice,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      width: 2,
+                      color: combined == choice ? iris : Colors.transparent,
+                    ),
+                  ),
+                ),
+                child: TextButton.icon(
+                  onPressed: () {
+                    if (combined == choice) return;
+                    setState(() => combined = choice);
+                    lib.prefs.setBool('combineServers', choice);
+                  },
+                  style: TextButton.styleFrom(
+                    foregroundColor: combined == choice ? iris : muted,
+                    minimumSize: const Size(0, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  icon: Icon(
+                    choice ? Icons.layers_outlined : Icons.dns_outlined,
+                    size: 17,
+                  ),
+                  label: Text(
+                    choice ? 'All servers' : 'By server',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               ),
             ),
-            icon: Icon(
-              choice ? Icons.layers_outlined : Icons.dns_outlined,
-              size: 17,
-            ),
-            label: Text(
-              choice ? 'All servers' : 'By server',
-              style: const TextStyle(fontSize: 13),
-            ),
-          ),
-          const SizedBox(width: 4),
         ],
-      ],
+      ),
     ),
   );
 
@@ -1828,7 +1824,7 @@ class _HomeState extends State<Home> {
     child: Stack(
       children: [
         if (s.locked)
-          Positioned.fill(child: CustomPaint(painter: Waves(s.label))),
+          const Positioned.fill(child: DecoratedBox(decoration: libraryLight)),
         Padding(
           padding: EdgeInsets.fromLTRB(
             small ? 14 : 20,
@@ -1934,7 +1930,11 @@ class _HomeState extends State<Home> {
       onPressed: () => s.star(n),
       style: expanded
           ? IconButton.styleFrom(
-              backgroundColor: const Color(0xc00a111c),
+              backgroundColor: const Color(0xdd0c0d16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: const BorderSide(color: Colors.white12),
+              ),
               minimumSize: const Size(34, 34),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             )
@@ -2103,7 +2103,11 @@ class _HomeState extends State<Home> {
       icon: const Icon(Icons.more_horiz_rounded),
       style: expanded
           ? IconButton.styleFrom(
-              backgroundColor: const Color(0xc00a111c),
+              backgroundColor: const Color(0xdd0c0d16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: const BorderSide(color: Colors.white12),
+              ),
               minimumSize: const Size(34, 34),
               padding: EdgeInsets.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -2115,7 +2119,9 @@ class _HomeState extends State<Home> {
     final status = kind != null
         ? [
             s.ssh
-                ? 'SSH · ${s.device!.username}'
+                ? s.device!.username.isEmpty
+                      ? 'SSH'
+                      : 'SSH · ${s.device!.username}'
                 : kind == DeviceKind.rtc
                 ? 'WebRTC'
                 : kind == DeviceKind.rdp
@@ -2140,6 +2146,11 @@ class _HomeState extends State<Home> {
         : running
         ? 'Running'
         : 'Stopped';
+    final subtitle = [
+      if (merging && !s.direct) source(s),
+      status,
+      if (!s.direct && title != n) n,
+    ].join(' · ');
     final action = kind != null
         ? (opened
               ? 'Return'
@@ -2153,14 +2164,10 @@ class _HomeState extends State<Home> {
         : running
         ? 'Connect'
         : 'Start & connect';
-    return Material(
+    return ScreenCard(
       key: ValueKey((s, n)),
-      color: panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: line),
-      ),
-      clipBehavior: Clip.antiAlias,
+      open: opened,
+      expanded: expanded,
       child: Builder(
         builder: (cardContext) => InkWell(
           onSecondaryTapUp: (details) => contextMenu(details.globalPosition),
@@ -2171,70 +2178,94 @@ class _HomeState extends State<Home> {
                 }
               : null,
           onTap: unavailable == null ? () => open(s, n) : null,
-          hoverColor: mint.withValues(alpha: .06),
+          hoverColor: Colors.transparent,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (expanded)
-                AspectRatio(
-                  aspectRatio: 1.6,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      RepaintBoundary(
-                        child: PreviewSurface(
-                          s,
-                          n,
-                          previews,
-                          revision,
-                          key: ValueKey((s, n, s.direct ? s.previewId : null)),
-                          fallback: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              CustomPaint(
-                                painter: Waves(s.direct ? s.label : n),
-                              ),
-                              if (kind != null)
-                                Center(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        switch (kind) {
-                                          DeviceKind.ios =>
-                                            Icons.phone_iphone_rounded,
-                                          DeviceKind.android =>
-                                            Icons.phone_android_rounded,
-                                          DeviceKind.mac =>
-                                            Icons.desktop_mac_rounded,
-                                          _ => Icons.desktop_windows_rounded,
-                                        },
-                                        size: 32,
-                                        color: mint,
-                                      ),
-                                      const SizedBox(height: 8),
-                                      const Text(
-                                        'Connect to see a preview',
-                                        style: caption,
-                                      ),
-                                    ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(15),
+                    child: AspectRatio(
+                      aspectRatio: 1.6,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          RepaintBoundary(
+                            child: PreviewSurface(
+                              s,
+                              n,
+                              previews,
+                              revision,
+                              key: ValueKey((
+                                s,
+                                n,
+                                s.direct ? s.previewId : null,
+                              )),
+                              fallback: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  CustomPaint(
+                                    painter: ScreenArt.placeholder(
+                                      s.direct ? s.label : n,
+                                    ),
                                   ),
-                                ),
-                            ],
+                                  if (kind != null)
+                                    Center(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            switch (kind) {
+                                              DeviceKind.ios =>
+                                                Icons.phone_iphone_rounded,
+                                              DeviceKind.android =>
+                                                Icons.phone_android_rounded,
+                                              DeviceKind.mac =>
+                                                Icons.desktop_mac_rounded,
+                                              DeviceKind.linux =>
+                                                Icons.computer_rounded,
+                                              DeviceKind.rtc =>
+                                                Icons.screen_share_outlined,
+                                              _ =>
+                                                Icons.desktop_windows_rounded,
+                                            },
+                                            size: 34,
+                                            color: ink,
+                                          ),
+                                          const SizedBox(height: 8),
+                                          const Flexible(
+                                            child: Text(
+                                              'Connect to see a preview',
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w500,
+                                                color: ink,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
+                          Positioned(top: 8, left: 8, child: options),
+                          Positioned(top: 8, right: 8, child: star),
+                        ],
                       ),
-                      Positioned(top: 8, left: 8, child: options),
-                      Positioned(top: 8, right: 8, child: star),
-                    ],
+                    ),
                   ),
                 ),
               Padding(
                 padding: EdgeInsets.fromLTRB(
-                  14,
-                  expanded ? 12 : 9,
-                  10,
-                  expanded ? 12 : 9,
+                  16,
+                  expanded ? 13 : 10,
+                  12,
+                  expanded ? 14 : 10,
                 ),
                 child: LayoutBuilder(
                   builder: (_, box) {
@@ -2244,14 +2275,18 @@ class _HomeState extends State<Home> {
                     return Row(
                       children: [
                         if (!expanded && !narrow) ...[
-                          Icon(
+                          IconWell(
                             s.ssh
                                 ? Icons.terminal_rounded
                                 : running || s.direct
                                 ? Icons.desktop_windows_outlined
                                 : Icons.power_settings_new_rounded,
-                            color: running ? mint : muted,
-                            size: 21,
+                            color: s.ssh
+                                ? sky
+                                : running
+                                ? mint
+                                : iris,
+                            size: 38,
                           ),
                           const SizedBox(width: 12),
                         ],
@@ -2262,9 +2297,9 @@ class _HomeState extends State<Home> {
                               Text(
                                 title,
                                 style: TextStyle(
-                                  fontSize: expanded ? 16 : 15,
+                                  fontSize: expanded ? 17 : 16,
                                   fontWeight: FontWeight.w600,
-                                  letterSpacing: -.2,
+                                  letterSpacing: -.35,
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -2289,18 +2324,19 @@ class _HomeState extends State<Home> {
                                     const SizedBox(width: 6),
                                   ],
                                   Expanded(
-                                    child: Text(
-                                      [
-                                        if (merging && !s.direct) source(s),
-                                        status,
-                                        if (!s.direct && title != n) n,
-                                      ].join(' · '),
-                                      style: const TextStyle(
-                                        color: muted,
-                                        fontSize: 12,
+                                    child: Tooltip(
+                                      message: subtitle,
+                                      excludeFromSemantics: true,
+                                      triggerMode: TooltipTriggerMode.manual,
+                                      child: Text(
+                                        subtitle,
+                                        style: const TextStyle(
+                                          color: muted,
+                                          fontSize: 12,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
                                 ],
@@ -2344,10 +2380,15 @@ class _HomeState extends State<Home> {
                               ),
                               minimumSize: const Size(0, 38),
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              backgroundColor: expanded
-                                  ? mint
-                                  : const Color(0xff223e47),
-                              foregroundColor: expanded ? bg : mint,
+                              backgroundColor: opened
+                                  ? iris
+                                  : const Color(0xff34304d),
+                              foregroundColor: opened
+                                  ? bg
+                                  : const Color(0xffcec7ff),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
                             ),
                             onPressed: () => open(s, n),
                             child: Row(
@@ -2360,8 +2401,9 @@ class _HomeState extends State<Home> {
                                     fontSize: 13,
                                   ),
                                 ),
-                                if (!narrow) ...[
-                                  const SizedBox(width: 6),
+                                if (!narrow ||
+                                    expanded && box.maxWidth >= 295) ...[
+                                  const SizedBox(width: 5),
                                   const Icon(
                                     Icons.north_east_rounded,
                                     size: 15,
@@ -2377,7 +2419,7 @@ class _HomeState extends State<Home> {
                             icon: const Icon(
                               Icons.north_east_rounded,
                               size: 19,
-                              color: mint,
+                              color: iris,
                             ),
                           ),
                       ],
@@ -2391,54 +2433,6 @@ class _HomeState extends State<Home> {
       ),
     );
   }
-}
-
-class Waves extends CustomPainter {
-  final String seed;
-  const Waves(this.seed);
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bounds = Offset.zero & size;
-    final accent = const [
-      Color(0xff6389f3),
-      Color(0xff29bfa6),
-      Color(0xff9776ed),
-    ][seed.codeUnits.fold<int>(0, (a, b) => a + b) % 3];
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = LinearGradient(
-          colors: [
-            const Color(0xff142333),
-            Color.lerp(const Color(0xff0b1524), accent, .32)!,
-          ],
-        ).createShader(bounds),
-    );
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-    canvas.clipRect(bounds);
-    for (int i = 0; i < 17; i++) {
-      final t = i / 16, w = size.width, h = size.height;
-      paint.color = accent.withValues(alpha: .09 + t * .25);
-      canvas.drawPath(
-        Path()
-          ..moveTo(.14 * w, h * (1.9 - t * .45))
-          ..cubicTo(
-            .48 * w,
-            h * (1.3 - t),
-            .69 * w,
-            h * (1.2 - t * 1.6),
-            1.2 * w,
-            h * (.12 + t * .9),
-          ),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(Waves old) => old.seed != seed;
 }
 
 class Login extends StatefulWidget {
@@ -2782,7 +2776,12 @@ class _LoginState extends State<Login> {
     final initial = widget.server == null && pin == null;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      title: Text(
+      title: DialogHeading(
+        editing
+            ? Icons.edit_outlined
+            : initial
+            ? Icons.add_to_queue_rounded
+            : Icons.lock_outline_rounded,
         editing
             ? 'Edit connection'
             : initial
@@ -2817,6 +2816,7 @@ class _LoginState extends State<Login> {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
+                  style: Theme.of(context).textTheme.bodyMedium,
                   initialValue: peer
                       ? 'rtc'
                       : ssh
@@ -2827,32 +2827,70 @@ class _LoginState extends State<Login> {
                       ? 'hermes'
                       : 'vnc',
                   isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Connect to'),
+                  decoration: InputDecoration(
+                    labelText: 'Connect to',
+                    prefixIcon:
+                        MediaQuery.sizeOf(context).width < 380 ||
+                            MediaQuery.textScalerOf(context).scale(16) > 18
+                        ? null
+                        : Icon(
+                            peer
+                                ? Icons.screen_share_outlined
+                                : ssh
+                                ? Icons.terminal_rounded
+                                : rdp
+                                ? Icons.desktop_windows_outlined
+                                : kind == null
+                                ? Icons.layers_outlined
+                                : Icons.desktop_mac_outlined,
+                            size: 20,
+                          ),
+                  ),
                   items: [
                     const DropdownMenuItem(
                       value: 'hermes',
-                      child: Text('Hermes Agent Screens'),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text('Hermes Agent Screens'),
+                      ),
                     ),
                     const DropdownMenuItem(
                       value: 'rtc',
-                      child: Text('Hermes Screens · WebRTC'),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text('Hermes Screens · WebRTC'),
+                      ),
                     ),
                     if (rdpAvailable)
                       const DropdownMenuItem(
                         value: 'rdp',
-                        child: Text('RDP · Windows / xrdp'),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text('RDP · Windows / xrdp'),
+                        ),
                       ),
                     DropdownMenuItem(
                       value: 'ssh',
-                      child: Text(
-                        Platform.isIOS || Platform.isMacOS
-                            ? 'SSH · Terminal & SFTP'
-                            : 'SSH · Terminal',
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          Platform.isIOS || Platform.isMacOS
+                              ? 'SSH · Terminal & SFTP'
+                              : 'SSH · Terminal',
+                        ),
                       ),
                     ),
                     const DropdownMenuItem(
                       value: 'vnc',
-                      child: Text('VNC · Screen Sharing'),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text('VNC · Screen Sharing'),
+                      ),
                     ),
                   ],
                   onChanged: busy
@@ -3421,7 +3459,11 @@ class _RemotePairState extends State<RemotePair> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-    title: Text(widget.editing ? 'Edit remote screen' : 'Enter a code'),
+    title: DialogHeading(
+      Icons.pin_outlined,
+      widget.editing ? 'Edit remote screen' : 'Enter a code',
+      tint: mint,
+    ),
     scrollable: true,
     content: SizedBox(
       width: 360,

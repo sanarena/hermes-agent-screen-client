@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+
+import 'design.dart' as design;
+
 import 'package:flutter/services.dart';
 
 import 'direct.dart';
@@ -395,7 +398,10 @@ class _SharePhoneState extends State<SharePhone> {
       canPop: !active,
       child: AlertDialog(
         scrollable: true,
-        title: const Text('Share my screen'),
+        title: const design.DialogHeading(
+          Icons.cast_rounded,
+          'Share my screen',
+        ),
         content: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,

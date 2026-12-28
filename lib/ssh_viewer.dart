@@ -4,6 +4,9 @@ import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
+
+import 'design.dart' as design;
+
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
@@ -13,8 +16,6 @@ import 'library.dart';
 import 'ssh.dart';
 import 'sftp.dart';
 import 'transfers.dart' show fileBridge;
-
-const _accent = Color(0xff70ead1);
 
 class SshViewer extends StatefulWidget {
   final Server server;
@@ -258,7 +259,7 @@ class _SshViewerState extends State<SshViewer> {
           TextButton(
             style: TextButton.styleFrom(
               backgroundColor: entry.value
-                  ? _accent.withValues(alpha: .22)
+                  ? design.iris.withValues(alpha: .22)
                   : null,
               minimumSize: const Size(48, 40),
             ),
@@ -312,7 +313,7 @@ class _SshViewerState extends State<SshViewer> {
       }
     },
     child: Scaffold(
-      backgroundColor: const Color(0xff101823),
+      backgroundColor: design.bg,
       body: SafeArea(
         child: Column(
           children: [
@@ -323,6 +324,14 @@ class _SshViewerState extends State<SshViewer> {
                   onPressed: widget.library,
                   icon: const Icon(Icons.grid_view_rounded),
                 ),
+                if (MediaQuery.sizeOf(context).width > 540) ...[
+                  design.IconWell(
+                    files ? Icons.folder_open_rounded : Icons.terminal_rounded,
+                    size: 32,
+                    color: design.sky,
+                  ),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: Text(
                     widget.server.label,
@@ -361,7 +370,7 @@ class _SshViewerState extends State<SshViewer> {
                       files
                           ? Icons.terminal_rounded
                           : Icons.folder_open_rounded,
-                      color: _accent,
+                      color: design.iris,
                     ),
                   ),
                 IconButton(
@@ -369,7 +378,7 @@ class _SshViewerState extends State<SshViewer> {
                   onPressed: widget.toggleSwitcher,
                   icon: Icon(
                     Icons.view_carousel_outlined,
-                    color: widget.showSwitcher ? _accent : null,
+                    color: widget.showSwitcher ? design.iris : null,
                   ),
                 ),
                 IconButton(
@@ -636,7 +645,7 @@ class _FilesState extends State<_Files> {
             return ListTile(
               leading: Icon(
                 dir ? Icons.folder : Icons.insert_drive_file_outlined,
-                color: dir ? _accent : null,
+                color: dir ? design.iris : null,
               ),
               title: Text(
                 e.filename,

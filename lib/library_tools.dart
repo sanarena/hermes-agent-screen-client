@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'design.dart';
+import 'screen_art.dart';
+
 enum LibraryOrder {
   suggested('Recommended', Icons.auto_awesome_outlined),
   recent('Recently opened', Icons.history_rounded),
@@ -67,133 +70,204 @@ class LibraryStart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final mint = theme.colorScheme.primary;
+    final size = MediaQuery.sizeOf(context);
+    final row =
+        size.width >= 760 && MediaQuery.textScalerOf(context).scale(16) < 21;
+    final short = size.height < 500;
+    final wide = row && !short;
     Widget option(
       IconData icon,
-      String title,
+      String name,
       String detail,
       Color color,
-      VoidCallback action,
-    ) => Material(
-      color: Color.alphaBlend(
-        color.withValues(alpha: .055),
-        const Color(0xff141e2b),
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: color.withValues(alpha: .20)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: action,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-          child: Row(
-            children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
-                  color: color.withValues(alpha: .12),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(11),
-                  child: Icon(icon, color: color, size: 25),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 17,
-                      ),
+      VoidCallback onTap,
+    ) {
+      final label = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            name,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: row ? 19 : 17,
+              letterSpacing: -.42,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            detail,
+            style: TextStyle(
+              color: const Color(0xffb4b6ca),
+              fontSize: row ? 14 : 13,
+              height: 1.4,
+            ),
+          ),
+        ],
+      );
+      final mark = IconWell(icon, color: color, size: row ? 48 : 44);
+      final arrow = Icon(
+        row ? Icons.arrow_outward_rounded : Icons.chevron_right_rounded,
+        color: color,
+        size: 21,
+      );
+      return Material(
+        color: panel,
+        shape: outline(20),
+        clipBehavior: Clip.antiAlias,
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [color.withValues(alpha: .08), Colors.transparent],
+            ),
+          ),
+          child: InkWell(
+            onTap: onTap,
+            hoverColor: color.withValues(alpha: .085),
+            child: Padding(
+              padding: EdgeInsets.all(row ? 21 : 15),
+              child: row
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(children: [mark, const Spacer(), arrow]),
+                        const SizedBox(height: 23),
+                        label,
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        mark,
+                        const SizedBox(width: 14),
+                        Expanded(child: label),
+                        const SizedBox(width: 5),
+                        arrow,
+                      ],
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      detail,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        height: 1.35,
-                        color: Color(0xffb3c2d4),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 6),
-              Icon(Icons.chevron_right_rounded, color: color, size: 22),
-            ],
+            ),
           ),
         ),
+      );
+    }
+
+    final tiles = [
+      if (share != null)
+        option(
+          Icons.screen_share_outlined,
+          shareLabel,
+          'Get a code to share with someone you trust.',
+          iris,
+          share!,
+        ),
+      option(
+        Icons.pin_outlined,
+        'Enter a code',
+        'Connect to someone who needs your help.',
+        mint,
+        pair,
       ),
-    );
-    final wide = MediaQuery.sizeOf(context).width >= 750;
+      option(
+        Icons.add_to_queue_rounded,
+        'Add your first server',
+        'Use an address for Hermes, RDP, VNC, WebRTC or SSH.',
+        sky,
+        add,
+      ),
+    ];
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 580),
+        constraints: BoxConstraints(maxWidth: row ? 960 : 520),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(height: wide ? 60 : 26),
-            Text(
-              'Get started',
-              style: TextStyle(
-                fontSize: wide ? 30 : 24,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -.7,
-              ),
+            SizedBox(height: wide ? (size.height * .08).clamp(24, 92) : 20),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Get started',
+                          style: TextStyle(
+                            color: ink,
+                            fontSize: wide ? 52 : 30,
+                            letterSpacing: wide ? -2 : -1.1,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (!short) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Connect or share a screen.',
+                          style: TextStyle(
+                            fontSize: wide ? 19 : 14,
+                            color: muted,
+                            height: 1.38,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (!short)
+                  SizedBox(
+                    width: wide ? 380 : (size.width * .42).clamp(118, 216),
+                    child: const AspectRatio(
+                      aspectRatio: 440 / 248,
+                      child: RepaintBoundary(
+                        child: CustomPaint(painter: ScreenArt.welcome()),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-            const SizedBox(height: 18),
-            if (share != null) ...[
-              option(
-                Icons.screen_share_outlined,
-                shareLabel,
-                'Get a code to share with someone you trust.',
-                mint,
-                share!,
-              ),
-              const SizedBox(height: 12),
-            ],
-            option(
-              Icons.pin_outlined,
-              'Enter a code',
-              'Connect to someone who needs your help.',
-              const Color(0xff84bbff),
-              pair,
-            ),
-            const SizedBox(height: 12),
-            option(
-              Icons.add_to_queue_rounded,
-              'Add your first server',
-              'Use an address for Hermes, RDP, VNC, WebRTC or SSH.',
-              const Color(0xffc7b5ff),
-              add,
-            ),
-            const SizedBox(height: 16),
+            SizedBox(height: wide ? 34 : 20),
+            if (row)
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final tile in tiles) ...[
+                      if (tile != tiles.first) const SizedBox(width: 16),
+                      Expanded(child: tile),
+                    ],
+                  ],
+                ),
+              )
+            else
+              for (final tile in tiles) ...[
+                if (tile != tiles.first) const SizedBox(height: 12),
+                tile,
+              ],
+            SizedBox(height: wide ? 28 : 14),
             Wrap(
               alignment: WrapAlignment.center,
+              spacing: 12,
               children: [
-                if (shortcuts != null)
-                  TextButton.icon(
-                    icon: const Icon(Icons.keyboard_outlined, size: 18),
-                    onPressed: shortcuts,
-                    label: const Text('Keyboard shortcuts'),
-                  ),
                 if (local != null)
-                  TextButton(
+                  TextButton.icon(
+                    icon: const Icon(Icons.cast_rounded, size: 17),
                     onPressed: local,
-                    child: const Text('Local iOS broadcast'),
+                    label: const Text('Local iOS broadcast'),
                   ),
                 TextButton.icon(
                   icon: const Icon(Icons.help_outline_rounded, size: 17),
                   onPressed: setup,
                   label: const Text('What is Agent Screen?'),
                 ),
+                if (shortcuts != null)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: muted),
+                    icon: const Icon(Icons.keyboard_outlined, size: 18),
+                    onPressed: shortcuts,
+                    label: const Text('Keyboard shortcuts'),
+                  ),
               ],
             ),
           ],
@@ -220,7 +294,7 @@ class LibraryShortcuts extends StatelessWidget {
     };
     return AlertDialog(
       insetPadding: const EdgeInsets.all(16),
-      title: const Text('Library shortcuts'),
+      title: const DialogHeading(Icons.keyboard_outlined, 'Library shortcuts'),
       scrollable: true,
       content: SizedBox(
         width: 360,
@@ -263,6 +337,55 @@ class LibraryShortcuts extends StatelessWidget {
           child: const Text('Done'),
         ),
       ],
+    );
+  }
+}
+
+/// Keep hover feedback local to the frame, leaving preview decoding alone.
+class ScreenCard extends StatefulWidget {
+  const ScreenCard({
+    required this.open,
+    required this.expanded,
+    required this.child,
+    super.key,
+  });
+  final bool open, expanded;
+  final Widget child;
+  @override
+  State<ScreenCard> createState() => _ScreenCardState();
+}
+
+class _ScreenCardState extends State<ScreenCard> {
+  bool hovering = false, focused = false;
+  @override
+  Widget build(BuildContext context) {
+    final active = hovering || focused;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (v) => setState(() => focused = v),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => hovering = true),
+        onExit: (_) => setState(() => hovering = false),
+        child: Material(
+          color: active ? raised : panel,
+          shape: outline(
+            widget.expanded ? 21 : 15,
+            focused
+                ? iris
+                : widget.open
+                ? const Color(0xff8274cb)
+                : hovering
+                ? const Color(0xff645d88)
+                : line,
+          ),
+          animationDuration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 140),
+          clipBehavior: Clip.antiAlias,
+          child: widget.child,
+        ),
+      ),
     );
   }
 }

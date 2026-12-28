@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import 'design.dart' as design;
+
 import 'package:flutter/services.dart';
 
-const _mint = Color(0xff70ead1);
 const _ctrl = 0xffe3, _shift = 0xffe1, _alt = 0xffe9, _super = 0xffeb;
 const _baseKeys = {
   'Esc': 0xff1b,
@@ -192,9 +194,9 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
     String? hint,
   }) {
     final foreground = selected
-        ? const Color(0xff0d1822)
+        ? design.bg
         : accent
-        ? _mint
+        ? design.iris
         : Colors.white;
     return Semantics(
       button: true,
@@ -211,11 +213,14 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
           child: Ink(
             decoration: BoxDecoration(
               color: selected
-                  ? _mint
+                  ? design.iris
                   : accent
-                  ? const Color(0xff173335)
-                  : const Color(0xff263344),
-              borderRadius: BorderRadius.circular(8),
+                  ? const Color(0xff373151)
+                  : const Color(0xff2b2e3b),
+              border: Border.all(
+                color: selected ? Colors.transparent : Colors.white10,
+              ),
+              borderRadius: BorderRadius.circular(9),
             ),
             child: Stack(
               fit: StackFit.expand,
@@ -437,7 +442,7 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
         ),
       ),
       child: Material(
-        color: const Color(0xff141e2b),
+        color: design.panel,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -453,10 +458,7 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
                       child: Text(
                         'Hold a modifier to lock  ·  Hold arrows to repeat',
                         maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Color(0xffb3c2d3),
-                        ),
+                        style: TextStyle(fontSize: 12, color: design.muted),
                       ),
                     ),
                   ),
@@ -518,7 +520,7 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
                       height: 44,
                     ),
                     tooltip: expanded ? 'Fewer keys' : 'More keys',
-                    color: _mint,
+                    color: design.iris,
                     icon: Icon(
                       expanded ? Icons.expand_more_rounded : Icons.apps_rounded,
                     ),

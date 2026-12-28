@@ -270,13 +270,34 @@ extension _Options on _ViewerState {
               ),
             );
             final seconds = session.focus.seconds;
+            Widget section(IconData icon, String name) => Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+              child: Row(
+                children: [
+                  Icon(icon, size: 17, color: design.iris),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                        color: design.iris,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
             return ListView(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
               children: [
                 ListTile(
+                  tileColor: design.raised,
+                  shape: design.outline(16),
                   title: Text(
                     widget.server.names[widget.name] ?? widget.name,
-                    style: Theme.of(c).textTheme.titleLarge,
+                    style: design.heading,
                   ),
                   subtitle: Text('${widget.server.label} · ${session.status}'),
                   trailing: IconButton(
@@ -286,6 +307,7 @@ extension _Options on _ViewerState {
                   ),
                 ),
                 if (!widget.server.direct) ...[
+                  section(Icons.mouse_outlined, 'Session control'),
                   SwitchListTile(
                     title: const Text('Auto hand-back'),
                     subtitle: const Text(
@@ -316,6 +338,7 @@ extension _Options on _ViewerState {
                   ),
                   const Divider(),
                 ],
+                section(Icons.aspect_ratio_rounded, 'Display'),
                 zoomSettings((v) => change(() => pad.setZoom(v))),
                 if (mobile)
                   ExpansionTile(
@@ -384,6 +407,8 @@ extension _Options on _ViewerState {
                     prefs?.setBool('${pref}stats', v);
                   }),
                 ),
+                if (!session.viewOnly || mobile)
+                  section(Icons.touch_app_outlined, 'Pointer and scrolling'),
                 if (!session.viewOnly)
                   ListenableBuilder(
                     listenable: widget.server,
@@ -417,7 +442,7 @@ extension _Options on _ViewerState {
                 ],
                 if (session.rfb is PeerStream &&
                     (Platform.isMacOS || Platform.isIOS || pcDesktop)) ...[
-                  const Divider(),
+                  section(Icons.swap_vert_rounded, 'File transfer'),
                   for (final send in [true, false])
                     ListTile(
                       title: Text(send ? 'Send files' : 'Receive a file'),
@@ -430,7 +455,7 @@ extension _Options on _ViewerState {
                     ),
                 ],
                 if (!widget.server.direct) ...[
-                  const Divider(),
+                  section(Icons.swap_vert_rounded, 'Clipboard and files'),
                   if (Platform.isMacOS)
                     SwitchListTile(
                       title: const Text('Sync text clipboard'),

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'design.dart';
 import 'relay.dart';
 
 /// Group as the user types, preserving the selection for edits and backspace.
@@ -119,7 +120,11 @@ class _InvitationState extends State<Invitation> {
       padding: const EdgeInsets.fromLTRB(12, 14, 12, 4),
       margin: const EdgeInsets.symmetric(vertical: 10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: .09),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xff332d54), Color(0xff202337), Color(0xff1a2e36)],
+        ),
         border: Border.all(color: color.withValues(alpha: .25)),
         borderRadius: BorderRadius.circular(16),
       ),
@@ -135,7 +140,7 @@ class _InvitationState extends State<Invitation> {
                 letterSpacing: 2,
                 fontSize: 38,
                 fontWeight: FontWeight.w700,
-                color: color,
+                color: ink,
               ),
             ),
           ),
