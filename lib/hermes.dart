@@ -386,6 +386,9 @@ class Rpc {
               c.completeError(
                 Problem(
                   data['error']['message'] ?? 'Hermes refused this request.',
+                  data['error']['code'] is int
+                      ? data['error']['code'] as int
+                      : null,
                 ),
               );
             } else if (data['result'] is Json) {

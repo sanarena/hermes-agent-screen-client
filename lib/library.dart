@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hermes.dart';
 
+enum ScreenSupport { installed, missing, unsupported, unknown }
+
 class Server extends ChangeNotifier {
   final String label;
   final Uri url;
@@ -22,6 +24,33 @@ class Server extends ChangeNotifier {
       locked = true;
   String? error;
   int lastSync = 0;
+  final _support = <String, ScreenSupport>{};
+  DateTime? _checkedAt;
+  bool _noDisplayApi = false;
+
+  ScreenSupport get screenSupport {
+    if (running.isNotEmpty) return ScreenSupport.installed;
+    if (_noDisplayApi) return ScreenSupport.unsupported;
+    if (_support.containsValue(ScreenSupport.installed)) {
+      return ScreenSupport.installed;
+    }
+    if (_support.isEmpty || _support.containsValue(ScreenSupport.unknown)) {
+      return ScreenSupport.unknown;
+    }
+    return _support.containsValue(ScreenSupport.missing)
+        ? ScreenSupport.missing
+        : ScreenSupport.unsupported;
+  }
+
+  ScreenSupport? unavailable(String name) {
+    if (locked || !fresh || running.contains(name)) return null;
+    if (_noDisplayApi) return ScreenSupport.unsupported;
+    final value = _support[name];
+    return value == ScreenSupport.missing || value == ScreenSupport.unsupported
+        ? value
+        : null;
+  }
+
   late Hermes api;
   Future<Rpc>? _opening;
   Rpc? _gateway;
@@ -114,6 +143,9 @@ class Server extends ChangeNotifier {
   void screenConnected(String name) {
     if (removed || locked || running.contains(name)) return;
     running.add(name);
+    _support.remove(name);
+    _noDisplayApi = false;
+    _checkedAt = null;
     cache();
     notifyListeners();
   }
@@ -159,29 +191,32 @@ class Server extends ChangeNotifier {
     }
   }
 
-  Future<void> _live() async {
+  // The optional plugin lists live displays only. An empty list says
+  // nothing about whether Hermes can start a screen.
+  Future<void> _live(Future<void>? profiles) async {
     final live = await api.live();
-    if (live != null) {
+    if (removed) return;
+    if (live != null && live.isNotEmpty) {
+      _support.clear();
+      _checkedAt = null;
+      _noDisplayApi = false;
       running
         ..clear()
         ..addAll(live);
     } else {
-      if (names.isEmpty) await _profiles();
-      final rpc = await gateway();
-      final queue = names.keys.toList();
-      final found = <String>{};
-      Future<void> worker() async {
-        while (queue.isNotEmpty && !removed) {
-          final name = queue.removeLast();
-          final result = await rpc.call('display.status', name);
-          if (result['running'] == true) found.add(name);
-        }
+      if (profiles != null) {
+        await profiles;
+      } else if (names.isEmpty) {
+        await _profiles();
       }
-
-      await Future.wait(List.generate(3, (_) => worker()));
-      running
-        ..clear()
-        ..addAll(found);
+      if (removed) return;
+      final reuse =
+          live != null &&
+          profiles == null &&
+          running.isEmpty &&
+          _checkedAt != null &&
+          DateTime.now().difference(_checkedAt!) < const Duration(minutes: 2);
+      if (!reuse) await _checkDisplays(discover: live == null);
     }
     lastSync = DateTime.now().millisecondsSinceEpoch;
     fresh = true;
@@ -189,6 +224,65 @@ class Server extends ChangeNotifier {
       cache();
       notifyListeners();
     }
+  }
+
+  Future<void> _checkDisplays({required bool discover}) async {
+    final found = <String>{};
+    final checks = <String, ScreenSupport>{};
+    final queue = names.keys.toList();
+    // Prefer the host's default profile. A sandbox profile may have
+    // different packages, so never infer global absence from one failure.
+    if (queue.remove('default')) queue.add('default');
+    bool noApi = false;
+    if (queue.isNotEmpty) {
+      final rpc = await gateway();
+      bool enough = false;
+      Future<void> worker({bool firstOnly = false}) async {
+        while (queue.isNotEmpty && !removed && !noApi && !enough) {
+          final name = queue.removeLast();
+          final Json status;
+          try {
+            status = await rpc.call('display.status', name);
+          } on Problem catch (e) {
+            if (e.code != -32601 &&
+                !RegExp(
+                  r'method[ -]not[ -]found',
+                  caseSensitive: false,
+                ).hasMatch(e.message)) {
+              rethrow;
+            }
+            noApi = true;
+            return;
+          }
+          if (status['running'] == true) found.add(name);
+          checks[name] = switch (status) {
+            {'running': true} => ScreenSupport.installed,
+            {'supported': false} => ScreenSupport.unsupported,
+            {'installed': false} => ScreenSupport.missing,
+            {'installed': true} => ScreenSupport.installed,
+            _ => ScreenSupport.unknown,
+          };
+          if (!discover && checks[name] == ScreenSupport.installed) {
+            enough = true;
+          }
+          if (firstOnly) return;
+        }
+      }
+
+      if (!discover) await worker(firstOnly: true);
+      if (!enough && !noApi && queue.isNotEmpty) {
+        await Future.wait(List.generate(3, (_) => worker()));
+      }
+    }
+    if (removed) return;
+    running
+      ..clear()
+      ..addAll(found);
+    _support
+      ..clear()
+      ..addAll(checks);
+    _noDisplayApi = noApi;
+    _checkedAt = screenSupport == ScreenSupport.unknown ? null : DateTime.now();
   }
 
   Future<void> refresh({bool full = true}) async {
@@ -200,7 +294,8 @@ class Server extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      await Future.wait([_live(), if (full) _profiles()]);
+      final profiles = full ? _profiles() : null;
+      await Future.wait([_live(profiles), ?profiles]);
       if (_gateway == null || _gateway!.closed) {
         try {
           await gateway();

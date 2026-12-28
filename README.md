@@ -2,6 +2,24 @@
 
 Hermes Screens connects directly to Hermes Agent Screens on macOS and iPhone. The library starts empty. Select **Add your first server**, enter your Hermes Webapp IP or hostname, allow Local Network access and sign in. Use **Add server** or **+** for another HTTPS address. An IP without a port uses 9120. Verify the SHA-256 certificate fingerprint on the host before trusting a new address. If the certificate changes, disconnect the server’s windows, forget the server, and add it again after verifying the new fingerprint.
 
+## Set up Agent Screen
+
+Agent Screen gives each Hermes profile its own remote Linux desktop. You can watch an agent use a browser or other desktop apps, take control, and hand the screen back. Your own desktop stays separate.
+
+1. In Hermes, open your agent, choose **Screen**, then **Install on host**. Review the packages and approve the installation if prompted. For a managed server or container, ask the administrator to provide a desktop-enabled host or image.
+2. Alternatively, run the commands below in a terminal **on the Linux server running Hermes**. The first installs the desktop packages, including TigerVNC and Xfce. The second checks their status.
+
+   ```sh
+   hermes computer-use screen install
+   hermes computer-use screen status
+   ```
+
+3. Refresh the server in Hermes Screens. Choose **All profiles** and select **Start & connect** for the profile you want.
+
+**All servers** keeps idle servers visible alongside running screens. **No screens running** means Agent Screen is installed. **Agent Screen not installed** opens a **How to install** guide with copyable commands. If you see **Screens not supported**, check the server platform and Hermes version. The optional client plugins for previews and file transfer are separate from Agent Screen.
+
+You can reopen the guide from **Session options → Agent Screen setup** or **What is Agent Screen?** on first launch.
+
 ## Connect
 
 - Tap a running screen to take control. **All profiles** also lists screens you can start. **Watch** opens without taking control. A screen already controlled by somebody else opens in watch mode.

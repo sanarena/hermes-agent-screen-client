@@ -11,6 +11,7 @@ import 'previews.dart';
 import 'viewer.dart';
 import 'desktop_switcher.dart';
 import 'switcher.dart';
+import 'screen_setup.dart';
 
 const mint = Color(0xff70ead1),
     muted = Color(0xff9aa9bb),
@@ -234,10 +235,22 @@ class _HomeState extends State<Home> {
     setState(() => releaseRevision++);
   }
 
+  Future<void> setup([Server? server]) async {
+    final refreshServer = await showDialog<bool>(
+      context: context,
+      builder: (_) => ScreenSetup(
+        host: server == null ? null : source(server),
+        unavailable: server?.screenSupport == ScreenSupport.unsupported,
+      ),
+    );
+    if (refreshServer == true && mounted) await server?.refresh();
+  }
+
   Widget actions() => PopupMenuButton<String>(
     tooltip: 'Session options',
     icon: const Icon(Icons.more_vert_rounded, color: muted),
     onSelected: (key) async {
+      if (key == 'setup') await setup();
       if (key == 'release') handBackAll();
       if (key == 'restore') {
         setState(() => restore = !restore);
@@ -273,6 +286,7 @@ class _HomeState extends State<Home> {
         checked: alerts,
         child: const Text('Agent attention alerts'),
       ),
+      const PopupMenuItem(value: 'setup', child: Text('Agent Screen setup')),
       const PopupMenuDivider(),
       const PopupMenuItem(
         value: 'release',
@@ -365,7 +379,7 @@ class _HomeState extends State<Home> {
     bool restoring = false,
   }) async {
     if (s.locked && await signin(s) == null) return;
-    if (!mounted) return;
+    if (!mounted || s.unavailable(name) != null) return;
     if (Platform.isMacOS) {
       try {
         final opened = await windows.invokeMethod<bool>('open', {
@@ -512,7 +526,9 @@ class _HomeState extends State<Home> {
             for (final s in lib.servers) [s],
           ];
     for (final group in groups) {
-      final entries = screens(group);
+      final entries = screens(group)
+          .where((item) => item.server.unavailable(item.name) == null)
+          .toList();
       if (entries.isEmpty) continue;
       final item = entries.firstWhere(hasPreview, orElse: () => entries.first);
       open(item.server, item.name);
@@ -711,14 +727,19 @@ class _HomeState extends State<Home> {
                                 child: const Text('Add your first server'),
                               ),
                             ),
+                            Center(
+                              child: TextButton(
+                                onPressed: () => setup(),
+                                child: const Text('What is Agent Screen?'),
+                              ),
+                            ),
                           ] else ...[
                             SizedBox(height: small ? 16 : 24),
                             searchBar(width < 750),
                             if (lib.servers.length > 1) organization(),
                             if (merging) ...[
                               for (final s in lib.servers)
-                                if (s.locked || s.error != null || s.temporary)
-                                  notice(s, small),
+                                ...serverNotices(s, small),
                               ...results(
                                 screens(lib.servers),
                                 columns,
@@ -1051,13 +1072,124 @@ class _HomeState extends State<Home> {
         ],
       ),
       const SizedBox(height: 6),
-      if (s.locked || s.error != null || s.temporary) notice(s, small),
+      ...serverNotices(s, small),
       ...results(
         screens([s]),
         columns,
         empty: !s.locked && !s.loading && s.error == null,
       ),
     ];
+  }
+
+  List<Widget> serverNotices(Server s, bool small) => [
+    if (s.locked || s.error != null || s.temporary) notice(s, small),
+    if (!s.locked && s.error == null && s.running.isEmpty) screenNotice(s),
+  ];
+
+  Widget screenNotice(Server s) {
+    final checking = !s.fresh && s.loading;
+    final support = s.fresh ? s.screenSupport : ScreenSupport.unknown;
+    final idle = support == ScreenSupport.installed;
+    final showProfiles =
+        idle &&
+        s.names.isNotEmpty &&
+        (!all || favorites || search.text.isNotEmpty);
+    final (icon, title, detail) = switch (support) {
+      ScreenSupport.installed => (
+        Icons.power_settings_new_rounded,
+        'No screens running',
+        'Agent Screen is installed. Choose a profile to start a screen.',
+      ),
+      ScreenSupport.missing => (
+        Icons.download_outlined,
+        'Agent Screen not installed',
+        'Give each agent its own remote desktop on this server.',
+      ),
+      ScreenSupport.unsupported => (
+        Icons.desktop_access_disabled_outlined,
+        'Screens not supported',
+        'Check your Hermes version and server platform.',
+      ),
+      ScreenSupport.unknown => (
+        Icons.info_outline,
+        checking ? 'Checking screen support…' : 'Screen support unknown',
+        checking
+            ? null
+            : s.names.isEmpty
+            ? 'No profiles available to check.'
+            : 'Hermes did not report installation status.',
+      ),
+    };
+    final color = idle
+        ? mint
+        : support == ScreenSupport.unknown
+        ? muted
+        : const Color(0xfff6b57d);
+    return Container(
+      key: ValueKey(('screenNotice', s)),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(14, 14, 6, 14),
+      decoration: BoxDecoration(
+        color: panel,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: line),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 23, color: color),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (merging) ...[
+                  Text(source(s), style: caption.copyWith(color: color)),
+                  const SizedBox(height: 3),
+                ],
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (detail != null) ...[
+                  const SizedBox(height: 4),
+                  Text(detail, style: caption),
+                ],
+                if (showProfiles || (!idle && !checking))
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 40),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: showProfiles
+                        ? () => setState(() {
+                            search.clear();
+                            favorites = false;
+                            all = true;
+                          })
+                        : () => setup(s),
+                    child: Text(
+                      showProfiles
+                          ? 'Show all profiles'
+                          : support == ScreenSupport.missing
+                          ? 'How to install'
+                          : 'Setup guide',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Refresh ${source(s)}',
+            onPressed: s.loading ? null : () => s.refresh(),
+            icon: const Icon(Icons.refresh_rounded, color: muted, size: 20),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget notice(Server s, bool small) => Container(
@@ -1125,15 +1257,13 @@ class _HomeState extends State<Home> {
     final tiles = names.where(hasPreview).toList();
     final compact = names.where((item) => !hasPreview(item)).toList();
     return [
-      if (names.isEmpty && empty)
+      if (names.isEmpty && empty && (search.text.isNotEmpty || favorites))
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: Text(
             search.text.isNotEmpty
                 ? 'No matching profiles.'
-                : favorites
-                ? 'Star a screen to keep it here.'
-                : 'No screens running. Choose All profiles to start one.',
+                : 'Star a screen to keep it here.',
             style: caption,
           ),
         ),
@@ -1189,7 +1319,12 @@ class _HomeState extends State<Home> {
             : muted,
       ),
     );
-    final status = s.locked || !s.fresh
+    final unavailable = s.unavailable(n);
+    final status = unavailable == ScreenSupport.missing
+        ? 'Not installed'
+        : unavailable == ScreenSupport.unsupported
+        ? 'Not supported'
+        : s.locked || !s.fresh
         ? 'Cached'
         : s.api.waiting.contains(n)
         ? 'Needs help'
@@ -1214,7 +1349,7 @@ class _HomeState extends State<Home> {
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => open(s, n),
+        onTap: unavailable == null ? () => open(s, n) : null,
         hoverColor: mint.withValues(alpha: .06),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1323,7 +1458,9 @@ class _HomeState extends State<Home> {
                           ),
                         ),
                       const SizedBox(width: 3),
-                      if (expanded || !narrow)
+                      if (unavailable != null)
+                        const Icon(Icons.block_outlined, size: 18, color: muted)
+                      else if (expanded || !narrow)
                         FilledButton(
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(
