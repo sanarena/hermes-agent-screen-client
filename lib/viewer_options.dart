@@ -148,6 +148,90 @@ extension _Options on _ViewerState {
     }
   }
 
+  Future<void> zoomMenu() async {
+    releaseKeys();
+    if (typing) redraw(() => typing = false);
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: StatefulBuilder(
+            builder: (c, rebuild) => zoomSettings((value) {
+              redraw(() => pad.setZoom(value));
+              rebuild(() {});
+            }),
+          ),
+        ),
+      ),
+    );
+    if (mounted && widget.selected) focus.requestFocus();
+  }
+
+  Widget zoomSettings(ValueChanged<double> zoom) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Zoom  ${(pad.zoom * 100).round()}%',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => zoom(1),
+              child: const Text('Fit screen'),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            IconButton(
+              tooltip: 'Zoom out',
+              onPressed: pad.zoom <= 1 ? null : () => zoom(pad.zoom - .25),
+              icon: const Icon(Icons.remove_rounded),
+            ),
+            Expanded(
+              child: Slider(
+                value: pad.zoom,
+                min: 1,
+                max: Trackpad.maxZoom,
+                divisions: 40,
+                semanticFormatterCallback: (value) =>
+                    '${(value * 100).round()}%',
+                onChanged: zoom,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Zoom in',
+              onPressed: pad.zoom >= Trackpad.maxZoom
+                  ? null
+                  : () => zoom(pad.zoom + .25),
+              icon: const Icon(Icons.add_rounded),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final v in [1.5, 2.0, 3.0, 4.0])
+              TextButton(
+                onPressed: () => zoom(v),
+                child: Text('${(v * 100).round()}%'),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
+
   Future<void> options() async {
     releaseKeys();
     if (typing) redraw(() => typing = false);
@@ -196,6 +280,7 @@ extension _Options on _ViewerState {
                   ),
                   subtitle: Text('${widget.server.label} · ${session.status}'),
                   trailing: IconButton(
+                    tooltip: "Close settings",
                     onPressed: () => Navigator.pop(c),
                     icon: const Icon(Icons.close),
                   ),
@@ -231,6 +316,48 @@ extension _Options on _ViewerState {
                   ),
                   const Divider(),
                 ],
+                zoomSettings((v) => change(() => pad.setZoom(v))),
+                if (mobile)
+                  ExpansionTile(
+                    leading: const Icon(Icons.touch_app_outlined),
+                    title: const Text('Touchpad gestures'),
+                    children: [
+                      for (final entry in [
+                        (
+                          'Slide one finger',
+                          'Move the pointer. The zoomed screen follows it.',
+                        ),
+                        if (!session.viewOnly) ...[
+                          (
+                            'Tap with one finger',
+                            widget.server.swapsButtons(widget.name)
+                                ? 'Right-click'
+                                : 'Left-click',
+                          ),
+                          (
+                            'Tap with two fingers',
+                            widget.server.swapsButtons(widget.name)
+                                ? 'Left-click'
+                                : 'Right-click',
+                          ),
+                          (
+                            'Slide two fingers',
+                            'Scroll vertically or horizontally.',
+                          ),
+                          ('Hold and move', 'Drag an item or select text.'),
+                        ],
+                        (
+                          'Pinch',
+                          'Zoom in or out. Hold the zoom button for precise controls.',
+                        ),
+                      ])
+                        ListTile(
+                          dense: true,
+                          title: Text(entry.$1),
+                          subtitle: Text(entry.$2),
+                        ),
+                    ],
+                  ),
                 ListTile(
                   title: const Text('Streaming'),
                   subtitle: DropdownButton<StreamMode>(

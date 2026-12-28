@@ -98,6 +98,7 @@ class PeerHost extends ChangeNotifier {
   String? code, notice;
   int _failures = 0;
   Timer? _expiry;
+  DateTime? expires;
   bool _disposed = false, _busy = false, _writing = false;
   bool get busy => _busy;
   bool get running => _server != null;
@@ -316,13 +317,16 @@ class PeerHost extends ChangeNotifier {
     code = newPairCode();
     _failures = 0;
     _expiry?.cancel();
-    _expiry = Timer(const Duration(minutes: 10), cancelInvite);
+    const lifetime = Duration(minutes: 10);
+    expires = DateTime.now().add(lifetime);
+    _expiry = Timer(lifetime, cancelInvite);
     _relay?.publish(code);
     _update();
   }
 
   void cancelInvite() {
     code = null;
+    expires = null;
     _expiry?.cancel();
     _relay?.publish(null);
     _update();

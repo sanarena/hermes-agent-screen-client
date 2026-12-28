@@ -8,7 +8,7 @@ Hosting starts only when you choose **Start hosting**. No Hermes server or user 
 
 ### Get help over the internet
 
-1. On the device that needs help, select the screen sharing icon. Choose **Host this Mac**, **Host this computer** or **Share this phone**. On a computer, turn on **Allow remote control** only if you want your helper to use the mouse, keyboard and clipboard and request files.
+1. On the device that needs help, use the welcome screen or the sharing icon in the library. Choose **Host this Mac**, **Host this computer** or **Share this phone**. On a computer, turn on **Allow remote control** only if you want your helper to use the mouse, keyboard and clipboard and request files.
 2. Keep **Allow remote support** enabled. Choose **Start hosting** and approve the operating system prompt. On Windows and Linux select a display. On Wayland choose a single monitor in the system dialog.
 3. **Pair permanently** starts checked. Uncheck it for one connection. Read the new eight-character code aloud to someone you trust. Never give it to an unexpected caller.
 4. The helper chooses **Enter a code** in the library or **Add server → Enter a code**, types the code and chooses **Connect**. Spaces, the hyphen and capitalization are optional. A code can be redeemed once within ten minutes. Five incorrect submissions to the host cancel the invitation.
@@ -135,7 +135,9 @@ You can reopen the guide from **Session options → Agent Screen setup** or **Wh
 
 - Tap a running screen to take control. **All profiles** also lists screens you can start. **Watch** opens without taking control. A screen already controlled by somebody else opens in watch mode.
 - With multiple hosts, **All servers** is the default. Choose **By server** for separate sections and server settings. The choice is saved on this device. The combined view includes the server on each card. Favorites, search and the Running, All profiles and Starred filters work in either layout.
-- On Mac, use **⌘K** to search and Return to open the first result. Each server and profile pair opens in a separate window. Selecting it again focuses that window.
+- Search by name, address or protocol. Combine terms to narrow the results. **Reset filters** clears a search and returns to the default view. Right-click a card for actions, or hold a compact row on a touch screen.
+- **Sort screens** remembers the order you choose. **Recently opened** uses local history for up to 60 screens. Choose **Clear recent history** to erase the order without removing your connections. The confirmation offers **Undo**.
+- Press **F1** for library shortcuts. Use **Ctrl+K** or **Ctrl+F** to search, **Enter** to open the first available result and **Esc** to leave search. **Ctrl+J** opens code entry, **Ctrl+N** adds a server and **Ctrl+R** refreshes. Use **Command** instead of **Ctrl** on Mac. Each Mac server and profile pair opens in a separate window. Selecting it again focuses that window.
 - **Screen switcher** is enabled by default on Mac and iPhone. Use the carousel button in the top toolbar to hide or restore it. The setting is saved on each device. Click or tap a thumbnail or name to switch. Scroll the strip horizontally to see more. The highlighted tab is the current screen.
 - On Mac the strip brings the selected window forward and restores minimized windows. The grid button opens the library. Each window generates a tiny preview from its existing stream at most once every three seconds, only when new frames arrive. Windows share these previews in memory.
 - On iPhone the grid button opens the library without closing your screens. When the strip is hidden, the grid moves to the top toolbar. Hidden screens keep their connections and stop requesting frames until selected.
@@ -143,6 +145,8 @@ You can reopen the guide from **Session options → Agent Screen setup** or **Wh
 - The library immediately displays cached profile names, favorites and the most recent screen list. It refreshes in the background. Session cookies use Apple Keychain. Saved passwords and device previews stay outside the library database.
 
 ## Sessions and shortcuts
+
+Tap **Zoom or fit** to toggle zoom. Hold or right-click it to set a percentage or fit the whole screen. **Screen settings** also includes zoom controls and a touchpad guide on phones. Android Back dismisses the keyboard or restores hidden controls first, then returns to the library while keeping the session open. Use **×** to disconnect.
 
 Use **Screen settings** in a viewer to change the auto hand-back delay from 5 to 120 seconds or turn it off for that server and profile. The countdown starts on loss of focus. Return during the grace period to keep control. Return later and the client immediately asks to resume if the same screen is still available and the lease has stayed with the agent. Selecting a thumbnail respects a manual hand-back. Choosing Connect or Return in the library explicitly asks for control, even if a Watch window is already open. Another viewer taking control cancels automatic return. When the plugin is unavailable, the client checks the screen and ownership again before asking the gateway to resume. On iPhone, switching apps requests background time. iOS can shorten the delay or suspend the app. Check the indicator when you return.
 

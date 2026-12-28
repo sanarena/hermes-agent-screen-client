@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'hermes.dart';
 import 'peer_host.dart';
 import 'peer_signal.dart';
-import 'relay.dart';
+import 'pairing_widgets.dart';
 
 class HostingBar extends StatelessWidget {
   const HostingBar(this.host, this.open, {super.key});
@@ -129,7 +129,8 @@ class _HostPanelState extends State<HostPanel> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: host,
     builder: (_, _) => AlertDialog(
-      title: Text(host.running ? 'Hosting · WebRTC' : hostTitle),
+      insetPadding: const EdgeInsets.all(16),
+      title: Text(host.running ? 'Sharing your screen' : hostTitle),
       scrollable: true,
       content: SizedBox(
         width: 420,
@@ -258,39 +259,33 @@ class _HostPanelState extends State<HostPanel> {
                 )
               else if (host.code case final code?) ...[
                 const SizedBox(height: 12),
-                const Text('Your pairing code'),
-                Container(
-                  margin: const EdgeInsets.symmetric(vertical: 10),
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 14,
-                    horizontal: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primary
-                        .withValues(alpha: .10),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  alignment: Alignment.center,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: SelectableText(
-                      displayCode(code),
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        letterSpacing: 2,
-                        fontSize: 36,
-                        fontWeight: FontWeight.w700,
-                        color: Theme.of(context).colorScheme.primary,
+                Row(
+                  children: [
+                    Icon(
+                      host.online ? Icons.public : Icons.lan_outlined,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        host.online
+                            ? 'Ready for remote support'
+                            : host.remoteEnabled
+                            ? 'Connecting to the relay…'
+                            : 'Local network only',
                       ),
                     ),
-                  ),
+                  ],
                 ),
+                if (host.expires case final expires?)
+                  Invitation(code, expires, key: ValueKey(code)),
                 Text(
                   host.online
-                      ? 'Ask your helper to choose “Enter a code”. This code works once within 10 minutes.'
-                      : host.remoteEnabled
-                      ? 'Connecting to the relay… Local sharing is still available on a private network.'
-                      : 'Local only · use the address below with this code.',
+                      ? 'Only share this code with someone you trust. Ask them to choose “Enter a code”.'
+                      : host.endpoint.startsWith('127.0.0.1:')
+                      ? 'Waiting for an internet connection. Keep this window open.'
+                      : 'For local access, use the address below with this code.',
                 ),
               ] else if (host.devices.isEmpty)
                 const Text(
@@ -326,6 +321,7 @@ class _HostPanelState extends State<HostPanel> {
                   title: const Text('Local connection'),
                   children: [
                     SelectableText(host.endpoint),
+                    CopyValue(host.endpoint, 'Copy address'),
                     const Text('SHA-256 fingerprint'),
                     SelectableText(
                       host.pin.replaceAllMapped(

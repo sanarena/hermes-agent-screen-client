@@ -490,6 +490,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         focus.requestFocus();
       } else {
         releaseKeys();
+        typing = false;
         focus.unfocus();
         ticker.stop();
         _lastFrame = null;
@@ -1016,9 +1017,21 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         ? '16 bit'
         : '24 bit';
     return PopScope(
-      canPop: false,
+      // Offstage tabs share a route. Only the visible one handles Back.
+      canPop: !widget.selected,
       onPopInvokedWithResult: (popped, result) {
-        if (!popped) close();
+        if (popped || !widget.selected || leaving) return;
+        if (typing) {
+          releaseKeys();
+          setState(() => typing = false);
+          focus.requestFocus();
+        } else if (hidden) {
+          setState(() => hidden = false);
+        } else if (widget.library != null) {
+          widget.library!();
+        } else {
+          close();
+        }
       },
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -1030,7 +1043,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
               children: [
                 Column(
                   children: [
-                    if (!hidden)
+                    if (!hidden || !s.active)
                       ColoredBox(
                         color: const Color(0xff141e2b),
                         child: Row(
@@ -1049,7 +1062,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                     ),
                                   ),
                                   Text(
-                                    '${widget.server.label}  ${s.display}',
+                                    widget.server.direct
+                                        ? s.display
+                                        : '${widget.server.label}  ${s.display}',
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       color: Colors.white60,
@@ -1108,14 +1123,16 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 Icons.keyboard_alt_outlined,
                                 typeText,
                               ),
-                            button(
-                              'Zoom or fit',
-                              Icons.zoom_in_map_rounded,
-                              () {
-                                setState(
+                            GestureDetector(
+                              onLongPress: zoomMenu,
+                              onSecondaryTap: zoomMenu,
+                              child: button(
+                                'Zoom or fit',
+                                Icons.zoom_in_map_rounded,
+                                () => setState(
                                   () => pad.setZoom(pad.zoom > 1 ? 1 : 2.25),
-                                );
-                              },
+                                ),
+                              ),
                             ),
                             button(
                               'Screen settings',
@@ -1157,14 +1174,43 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                           : s.failure ?? s.state,
                                       textAlign: TextAlign.center,
                                     ),
-                                    if (s.failure != null && !leaving)
-                                      TextButton(
-                                        onPressed: () => s.connect(
-                                          start: true,
-                                          automatic: !widget.watch,
-                                        ),
-                                        child: const Text('Retry connection'),
+                                    if (!leaving) ...[
+                                      const SizedBox(height: 12),
+                                      Wrap(
+                                        alignment: WrapAlignment.center,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        spacing: 10,
+                                        children: [
+                                          if (s.failure != null)
+                                            FilledButton.icon(
+                                              icon: const Icon(
+                                                Icons.refresh_rounded,
+                                                size: 18,
+                                              ),
+                                              onPressed: () => s.connect(
+                                                start: true,
+                                                automatic: !widget.watch,
+                                              ),
+                                              label: const Text(
+                                                'Retry connection',
+                                              ),
+                                            ),
+                                          if (s.failure == null)
+                                            TextButton(
+                                              onPressed: close,
+                                              child: const Text('Cancel'),
+                                            )
+                                          else if (widget.library != null)
+                                            TextButton(
+                                              onPressed: widget.library,
+                                              child: const Text(
+                                                'Back to library',
+                                              ),
+                                            ),
+                                        ],
                                       ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -1303,7 +1349,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       ),
                     ),
                   ),
-                if (hidden)
+                if (hidden && s.active)
                   Positioned(
                     top: 8,
                     right: 8,

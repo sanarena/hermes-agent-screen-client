@@ -299,134 +299,149 @@ class _SshViewerState extends State<SshViewer> {
   );
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: const Color(0xff101823),
-    body: SafeArea(
-      child: Column(
-        children: [
-          Row(
-            children: [
-              IconButton(
-                tooltip: 'Library',
-                onPressed: widget.library,
-                icon: const Icon(Icons.grid_view_rounded),
-              ),
-              Expanded(
-                child: Text(
-                  widget.server.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (!files && shell != null) ...[
+  Widget build(BuildContext context) => PopScope(
+    canPop: !widget.selected,
+    onPopInvokedWithResult: (popped, result) {
+      if (popped || !widget.selected || closing) return;
+      if (files) {
+        setState(() => files = false);
+      } else if (mobile && focus.hasFocus) {
+        focus.unfocus();
+      } else {
+        widget.library();
+      }
+    },
+    child: Scaffold(
+      backgroundColor: const Color(0xff101823),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Row(
+              children: [
                 IconButton(
-                  tooltip: 'Copy selection',
-                  onPressed: copy,
-                  icon: const Icon(Icons.copy_rounded, size: 19),
+                  tooltip: 'Library',
+                  onPressed: widget.library,
+                  icon: const Icon(Icons.grid_view_rounded),
                 ),
-                IconButton(
-                  tooltip: 'Paste',
-                  onPressed: paste,
-                  icon: const Icon(Icons.paste_rounded, size: 19),
-                ),
-              ],
-              if (Platform.isIOS || Platform.isMacOS)
-                IconButton(
-                  tooltip: files ? 'Terminal' : 'SFTP files',
-                  onPressed: connection == null || connecting
-                      ? null
-                      : () {
-                          focus.unfocus();
-                          setState(() {
-                            files = !files;
-                            hasOpenedFiles = true;
-                            ctrl = alt = false;
-                          });
-                          if (!files && !mobile) focus.requestFocus();
-                        },
-                  icon: Icon(
-                    files ? Icons.terminal_rounded : Icons.folder_open_rounded,
-                    color: _accent,
+                Expanded(
+                  child: Text(
+                    widget.server.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
-              IconButton(
-                tooltip: 'Toggle switcher',
-                onPressed: widget.toggleSwitcher,
-                icon: Icon(
-                  Icons.view_carousel_outlined,
-                  color: widget.showSwitcher ? _accent : null,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Disconnect',
-                onPressed: close,
-                icon: const Icon(Icons.close),
-              ),
-            ],
-          ),
-          if (connecting) const LinearProgressIndicator(),
-          if (issue != null && !files)
-            ListTile(
-              title: Text(issue!),
-              trailing: TextButton(
-                onPressed: () {
-                  if (connection == null) {
-                    connect();
-                  } else {
-                    setState(() {
-                      connecting = true;
-                      issue = null;
-                    });
-                    openShell(connection!);
-                  }
-                },
-                child: const Text('Reconnect'),
-              ),
-            ),
-          Expanded(
-            child: IndexedStack(
-              index: files ? 1 : 0,
-              children: [
-                Column(
-                  children: [
-                    Expanded(
-                      child: TerminalView(
-                        terminal,
-                        controller: selection,
-                        focusNode: focus,
-                        readOnly: shell == null,
-                        backgroundOpacity: .42,
-                        textStyle: TerminalStyle(fontSize: mobile ? 12 : 14),
-                        onKeyEvent: (node, event) {
-                          if (event is KeyDownEvent &&
-                              HardwareKeyboard.instance.isMetaPressed) {
-                            if (event.logicalKey == LogicalKeyboardKey.keyC) {
-                              copy();
-                              return KeyEventResult.handled;
-                            }
-                            if (event.logicalKey == LogicalKeyboardKey.keyV) {
-                              paste();
-                              return KeyEventResult.handled;
-                            }
-                          }
-                          return KeyEventResult.ignored;
-                        },
-                        onSecondaryTapDown: (_, _) =>
-                            selection.selection == null ? paste() : copy(),
-                      ),
+                if (!files && shell != null) ...[
+                  IconButton(
+                    tooltip: 'Copy selection',
+                    onPressed: copy,
+                    icon: const Icon(Icons.copy_rounded, size: 19),
+                  ),
+                  IconButton(
+                    tooltip: 'Paste',
+                    onPressed: paste,
+                    icon: const Icon(Icons.paste_rounded, size: 19),
+                  ),
+                ],
+                if (Platform.isIOS || Platform.isMacOS)
+                  IconButton(
+                    tooltip: files ? 'Terminal' : 'SFTP files',
+                    onPressed: connection == null || connecting
+                        ? null
+                        : () {
+                            focus.unfocus();
+                            setState(() {
+                              files = !files;
+                              hasOpenedFiles = true;
+                              ctrl = alt = false;
+                            });
+                            if (!files && !mobile) focus.requestFocus();
+                          },
+                    icon: Icon(
+                      files
+                          ? Icons.terminal_rounded
+                          : Icons.folder_open_rounded,
+                      color: _accent,
                     ),
-                    if (mobile && shell != null) terminalKeys(),
-                  ],
+                  ),
+                IconButton(
+                  tooltip: 'Toggle switcher',
+                  onPressed: widget.toggleSwitcher,
+                  icon: Icon(
+                    Icons.view_carousel_outlined,
+                    color: widget.showSwitcher ? _accent : null,
+                  ),
                 ),
-                if (connection != null && (files || hasOpenedFiles))
-                  _Files(connection!, key: ObjectKey(connection))
-                else
-                  const SizedBox.shrink(),
+                IconButton(
+                  tooltip: 'Disconnect',
+                  onPressed: close,
+                  icon: const Icon(Icons.close),
+                ),
               ],
             ),
-          ),
-        ],
+            if (connecting) const LinearProgressIndicator(),
+            if (issue != null && !files)
+              ListTile(
+                title: Text(issue!),
+                trailing: TextButton(
+                  onPressed: () {
+                    if (connection == null) {
+                      connect();
+                    } else {
+                      setState(() {
+                        connecting = true;
+                        issue = null;
+                      });
+                      openShell(connection!);
+                    }
+                  },
+                  child: const Text('Reconnect'),
+                ),
+              ),
+            Expanded(
+              child: IndexedStack(
+                index: files ? 1 : 0,
+                children: [
+                  Column(
+                    children: [
+                      Expanded(
+                        child: TerminalView(
+                          terminal,
+                          controller: selection,
+                          focusNode: focus,
+                          readOnly: shell == null,
+                          backgroundOpacity: .42,
+                          textStyle: TerminalStyle(fontSize: mobile ? 12 : 14),
+                          onKeyEvent: (node, event) {
+                            if (event is KeyDownEvent &&
+                                HardwareKeyboard.instance.isMetaPressed) {
+                              if (event.logicalKey == LogicalKeyboardKey.keyC) {
+                                copy();
+                                return KeyEventResult.handled;
+                              }
+                              if (event.logicalKey == LogicalKeyboardKey.keyV) {
+                                paste();
+                                return KeyEventResult.handled;
+                              }
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          onSecondaryTapDown: (_, _) =>
+                              selection.selection == null ? paste() : copy(),
+                        ),
+                      ),
+                      if (mobile && shell != null) terminalKeys(),
+                    ],
+                  ),
+                  if (connection != null && (files || hasOpenedFiles))
+                    _Files(connection!, key: ObjectKey(connection))
+                  else
+                    const SizedBox.shrink(),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );

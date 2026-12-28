@@ -120,6 +120,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   }
 
   private static func publishStrip() {
+    library?.windows.invokeMethod("openScreens", arguments: tabOrder)
     let state = stripState()
     for window in children.values {
       if !previews || !enabled { window.still = nil }

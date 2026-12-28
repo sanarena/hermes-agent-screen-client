@@ -7,6 +7,7 @@ import 'host_panel.dart';
 import 'peer_host.dart';
 import 'peer_signal.dart';
 import 'relay.dart';
+import 'pairing_widgets.dart';
 import 'ssh_viewer.dart';
 import 'transfers.dart' show fileBridge;
 import 'vnc_transport.dart';
@@ -20,6 +21,7 @@ import 'direct.dart';
 import 'rdp.dart';
 import 'phone_share.dart';
 import 'library.dart';
+import 'library_tools.dart';
 import 'previews.dart';
 import 'viewer.dart';
 import 'desktop_switcher.dart';
@@ -205,7 +207,15 @@ class _HomeState extends State<Home> {
         }
       }
       if (call.method == 'favorite') quick(call.arguments);
-      if (call.method == 'search') focus.requestFocus();
+      if (call.method == 'openScreens' && mounted) {
+        final ids = List<String>.from(call.arguments);
+        setState(() {
+          nativeOpen
+            ..clear()
+            ..addAll(ids);
+        });
+      }
+      if (call.method == 'search') find();
       if (call.method == 'visibility') visibility(call.arguments as bool);
     });
     try {
@@ -343,14 +353,21 @@ class _HomeState extends State<Home> {
     if (refreshServer == true && mounted) await server?.refresh();
   }
 
+  void shortcuts() => showDialog<void>(
+    context: context,
+    builder: (_) => LibraryShortcuts(apple: Platform.isMacOS || Platform.isIOS),
+  );
+
   Widget actions() => PopupMenuButton<String>(
     tooltip: 'Session options',
     icon: const Icon(Icons.more_vert_rounded, color: muted),
     onSelected: (key) async {
+      if (key == 'pair') await byCode();
       if (key == 'manage') await manageConnections();
       if (key == 'share') await sharePhone();
       if (key == 'host') openHost();
       if (key == 'setup') await setup();
+      if (key == 'shortcuts') shortcuts();
       if (key == 'release') handBackAll();
       if (key == 'restore') {
         setState(() => restore = !restore);
@@ -376,22 +393,30 @@ class _HomeState extends State<Home> {
       }
     },
     itemBuilder: (_) => [
+      const PopupMenuItem(value: 'pair', child: Text('Enter a code')),
       if (lib.servers.isNotEmpty)
         const PopupMenuItem(value: 'manage', child: Text('Edit connections')),
-      CheckedPopupMenuItem(
-        value: 'restore',
-        checked: restore,
-        child: const Text('Reopen screens in Watch'),
-      ),
-      CheckedPopupMenuItem(
-        value: 'alerts',
-        checked: alerts,
-        child: const Text('Agent attention alerts'),
-      ),
+      if (native)
+        CheckedPopupMenuItem(
+          value: 'restore',
+          checked: restore,
+          child: const Text('Reopen screens in Watch'),
+        ),
+      if (native)
+        CheckedPopupMenuItem(
+          value: 'alerts',
+          checked: alerts,
+          child: const Text('Agent attention alerts'),
+        ),
       if (canHostDesktop && activeShare == null)
         PopupMenuItem(value: 'host', child: Text(hostTitle)),
       if (Platform.isIOS && activeShare == null && !phoneSharing)
         const PopupMenuItem(value: 'share', child: Text('Local iOS broadcast')),
+      if (!phoneHost)
+        const PopupMenuItem(
+          value: 'shortcuts',
+          child: Text('Keyboard shortcuts'),
+        ),
       const PopupMenuItem(value: 'setup', child: Text('Agent Screen setup')),
       const PopupMenuDivider(),
       const PopupMenuItem(
@@ -431,6 +456,90 @@ class _HomeState extends State<Home> {
   final search = TextEditingController();
   final focus = FocusNode();
   bool all = false, favorites = false;
+  final scroll = ScrollController();
+  bool reloading = false;
+  late LibraryOrder order =
+      LibraryOrder.values
+          .where((o) => o.name == lib.prefs.getString('libraryOrder'))
+          .firstOrNull ??
+      LibraryOrder.suggested;
+  late final recent =
+      lib.prefs.getStringList('libraryRecent')?.toList() ?? <String>[];
+  final nativeOpen = <String>{};
+  final opening = <String>{};
+  String screenId(Server server, String name) => '${server.key}/$name';
+  String historyId(Server server, String name) =>
+      digest(screenId(server, name));
+  void remember(Server server, String name) {
+    final id = historyId(server, name);
+    if (recent.firstOrNull == id) return;
+    recent
+      ..remove(id)
+      ..insert(0, id);
+    if (recent.length > 60) recent.removeRange(60, recent.length);
+    lib.prefs.setStringList('libraryRecent', recent);
+    if (mounted && order == LibraryOrder.recent) setState(() {});
+  }
+
+  void top() {
+    if (scroll.hasClients && scroll.offset > 0) scroll.jumpTo(0);
+  }
+
+  void resetFilters() {
+    top();
+    setState(() {
+      search.clear();
+      favorites = false;
+      all = false;
+    });
+  }
+
+  void find() {
+    if (lib.servers.isEmpty) return;
+    top();
+    focus.requestFocus();
+    search.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: search.text.length,
+    );
+  }
+
+  Widget sortMenu() => LibrarySort(
+    order,
+    (value) {
+      top();
+      setState(() => order = value);
+      lib.prefs.setString('libraryOrder', value.name);
+    },
+    recent.isEmpty
+        ? null
+        : () {
+            final previous = recent.toList();
+            setState(recent.clear);
+            lib.prefs.remove('libraryRecent');
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: const Text('Recent history cleared.'),
+                  action: SnackBarAction(
+                    label: 'Undo',
+                    onPressed: () {
+                      if (!mounted) return;
+                      setState(() {
+                        recent.addAll(
+                          previous
+                              .where((id) => !recent.contains(id))
+                              .take(60 - recent.length),
+                        );
+                      });
+                      lib.prefs.setStringList('libraryRecent', recent);
+                    },
+                  ),
+                ),
+              );
+          },
+  );
   late final Timer timer;
   late final AppLifecycleListener life;
   @override
@@ -478,6 +587,7 @@ class _HomeState extends State<Home> {
     timer.cancel();
     life.dispose();
     focus.dispose();
+    scroll.dispose();
     search.dispose();
     super.dispose();
   }
@@ -520,6 +630,21 @@ class _HomeState extends State<Home> {
     String name, {
     bool watch = false,
     bool restoring = false,
+  }) async {
+    final id = screenId(s, name);
+    if (!opening.add(id)) return;
+    try {
+      await openOnce(s, name, watch: watch, restoring: restoring);
+    } finally {
+      opening.remove(id);
+    }
+  }
+
+  Future<void> openOnce(
+    Server s,
+    String name, {
+    required bool watch,
+    required bool restoring,
   }) async {
     if (s.locked && s.restoringPassword != null) {
       await s.restoringPassword;
@@ -589,6 +714,7 @@ class _HomeState extends State<Home> {
           'watch': watch,
         });
         if (opened == true) {
+          if (!restoring) remember(s, name);
           if (s.device?.kind.viewOnly == true) {
             s.device!.password = null;
             s.locked = true;
@@ -615,6 +741,7 @@ class _HomeState extends State<Home> {
       setState(() {});
       return;
     }
+    remember(s, name);
     showTab(tab);
   }
 
@@ -719,12 +846,25 @@ class _HomeState extends State<Home> {
           ),
         ) ==
         true) {
+      if (!mounted || s.removed) return;
+      for (final name in {...s.names.keys, ...s.running}) {
+        recent.remove(historyId(s, name));
+      }
+      lib.prefs.setStringList('libraryRecent', recent);
       lib.remove(s);
     }
   }
 
   List<String> visible(Server s) {
     final q = search.text.trim().toLowerCase();
+    final words = q.split(RegExp(r'\s+'));
+    final kind = s.device?.kind;
+    final address = relayId(s.url) != null
+        ? 'relay remote support'
+        : s.url.authority;
+    final details =
+        '${s.label} $address ${kind?.label ?? "Hermes"} ${kind?.name ?? ""} ${s.url.scheme}'
+            .toLowerCase();
     final names =
         {
               ...s.running,
@@ -733,9 +873,9 @@ class _HomeState extends State<Home> {
             .where(
               (n) =>
                   (!favorites || s.stars.contains(n)) &&
-                  '$n ${s.names[n]} ${s.label} ${s.url.authority}'
-                      .toLowerCase()
-                      .contains(q),
+                  words.every(
+                    '$n ${s.names[n] ?? ""} $details'.toLowerCase().contains,
+                  ),
             )
             .toList();
     int rank(String n) =>
@@ -760,7 +900,13 @@ class _HomeState extends State<Home> {
       for (final server in servers)
         for (final name in visible(server)) (server: server, name: name),
     ];
-    if (merging) {
+    if (merging || order != LibraryOrder.suggested) {
+      final ranks = {for (var i = 0; i < recent.length; i++) recent[i]: i};
+      final recencies = <_Screen, int>{};
+      int recency(_Screen e) => recencies.putIfAbsent(
+        e,
+        () => ranks[historyId(e.server, e.name)] ?? 61,
+      );
       String label(_Screen item) =>
           (item.server.names[item.name] ?? item.name).toLowerCase();
       int priority(_Screen item) =>
@@ -768,7 +914,14 @@ class _HomeState extends State<Home> {
           (item.server.locked ? 2 : 0) +
           (item.server.stars.contains(item.name) ? 0 : 1);
       list.sort((a, b) {
-        final rank = priority(a).compareTo(priority(b));
+        final rank = switch (order) {
+          LibraryOrder.suggested => priority(a).compareTo(priority(b)),
+          LibraryOrder.recent => recency(a).compareTo(recency(b)),
+          LibraryOrder.name => 0,
+          LibraryOrder.server => source(
+            a.server,
+          ).toLowerCase().compareTo(source(b.server).toLowerCase()),
+        };
         if (rank != 0) return rank;
         final name = label(a).compareTo(label(b));
         if (name != 0) return name;
@@ -784,18 +937,30 @@ class _HomeState extends State<Home> {
       showPreviews &&
       (item.server.direct ||
           (!item.server.locked && item.server.running.contains(item.name)));
+  List<Server> get orderedServers {
+    final servers = lib.servers.toList();
+    if (order == LibraryOrder.server) {
+      servers.sort(
+        (a, b) => source(a).toLowerCase().compareTo(source(b).toLowerCase()),
+      );
+    }
+    return servers;
+  }
+
   void first() {
     final groups = merging
         ? [lib.servers]
         : [
-            for (final s in lib.servers) [s],
+            for (final s in orderedServers) [s],
           ];
     for (final group in groups) {
       final entries = screens(group)
           .where((item) => item.server.unavailable(item.name) == null)
           .toList();
       if (entries.isEmpty) continue;
-      final item = entries.firstWhere(hasPreview, orElse: () => entries.first);
+      final item = order == LibraryOrder.suggested
+          ? entries.firstWhere(hasPreview, orElse: () => entries.first)
+          : entries.first;
       open(item.server, item.name);
       return;
     }
@@ -816,7 +981,10 @@ class _HomeState extends State<Home> {
             tab,
             tab.server.names[tab.profile] ?? tab.profile,
             tab.server.device?.kind.label ?? source(tab.server),
-            () => showTab(tab),
+            () {
+              remember(tab.server, tab.profile);
+              showTab(tab);
+            },
             status: tab.status,
             preview: !showPreviews
                 ? null
@@ -967,8 +1135,16 @@ class _HomeState extends State<Home> {
   int revision = 0;
   late bool showPreviews = lib.prefs.getBool('showPreviews') ?? true;
   Future<void> reload() async {
-    setState(() => revision++);
-    await refresh();
+    if (reloading || !mounted) return;
+    setState(() {
+      revision++;
+      reloading = true;
+    });
+    try {
+      await refresh();
+    } finally {
+      if (mounted) setState(() => reloading = false);
+    }
   }
 
   void togglePreviews() {
@@ -987,130 +1163,115 @@ class _HomeState extends State<Home> {
 
   Widget libraryView(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final small = width < 640;
+    final small = width < 750;
     final margin = small ? 16.0 : 32.0;
     final available = width.clamp(0, 1280) - 2 * margin;
     final columns = (available / 288).floor().clamp(1, 4);
-    return CallbackShortcuts(
-      bindings: {
-        for (final meta in [false, true])
-          SingleActivator(LogicalKeyboardKey.keyK, meta: meta, control: !meta):
-              focus.requestFocus,
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          search.clear();
-          focus.unfocus();
-          setState(() {});
-        },
+    return PopScope(
+      canPop: viewing || (search.text.isEmpty && !favorites && !all),
+      onPopInvokedWithResult: (popped, result) {
+        if (popped || viewing) return;
+        focus.unfocus();
+        if (search.text.isNotEmpty) {
+          setState(search.clear);
+        } else {
+          resetFilters();
+        }
       },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          body: DecoratedBox(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xff112130), bg, bg],
-                stops: [0, .48, 1],
+      child: CallbackShortcuts(
+        bindings: {
+          for (final meta in [false, true]) ...{
+            for (final key in [
+              LogicalKeyboardKey.keyK,
+              LogicalKeyboardKey.keyF,
+            ])
+              SingleActivator(key, meta: meta, control: !meta): find,
+            SingleActivator(
+              LogicalKeyboardKey.keyN,
+              meta: meta,
+              control: !meta,
+            ): () =>
+                signin(),
+            SingleActivator(
+              LogicalKeyboardKey.keyR,
+              meta: meta,
+              control: !meta,
+            ): reload,
+            SingleActivator(
+              LogicalKeyboardKey.keyJ,
+              meta: meta,
+              control: !meta,
+            ): byCode,
+          },
+          const SingleActivator(LogicalKeyboardKey.f1): shortcuts,
+          const SingleActivator(LogicalKeyboardKey.f5): reload,
+          const SingleActivator(LogicalKeyboardKey.escape): () {
+            if (search.text.isEmpty && !focus.hasFocus) resetFilters();
+            search.clear();
+            focus.unfocus();
+            setState(() {});
+          },
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            body: DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xff112130), bg, bg],
+                  stops: [0, .48, 1],
+                ),
               ),
-            ),
-            child: SafeArea(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1280),
-                  child: ListenableBuilder(
-                    listenable: lib,
-                    builder: (context, _) => RefreshIndicator(
-                      onRefresh: reload,
-                      child: ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: EdgeInsets.fromLTRB(
-                          margin,
-                          small ? 14 : 28,
-                          margin,
-                          32,
-                        ),
-                        children: [
-                          header(small),
-                          if (lib.servers.isEmpty) ...[
-                            const SizedBox(height: 72),
-                            const Icon(
-                              Icons.devices_rounded,
-                              size: 54,
-                              color: mint,
-                            ),
-                            const SizedBox(height: 18),
-                            const Text(
-                              'Connect to a screen',
-                              style: heading,
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 8),
-                            const Text(
-                              'Add a device by IP or hostname, or connect to a Hermes Webapp.',
-                              textAlign: TextAlign.center,
-                              style: caption,
-                            ),
-                            const SizedBox(height: 20),
-                            Center(
-                              child: FilledButton(
-                                onPressed: signin,
-                                child: const Text('Add your first server'),
+              child: SafeArea(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1280),
+                    child: ListenableBuilder(
+                      listenable: lib,
+                      builder: (context, _) => RefreshIndicator(
+                        onRefresh: reload,
+                        child: ListView(
+                          controller: scroll,
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(
+                            margin,
+                            small ? 14 : 28,
+                            margin,
+                            32,
+                          ),
+                          children: [
+                            header(small),
+                            if (lib.servers.isEmpty) ...[
+                              LibraryStart(
+                                shortcuts: phoneHost ? null : shortcuts,
+                                add: signin,
+                                pair: byCode,
+                                share: canHostDesktop && activeShare == null
+                                    ? openHost
+                                    : null,
+                                shareLabel: hostService.running
+                                    ? 'Manage sharing'
+                                    : hostTitle,
+                                setup: () => setup(),
+                                local:
+                                    Platform.isIOS &&
+                                        activeShare == null &&
+                                        !phoneSharing
+                                    ? sharePhone
+                                    : null,
                               ),
-                            ),
-                            Center(
-                              child: TextButton.icon(
-                                onPressed: byCode,
-                                icon: const Icon(Icons.pin_outlined),
-                                label: const Text('Enter a code'),
-                              ),
-                            ),
-                            if (canHostDesktop && activeShare == null)
-                              Center(
-                                child: TextButton.icon(
-                                  onPressed: openHost,
-                                  icon: const Icon(Icons.screen_share_outlined),
-                                  label: Text(hostTitle),
-                                ),
-                              ),
-                            if (Platform.isIOS &&
-                                activeShare == null &&
-                                !phoneSharing)
-                              Center(
-                                child: TextButton.icon(
-                                  onPressed: sharePhone,
-                                  icon: const Icon(Icons.screen_share_outlined),
-                                  label: const Text('Local iOS broadcast'),
-                                ),
-                              ),
-                            Center(
-                              child: TextButton(
-                                onPressed: () => setup(),
-                                child: const Text('What is Agent Screen?'),
-                              ),
-                            ),
-                          ] else ...[
-                            SizedBox(height: small ? 16 : 24),
-                            searchBar(width < 750),
-                            if (lib.servers.length > 1) organization(),
-                            if (merging) ...[
-                              for (final s in lib.servers)
-                                ...serverNotices(s, small),
-                              ...results(
-                                screens(lib.servers),
-                                columns,
-                                empty: lib.servers.any(
-                                  (s) =>
-                                      !s.locked &&
-                                      !s.loading &&
-                                      s.error == null,
-                                ),
-                              ),
-                            ] else
-                              for (final server in lib.servers)
-                                ...group(server, columns, small),
+                            ] else ...[
+                              SizedBox(height: small ? 16 : 24),
+                              searchBar(width < 750),
+                              if (lib.servers.length > 1) organization(),
+                              ...libraryResults(columns, small),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -1121,6 +1282,68 @@ class _HomeState extends State<Home> {
         ),
       ),
     );
+  }
+
+  List<Widget> libraryResults(int columns, bool small) {
+    final filtering = search.text.trim().isNotEmpty || favorites;
+    final found = screens(lib.servers);
+    if (filtering && found.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 30),
+          child: Column(
+            children: [
+              Icon(
+                favorites
+                    ? Icons.star_outline_rounded
+                    : Icons.search_off_rounded,
+                size: 36,
+                color: muted,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                search.text.trim().isEmpty
+                    ? 'No starred screens yet'
+                    : favorites
+                    ? 'No matching starred screens'
+                    : 'No matching screens',
+                style: heading,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                search.text.trim().isEmpty
+                    ? 'Use the star on a screen to keep it here.'
+                    : 'Try another name, address or protocol.',
+                textAlign: TextAlign.center,
+                style: caption,
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: resetFilters,
+                child: const Text('Reset filters'),
+              ),
+            ],
+          ),
+        ),
+      ];
+    }
+    final groups = <Server, List<_Screen>>{};
+    for (final item in found) {
+      (groups[item.server] ??= []).add(item);
+    }
+    final servers = orderedServers.where(
+      (s) => !filtering || groups.containsKey(s),
+    );
+    if (merging) {
+      return [
+        for (final s in servers) ...serverNotices(s, small),
+        ...results(found, columns),
+      ];
+    }
+    return [
+      for (final s in servers) ...group(s, columns, small, groups[s] ?? []),
+    ];
   }
 
   Widget header(bool small) {
@@ -1164,9 +1387,11 @@ class _HomeState extends State<Home> {
                 const SizedBox(height: 2),
                 Text(
                   [
-                    if (total > 0) '$total running',
+                    if (total > 0 && (!small || servers > 1)) '$total running',
                     '$servers ${servers == 1 ? "server" : "servers"}',
                   ].join('  ·  '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: caption,
                 ),
               ],
@@ -1181,7 +1406,8 @@ class _HomeState extends State<Home> {
           ),
         if (canHostDesktop &&
             activeShare == null &&
-            (!small || servers > 0 && MediaQuery.sizeOf(context).width >= 380))
+            servers > 0 &&
+            (!small || MediaQuery.sizeOf(context).width >= 380))
           IconButton(
             tooltip: hostTitle,
             onPressed: openHost,
@@ -1203,23 +1429,27 @@ class _HomeState extends State<Home> {
             ),
           IconButton(
             tooltip: 'Refresh',
-            onPressed: reload,
-            icon: const Icon(Icons.refresh_rounded, size: 22, color: muted),
+            onPressed: reloading ? null : reload,
+            icon: reloading
+                ? const Icon(Icons.hourglass_top_rounded, size: 20, color: mint)
+                : const Icon(Icons.refresh_rounded, size: 22, color: muted),
           ),
         ],
-        SizedBox(width: small ? 3 : 12),
-        if (small)
-          IconButton.filled(
-            tooltip: 'Add server',
-            onPressed: signin,
-            icon: const Icon(Icons.add),
-          )
-        else
-          FilledButton.icon(
-            onPressed: signin,
-            icon: const Icon(Icons.add, size: 19),
-            label: const Text('Add server'),
-          ),
+        if (servers > 0) ...[
+          SizedBox(width: small ? 3 : 12),
+          if (small)
+            IconButton.filled(
+              tooltip: 'Add server',
+              onPressed: signin,
+              icon: const Icon(Icons.add),
+            )
+          else
+            FilledButton.icon(
+              onPressed: signin,
+              icon: const Icon(Icons.add, size: 19),
+              label: const Text('Add server'),
+            ),
+        ],
       ],
     );
   }
@@ -1228,7 +1458,12 @@ class _HomeState extends State<Home> {
     final field = TextField(
       controller: search,
       focusNode: focus,
-      onChanged: (_) => setState(() {}),
+      textInputAction: TextInputAction.search,
+      autocorrect: false,
+      onChanged: (_) {
+        top();
+        setState(() {});
+      },
       onSubmitted: (_) => first(),
       style: const TextStyle(fontSize: 15),
       decoration: InputDecoration(
@@ -1237,13 +1472,16 @@ class _HomeState extends State<Home> {
         contentPadding: const EdgeInsets.symmetric(vertical: 15),
         prefixIcon: const Icon(Icons.search_rounded, color: muted, size: 21),
         hintStyle: const TextStyle(fontSize: 14, color: muted),
-        hintText: 'Find a screen or profile',
+        hintText: stack
+            ? 'Find a screen or device'
+            : 'Search name, address or protocol',
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: line),
         ),
         suffixIcon: search.text.isNotEmpty
             ? IconButton(
+                tooltip: 'Clear search',
                 icon: const Icon(Icons.close, size: 18),
                 onPressed: () {
                   search.clear();
@@ -1255,11 +1493,14 @@ class _HomeState extends State<Home> {
             : null,
       ),
     );
+    final hasHermes = lib.servers.any((s) => !s.direct);
     final current = favorites
         ? 'Starred'
-        : all
+        : all && hasHermes
         ? 'All profiles'
-        : 'Running';
+        : hasHermes
+        ? 'Running'
+        : 'Devices';
     final filters = Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
@@ -1270,7 +1511,10 @@ class _HomeState extends State<Home> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final choice in ['Running', 'All profiles', 'Starred'])
+          for (final choice in [
+            if (hasHermes) ...['Running', 'All profiles'] else 'Devices',
+            'Starred',
+          ])
             TextButton(
               style: TextButton.styleFrom(
                 foregroundColor: current == choice ? mint : muted,
@@ -1282,9 +1526,11 @@ class _HomeState extends State<Home> {
                 ),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 minimumSize: const Size(0, 36),
-                padding: EdgeInsets.symmetric(horizontal: stack ? 11 : 17),
+                padding: EdgeInsets.symmetric(horizontal: stack ? 8 : 16),
               ),
               onPressed: () => setState(() {
+                top();
+                focus.unfocus();
                 favorites = choice == 'Starred';
                 all = choice == 'All profiles';
               }),
@@ -1305,6 +1551,7 @@ class _HomeState extends State<Home> {
           Expanded(child: field),
           const SizedBox(width: 18),
           filters,
+          sortMenu(),
         ],
       );
     }
@@ -1320,7 +1567,8 @@ class _HomeState extends State<Home> {
                 child: FittedBox(fit: BoxFit.scaleDown, child: filters),
               ),
             ),
-            if (MediaQuery.sizeOf(context).width < 640)
+            sortMenu(),
+            if (MediaQuery.sizeOf(context).width < 750)
               IconButton(
                 tooltip: showPreviews ? 'Hide previews' : 'Show previews',
                 icon: Icon(
@@ -1375,7 +1623,7 @@ class _HomeState extends State<Home> {
     ),
   );
 
-  List<Widget> group(Server s, int columns, bool small) {
+  List<Widget> group(Server s, int columns, bool small, List<_Screen> entries) {
     final hasLive = s.fresh && !s.locked;
     return [
       SizedBox(
@@ -1451,11 +1699,7 @@ class _HomeState extends State<Home> {
       ),
       const SizedBox(height: 6),
       ...serverNotices(s, small),
-      ...results(
-        screens([s]),
-        columns,
-        empty: !s.locked && !s.loading && s.error == null,
-      ),
+      ...results(entries, columns),
     ];
   }
 
@@ -1630,24 +1874,28 @@ class _HomeState extends State<Home> {
     ),
   );
 
-  List<Widget> results(
-    List<_Screen> names,
-    int columns, {
-    required bool empty,
-  }) {
+  List<Widget> results(List<_Screen> names, int columns) {
+    if (order != LibraryOrder.suggested && names.isNotEmpty) {
+      // Keep ordered lists in visual reading order, including compact SSH and stopped profiles.
+      final blocks = <Widget>[];
+      for (int start = 0; start < names.length;) {
+        final expanded = hasPreview(names[start]);
+        var end = start + 1;
+        while (end < names.length && hasPreview(names[end]) == expanded) {
+          end++;
+        }
+        blocks.addAll(rows(names.sublist(start, end), columns));
+        start = end;
+      }
+      return blocks;
+    }
+    return rows(names, columns);
+  }
+
+  List<Widget> rows(List<_Screen> names, int columns) {
     final tiles = names.where(hasPreview).toList();
     final compact = names.where((item) => !hasPreview(item)).toList();
     return [
-      if (names.isEmpty && empty && (search.text.isNotEmpty || favorites))
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Text(
-            search.text.isNotEmpty
-                ? 'No matching profiles.'
-                : 'Star a screen to keep it here.',
-            style: caption,
-          ),
-        ),
       for (int start = 0; start < tiles.length; start += columns)
         Padding(
           key: ValueKey((tiles[start], 'grid')),
@@ -1680,7 +1928,7 @@ class _HomeState extends State<Home> {
     final starred = s.stars.contains(n);
     final title = s.names[n] ?? n;
     final tab = tabs.where((t) => t.server == s && t.profile == n).firstOrNull;
-    final opened = tab != null;
+    final opened = tab != null || nativeOpen.contains(screenId(s, n));
     final star = IconButton(
       tooltip: starred ? 'Unstar' : 'Star',
       onPressed: () => s.star(n),
@@ -1702,6 +1950,154 @@ class _HomeState extends State<Home> {
       ),
     );
     final kind = s.device?.kind;
+    final unavailable = s.unavailable(n);
+    Future<void> handle(String action) async {
+      if (!mounted || s.removed) return;
+      switch (action) {
+        case 'connect':
+          await open(s, n);
+        case 'copy':
+          try {
+            await Clipboard.setData(
+              ClipboardData(
+                text: s.url.scheme == 'wss' ? s.endpoint : s.url.authority,
+              ),
+            );
+            if (mounted) {
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('Address copied.'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+            }
+          } catch (_) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Could not copy the address.')),
+              );
+            }
+          }
+        case 'refresh':
+          if (s.locked) {
+            await s.prepare();
+          } else {
+            await s.refresh();
+          }
+
+        case 'swap':
+          final value = !s.swapsButtons(n);
+          s.setSwapButtons(n, value);
+          if (widget.trackWindow) {
+            await windows.invokeMethod<void>('swapButtons', {
+              'id': '${s.key}/$n',
+              'value': value,
+            });
+          }
+        case 'remember':
+          final password = s.device?.password;
+          if (password == null || kind == null || kind.viewOnly) return;
+          final remember = !s.remembersPassword;
+          String result;
+          try {
+            await s.unlockDevice(password, remember: remember);
+            result = s.remembersPassword
+                ? 'Password saved securely.'
+                : remember
+                ? 'Secure storage unavailable. Password kept until quit.'
+                : 'Saved password deleted. Available until you quit.';
+          } on Problem catch (error) {
+            result = error.message;
+          }
+          if (mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(result)));
+          }
+        case 'edit':
+          await edit(s);
+        case 'remove':
+          forget(s);
+        case 'watch':
+          open(s, n, watch: true);
+        case 'star':
+          s.star(n);
+      }
+    }
+
+    List<PopupMenuEntry<String>> items({bool contextMenu = false}) => [
+      if (contextMenu && unavailable == null && kind?.viewOnly != true)
+        PopupMenuItem(
+          value: 'connect',
+          child: Text(
+            opened
+                ? 'Return to screen'
+                : s.locked && !s.direct
+                ? 'Sign in'
+                : 'Connect',
+          ),
+        ),
+      if (!opened &&
+              (contextMenu || !expanded && kind != null) &&
+              kind?.viewOnly != true &&
+              !s.ssh &&
+              (s.direct || running && !s.locked) ||
+          contextMenu && kind?.viewOnly == true)
+        const PopupMenuItem(value: 'watch', child: Text('Watch')),
+      if (contextMenu || !expanded && kind != null)
+        PopupMenuItem(value: 'star', child: Text(starred ? 'Unstar' : 'Star')),
+      if (kind?.viewOnly != true && !s.ssh)
+        CheckedPopupMenuItem(
+          value: 'swap',
+          checked: s.swapsButtons(n),
+          child: const Text('Swap left and right mouse buttons'),
+        ),
+      if (kind != null &&
+          !kind.viewOnly &&
+          !s.locked &&
+          s.device?.password != null)
+        CheckedPopupMenuItem(
+          value: 'remember',
+          checked: s.remembersPassword,
+          child: Text(
+            s.ssh
+                ? 'Remember credentials'
+                : kind == DeviceKind.rdp
+                ? 'Remember password'
+                : kind == DeviceKind.rtc
+                ? 'Remember pairing'
+                : 'Remember VNC password',
+          ),
+        ),
+      const PopupMenuDivider(),
+      if (relayId(s.url) == null)
+        const PopupMenuItem(value: 'copy', child: Text('Copy address')),
+      if (!s.direct)
+        const PopupMenuItem(value: 'refresh', child: Text('Refresh server')),
+      const PopupMenuItem(value: 'edit', child: Text('Edit connection')),
+      PopupMenuItem(
+        value: 'remove',
+        child: Text(
+          s.direct ? 'Forget device' : 'Forget server',
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      ),
+    ];
+    Future<void> contextMenu(Offset position) async {
+      final overlay =
+          Overlay.of(context).context.findRenderObject()! as RenderBox;
+      final choice = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromRect(
+          overlay.globalToLocal(position) & Size.zero,
+          Offset.zero & overlay.size,
+        ),
+        items: items(contextMenu: true),
+      );
+      if (choice != null) await handle(choice);
+    }
+
     final options = PopupMenuButton<String>(
       tooltip: kind == null ? 'Screen options' : 'Device options',
       icon: const Icon(Icons.more_horiz_rounded),
@@ -1713,84 +2109,9 @@ class _HomeState extends State<Home> {
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             )
           : null,
-      onSelected: (action) async {
-        switch (action) {
-          case 'swap':
-            final value = !s.swapsButtons(n);
-            s.setSwapButtons(n, value);
-            if (widget.trackWindow) {
-              await windows.invokeMethod<void>('swapButtons', {
-                'id': '${s.key}/$n',
-                'value': value,
-              });
-            }
-          case 'remember':
-            final password = s.device?.password;
-            if (password == null || kind == null || kind.viewOnly) return;
-            final remember = !s.remembersPassword;
-            String result;
-            try {
-              await s.unlockDevice(password, remember: remember);
-              result = s.remembersPassword
-                  ? 'Password saved securely.'
-                  : remember
-                  ? 'Secure storage unavailable. Password kept until quit.'
-                  : 'Saved password deleted. Available until you quit.';
-            } on Problem catch (error) {
-              result = error.message;
-            }
-            if (mounted) {
-              ScaffoldMessenger.of(context)
-                  .showSnackBar(SnackBar(content: Text(result)));
-            }
-          case 'edit':
-            await edit(s);
-          case 'remove':
-            forget(s);
-          case 'watch':
-            open(s, n, watch: true);
-          case 'star':
-            s.star(n);
-        }
-      },
-      itemBuilder: (_) => [
-        if (!expanded && kind != null && !kind.viewOnly && !s.ssh)
-          const PopupMenuItem(value: 'watch', child: Text('Watch')),
-        if (!expanded && kind != null)
-          PopupMenuItem(
-            value: 'star',
-            child: Text(starred ? 'Unstar' : 'Star'),
-          ),
-        if (kind?.viewOnly != true && !s.ssh)
-          CheckedPopupMenuItem(
-            value: 'swap',
-            checked: s.swapsButtons(n),
-            child: const Text('Swap left and right mouse buttons'),
-          ),
-        if (kind != null &&
-            !kind.viewOnly &&
-            !s.locked &&
-            s.device?.password != null)
-          CheckedPopupMenuItem(
-            value: 'remember',
-            checked: s.remembersPassword,
-            child: Text(
-              s.ssh
-                  ? 'Remember credentials'
-                  : kind == DeviceKind.rdp
-                  ? 'Remember password'
-                  : kind == DeviceKind.rtc
-                  ? 'Remember pairing'
-                  : 'Remember VNC password',
-            ),
-          ),
-        if (kind != null)
-          const PopupMenuItem(value: 'edit', child: Text('Edit connection')),
-        if (kind != null)
-          const PopupMenuItem(value: 'remove', child: Text('Forget device')),
-      ],
+      onSelected: handle,
+      itemBuilder: (_) => items(),
     );
-    final unavailable = s.unavailable(n);
     final status = kind != null
         ? [
             s.ssh
@@ -1840,214 +2161,232 @@ class _HomeState extends State<Home> {
         side: const BorderSide(color: line),
       ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: unavailable == null ? () => open(s, n) : null,
-        hoverColor: mint.withValues(alpha: .06),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (expanded)
-              AspectRatio(
-                aspectRatio: 1.6,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RepaintBoundary(
-                      child: PreviewSurface(
-                        s,
-                        n,
-                        previews,
-                        revision,
-                        key: ValueKey((s, n, s.direct ? s.previewId : null)),
-                        fallback: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            CustomPaint(painter: Waves(s.direct ? s.label : n)),
-                            if (kind != null)
-                              Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      switch (kind) {
-                                        DeviceKind.ios =>
-                                          Icons.phone_iphone_rounded,
-                                        DeviceKind.android =>
-                                          Icons.phone_android_rounded,
-                                        DeviceKind.mac =>
-                                          Icons.desktop_mac_rounded,
-                                        _ => Icons.desktop_windows_rounded,
-                                      },
-                                      size: 32,
-                                      color: mint,
-                                    ),
-                                    const SizedBox(height: 8),
-                                    const Text(
-                                      'Connect to see a preview',
-                                      style: caption,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Positioned(top: 8, left: 8, child: options),
-                    Positioned(top: 8, right: 8, child: star),
-                  ],
-                ),
-              ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                14,
-                expanded ? 12 : 9,
-                10,
-                expanded ? 12 : 9,
-              ),
-              child: LayoutBuilder(
-                builder: (_, box) {
-                  // Compact Hermes rows keep both the star and the card menu.
-                  final narrow =
-                      box.maxWidth < (!expanded && kind == null ? 454 : 345);
-                  return Row(
+      child: Builder(
+        builder: (cardContext) => InkWell(
+          onSecondaryTapUp: (details) => contextMenu(details.globalPosition),
+          onLongPress: !expanded
+              ? () {
+                  final box = cardContext.findRenderObject()! as RenderBox;
+                  contextMenu(box.localToGlobal(box.size.center(Offset.zero)));
+                }
+              : null,
+          onTap: unavailable == null ? () => open(s, n) : null,
+          hoverColor: mint.withValues(alpha: .06),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (expanded)
+                AspectRatio(
+                  aspectRatio: 1.6,
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      if (!expanded && !narrow) ...[
-                        Icon(
-                          s.ssh
-                              ? Icons.terminal_rounded
-                              : running || s.direct
-                              ? Icons.desktop_windows_outlined
-                              : Icons.power_settings_new_rounded,
-                          color: running ? mint : muted,
-                          size: 21,
-                        ),
-                        const SizedBox(width: 12),
-                      ],
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              style: TextStyle(
-                                fontSize: expanded ? 16 : 15,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: -.2,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                if (!s.direct) ...[
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      color:
-                                          s.fresh && s.api.waiting.contains(n)
-                                          ? Colors.amber
-                                          : running && s.fresh && !s.locked
-                                          ? mint
-                                          : muted,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                ],
-                                Expanded(
-                                  child: Text(
-                                    [
-                                      if (merging && !s.direct) source(s),
-                                      status,
-                                      if (!s.direct && title != n) n,
-                                    ].join(' · '),
-                                    style: const TextStyle(
-                                      color: muted,
-                                      fontSize: 12,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (s.direct && s.temporary)
-                              const Text(
-                                'Password kept until quit',
-                                style: caption,
-                              ),
-                          ],
-                        ),
-                      ),
-                      if (!expanded && kind == null) star,
-                      if (!expanded) options,
-                      if (!opened &&
-                          (kind != null
-                              ? expanded && !kind.viewOnly && !s.ssh
-                              : running && !s.locked))
-                        IconButton(
-                          tooltip: 'Watch',
-                          onPressed: () => open(s, n, watch: true),
-                          icon: const Icon(
-                            Icons.visibility_outlined,
-                            size: 19,
-                            color: muted,
-                          ),
-                        ),
-                      const SizedBox(width: 3),
-                      if (unavailable != null)
-                        const Icon(Icons.block_outlined, size: 18, color: muted)
-                      else if (expanded || !narrow)
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 13,
-                              vertical: 10,
-                            ),
-                            minimumSize: const Size(0, 38),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            backgroundColor: expanded
-                                ? mint
-                                : const Color(0xff223e47),
-                            foregroundColor: expanded ? bg : mint,
-                          ),
-                          onPressed: () => open(s, n),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
+                      RepaintBoundary(
+                        child: PreviewSurface(
+                          s,
+                          n,
+                          previews,
+                          revision,
+                          key: ValueKey((s, n, s.direct ? s.previewId : null)),
+                          fallback: Stack(
+                            fit: StackFit.expand,
                             children: [
-                              Text(
-                                action,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 13,
-                                ),
+                              CustomPaint(
+                                painter: Waves(s.direct ? s.label : n),
                               ),
-                              if (!narrow) ...[
-                                const SizedBox(width: 6),
-                                const Icon(Icons.north_east_rounded, size: 15),
-                              ],
+                              if (kind != null)
+                                Center(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        switch (kind) {
+                                          DeviceKind.ios =>
+                                            Icons.phone_iphone_rounded,
+                                          DeviceKind.android =>
+                                            Icons.phone_android_rounded,
+                                          DeviceKind.mac =>
+                                            Icons.desktop_mac_rounded,
+                                          _ => Icons.desktop_windows_rounded,
+                                        },
+                                        size: 32,
+                                        color: mint,
+                                      ),
+                                      const SizedBox(height: 8),
+                                      const Text(
+                                        'Connect to see a preview',
+                                        style: caption,
+                                      ),
+                                    ],
+                                  ),
+                                ),
                             ],
                           ),
-                        )
-                      else
-                        IconButton(
-                          tooltip: action,
-                          onPressed: () => open(s, n),
-                          icon: const Icon(
-                            Icons.north_east_rounded,
-                            size: 19,
-                            color: mint,
+                        ),
+                      ),
+                      Positioned(top: 8, left: 8, child: options),
+                      Positioned(top: 8, right: 8, child: star),
+                    ],
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  14,
+                  expanded ? 12 : 9,
+                  10,
+                  expanded ? 12 : 9,
+                ),
+                child: LayoutBuilder(
+                  builder: (_, box) {
+                    // Compact Hermes rows keep both the star and the card menu.
+                    final narrow =
+                        box.maxWidth < (!expanded && kind == null ? 454 : 345);
+                    return Row(
+                      children: [
+                        if (!expanded && !narrow) ...[
+                          Icon(
+                            s.ssh
+                                ? Icons.terminal_rounded
+                                : running || s.direct
+                                ? Icons.desktop_windows_outlined
+                                : Icons.power_settings_new_rounded,
+                            color: running ? mint : muted,
+                            size: 21,
+                          ),
+                          const SizedBox(width: 12),
+                        ],
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                style: TextStyle(
+                                  fontSize: expanded ? 16 : 15,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: -.2,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  if (!s.direct) ...[
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color:
+                                            s.fresh && s.api.waiting.contains(n)
+                                            ? Colors.amber
+                                            : running && s.fresh && !s.locked
+                                            ? mint
+                                            : muted,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
+                                  Expanded(
+                                    child: Text(
+                                      [
+                                        if (merging && !s.direct) source(s),
+                                        status,
+                                        if (!s.direct && title != n) n,
+                                      ].join(' · '),
+                                      style: const TextStyle(
+                                        color: muted,
+                                        fontSize: 12,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (s.direct && s.temporary)
+                                const Text(
+                                  'Password kept until quit',
+                                  style: caption,
+                                ),
+                            ],
                           ),
                         ),
-                    ],
-                  );
-                },
+                        if (!expanded && kind == null) star,
+                        if (!expanded) options,
+                        if (!opened &&
+                            (kind != null
+                                ? expanded && !kind.viewOnly && !s.ssh
+                                : running && !s.locked))
+                          IconButton(
+                            tooltip: 'Watch',
+                            onPressed: () => open(s, n, watch: true),
+                            icon: const Icon(
+                              Icons.visibility_outlined,
+                              size: 19,
+                              color: muted,
+                            ),
+                          ),
+                        const SizedBox(width: 3),
+                        if (unavailable != null)
+                          const Icon(
+                            Icons.block_outlined,
+                            size: 18,
+                            color: muted,
+                          )
+                        else if (expanded || !narrow)
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 13,
+                                vertical: 10,
+                              ),
+                              minimumSize: const Size(0, 38),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              backgroundColor: expanded
+                                  ? mint
+                                  : const Color(0xff223e47),
+                              foregroundColor: expanded ? bg : mint,
+                            ),
+                            onPressed: () => open(s, n),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  action,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                if (!narrow) ...[
+                                  const SizedBox(width: 6),
+                                  const Icon(
+                                    Icons.north_east_rounded,
+                                    size: 15,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          )
+                        else
+                          IconButton(
+                            tooltip: action,
+                            onPressed: () => open(s, n),
+                            icon: const Icon(
+                              Icons.north_east_rounded,
+                              size: 19,
+                              color: mint,
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2442,6 +2781,7 @@ class _LoginState extends State<Login> {
   Widget build(BuildContext context) {
     final initial = widget.server == null && pin == null;
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       title: Text(
         editing
             ? 'Edit connection'
@@ -2650,6 +2990,8 @@ class _LoginState extends State<Login> {
                 ],
                 TextField(
                   autofocus: initial,
+                  textInputAction: TextInputAction.next,
+                  enableSuggestions: false,
                   autocorrect: false,
                   controller: host,
                   onChanged: editing || vnc
@@ -2794,6 +3136,10 @@ class _LoginState extends State<Login> {
                     autofocus: !initial && !editing && pin == null,
                     enabled: !busy,
                     obscureText: !reveal,
+                    inputFormatters: peer ? const [CodeFormatter()] : null,
+                    textCapitalization: peer
+                        ? TextCapitalization.characters
+                        : TextCapitalization.none,
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
@@ -2976,6 +3322,29 @@ class _RemotePairState extends State<RemotePair> {
     super.dispose();
   }
 
+  Future<void> paste() async {
+    try {
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      if (!mounted || busy) return;
+      if (!validCode(text)) {
+        setState(
+          () => error = 'Copy just the eight characters shown on the host.',
+        );
+        return;
+      }
+      final value = displayCode(normalizeCode(text));
+      code.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+      setState(() => error = null);
+    } catch (_) {
+      if (mounted) {
+        setState(() => error = 'Paste is unavailable. Type the code instead.');
+      }
+    }
+  }
+
   Future<void> submit() async {
     if (busy) return;
     setState(() {
@@ -2992,6 +3361,13 @@ class _RemotePairState extends State<RemotePair> {
       }
       if (widget.active) {
         throw const Problem('Disconnect the viewer before pairing again.');
+      }
+      if (!validCode(code.text)) {
+        throw Problem(
+          normalizeCode(code.text).length == 8
+              ? 'Check the code. It never uses I, O, 0 or 1.'
+              : 'Enter all eight characters shown on the host.',
+        );
       }
       final record = await findRemote(code.text);
       if (!mounted) return;
@@ -3044,6 +3420,7 @@ class _RemotePairState extends State<RemotePair> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
     title: Text(widget.editing ? 'Edit remote screen' : 'Enter a code'),
     scrollable: true,
     content: SizedBox(
@@ -3052,12 +3429,20 @@ class _RemotePairState extends State<RemotePair> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Ask the person sharing their screen for the eight characters shown in Hermes Screens.',
+          Text(
+            widget.active
+                ? 'Disconnect the viewer to pair again. You can rename this screen now.'
+                : widget.editing
+                ? 'Use a new code from this device to replace the saved pairing.'
+                : 'Ask the person sharing their screen for the eight characters shown in Hermes Screens.',
           ),
+
           const SizedBox(height: 16),
           TextField(
             controller: code,
+            inputFormatters: const [CodeFormatter()],
+            textInputAction: TextInputAction.go,
+            onChanged: (_) => setState(() => error = null),
             enabled: !busy && !widget.active,
             autofocus: !widget.editing,
             autocorrect: false,
@@ -3073,12 +3458,31 @@ class _RemotePairState extends State<RemotePair> {
                   ? 'New code (optional)'
                   : 'Pairing code',
               hintText: 'XXXX-XXXX',
+              suffixIcon: widget.active
+                  ? null
+                  : IconButton(
+                      tooltip: code.text.isEmpty ? 'Paste code' : 'Clear code',
+                      onPressed: busy
+                          ? null
+                          : code.text.isEmpty
+                          ? paste
+                          : () => setState(() {
+                              code.clear();
+                              error = null;
+                            }),
+                      icon: Icon(
+                        code.text.isEmpty
+                            ? Icons.content_paste_rounded
+                            : Icons.clear_rounded,
+                      ),
+                    ),
             ),
             onSubmitted: (_) => submit(),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: label,
+            textInputAction: TextInputAction.done,
             enabled: !busy,
             decoration: const InputDecoration(
               labelText: 'Device name (optional)',
