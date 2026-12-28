@@ -131,7 +131,10 @@ import UserNotifications
         return
       }
       let picker: UIDocumentPickerViewController
-      if call.method == "pick" {
+      if call.method == "pickKey" || call.method == "pickFiles" {
+        picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker.allowsMultipleSelection = call.method == "pickFiles"
+      } else if call.method == "pick" {
         picker = UIDocumentPickerViewController(
           forOpeningContentTypes: [.item, .folder], asCopy: true)
         picker.allowsMultipleSelection = true

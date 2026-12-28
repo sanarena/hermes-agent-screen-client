@@ -71,7 +71,8 @@ class Rfb extends DesktopStream {
   final void Function(List<int>) send;
   CursorShape? _shape;
   bool _local = false;
-  Rfb(Stream<dynamic> stream, this.send, super.frame)
+  final String? vencryptUser;
+  Rfb(Stream<dynamic> stream, this.send, super.frame, {this.vencryptUser})
     : _stream = StreamIterator(stream);
   Uint8List _chunk = Uint8List(0);
   int _offset = 0;
@@ -301,29 +302,43 @@ class Rfb extends DesktopStream {
   }
 
   Future<void> _handshake(String? password) async {
-    final banner = ascii.decode(await _read(12));
-    final version = switch (banner) {
-      'RFB 003.008\n' => 8,
-      'RFB 003.889\n' when password != null => 8,
-      'RFB 003.007\n' when password != null => 7,
-      'RFB 003.003\n' when password != null => 3,
-      _ => throw const Problem(
-        'Unsupported RFB version. Check the VNC server and port.',
-      ),
-    };
-    send(ascii.encode('RFB 003.00$version\n'));
-    // Only the authenticated Hermes WebSocket uses the None security type.
-    final required = password == null ? 1 : 2;
-    final types = version == 3
-        ? [(await _data(4)).getUint32(0)]
-        : await _read((await _read(1)).first);
-    if (!types.contains(required)) {
-      throw Problem(
-        password == null ? 'Unsupported Hermes screen handshake.' : 'This server must offer VNC password authentication. Check its security settings.',
-      );
+    final user = vencryptUser;
+    if (user != null) {
+      if (password == null) throw const Problem('VeNCrypt needs credentials.');
+      if (user.isEmpty) {
+        send(vncResponse(password, await _read(16)));
+      } else {
+        final name = utf8.encode(user), secret = utf8.encode(password);
+        final sizes = ByteData(8)
+          ..setUint32(0, name.length)
+          ..setUint32(4, secret.length);
+        send([...sizes.buffer.asUint8List(), ...name, ...secret]);
+      }
+    } else {
+      final banner = ascii.decode(await _read(12));
+      final version = switch (banner) {
+        'RFB 003.008\n' => 8,
+        'RFB 003.889\n' when password != null => 8,
+        'RFB 003.007\n' when password != null => 7,
+        'RFB 003.003\n' when password != null => 3,
+        _ => throw const Problem(
+          'Unsupported RFB version. Check the VNC server and port.',
+        ),
+      };
+      send(ascii.encode('RFB 003.00$version\n'));
+      // Only the authenticated Hermes WebSocket uses the None security type.
+      final required = password == null ? 1 : 2;
+      final types = version == 3
+          ? [(await _data(4)).getUint32(0)]
+          : await _read((await _read(1)).first);
+      if (!types.contains(required)) {
+        throw Problem(
+          password == null ? 'Unsupported Hermes screen handshake.' : 'This server must offer VNC password authentication. Check its security settings.',
+        );
+      }
+      if (version != 3) send([required]);
+      if (password != null) send(vncResponse(password, await _read(16)));
     }
-    if (version != 3) send([required]);
-    if (password != null) send(vncResponse(password, await _read(16)));
     if ((await _data(4)).getUint32(0) != 0) {
       throw Problem(
         password == null

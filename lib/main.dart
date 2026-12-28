@@ -1,5 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+
+import 'ssh.dart';
+import 'ssh_viewer.dart';
+import 'transfers.dart' show fileBridge;
+import 'vnc_transport.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,6 +50,9 @@ Future<void> main() async {
                 DeviceKind.values.byName(item['device']),
                 Uri.parse(item['url']),
                 password: item['devicePassword'],
+                keyAuth: item['keyAuth'] == true,
+                via: item['via'],
+                gateway: DirectDevice.readGateway(item['gateway']),
                 username: item['deviceUser'] ?? '',
                 signIn: RdpSignIn.saved(item['rdpSignIn']),
                 fingerprint: item['pin'],
@@ -475,6 +484,28 @@ class _HomeState extends State<Home> {
       await windows.invokeMethod<void>('focus', '${s.key}/$name');
       return;
     }
+    if (!mounted) return;
+    if (s.device?.via != null) {
+      final jump = lib.gateway(s.device!.via);
+      if (jump == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Edit this connection to select an available SSH gateway.',
+            ),
+          ),
+        );
+        return;
+      }
+      await jump.restoringPassword;
+      if (!mounted ||
+          jump.removed ||
+          (jump.locked && await signin(jump) == null)) {
+        return;
+      }
+      if (!mounted || jump.removed || s.removed) return;
+      s.device!.gateway = jump.device;
+    }
     if (s.locked && await signin(s) == null) return;
     if (s.device?.kind.viewOnly == true) watch = true;
     if (!mounted || s.unavailable(name) != null) return;
@@ -486,7 +517,12 @@ class _HomeState extends State<Home> {
           'url': s.endpoint,
           if (s.direct) 'device': s.device!.kind.name,
           if (s.direct) 'deviceUser': s.device!.username,
-          if (s.direct) 'previewID': s.previewId,
+          if (s.direct && !s.ssh) 'previewID': s.previewId,
+          if (s.ssh) 'keyAuth': s.device!.keyAuth,
+          if (s.device?.via != null) ...{
+            'via': s.device!.via,
+            'gateway': s.device!.gateway!.gatewayParams(),
+          },
           if (s.device?.kind == DeviceKind.rdp)
             'rdpSignIn': s.device!.signIn.name,
           if (s.direct && !s.device!.interactive)
@@ -590,6 +626,16 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> forget(Server s) async {
+    if (lib.inUse(s)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Choose another gateway for the desktops using this SSH connection first.',
+          ),
+        ),
+      );
+      return;
+    }
     final using = await inUse(s);
     if (!mounted) return;
     if (using) {
@@ -679,6 +725,7 @@ class _HomeState extends State<Home> {
   }
 
   bool hasPreview(_Screen item) =>
+      !item.server.ssh &&
       showPreviews &&
       (item.server.direct ||
           (!item.server.locked && item.server.running.contains(item.name)));
@@ -718,6 +765,8 @@ class _HomeState extends State<Home> {
             status: tab.status,
             preview: !showPreviews
                 ? null
+                : tab.server.ssh
+                ? const Icon(Icons.terminal_rounded, color: mint)
                 : tab.server.direct
                 ? ValueListenableBuilder<Uint8List?>(
                     valueListenable: tab.still,
@@ -782,51 +831,67 @@ class _HomeState extends State<Home> {
                     page(
                       tab,
                       selected == tab,
-                      Viewer(
-                        tab.server,
-                        tab.profile,
-                        selected: selected == tab,
-                        thumbnail:
-                            tab.server.direct && showPreviews && showSwitcher
-                            ? (bytes) {
+                      tab.server.ssh
+                          ? SshViewer(
+                              tab.server,
+                              selected: selected == tab,
+                              showSwitcher: showSwitcher,
+                              toggleSwitcher: toggleSwitcher,
+                              library: () => showTab(null),
+                              onClose: () => removeTab(tab, null),
+                              status: (value) {
                                 if (mounted && tabs.contains(tab)) {
-                                  tab.still.value = bytes;
+                                  setState(() => tab.status = value);
                                 }
-                              }
-                            : null,
-                        libraryVisible: !viewing && libraryVisible,
-                        libraryPreview: tab.server.direct && showPreviews
-                            ? (bytes, taken) async {
-                                if (mounted &&
-                                    showPreviews &&
-                                    tabs.contains(tab)) {
-                                  previews.frame(
-                                    tab.server,
-                                    tab.previewId!,
-                                    bytes,
-                                    taken,
-                                  );
+                              },
+                            )
+                          : Viewer(
+                              tab.server,
+                              tab.profile,
+                              selected: selected == tab,
+                              thumbnail:
+                                  tab.server.direct &&
+                                      showPreviews &&
+                                      showSwitcher
+                                  ? (bytes) {
+                                      if (mounted && tabs.contains(tab)) {
+                                        tab.still.value = bytes;
+                                      }
+                                    }
+                                  : null,
+                              libraryVisible: !viewing && libraryVisible,
+                              libraryPreview: tab.server.direct && showPreviews
+                                  ? (bytes, taken) async {
+                                      if (mounted &&
+                                          showPreviews &&
+                                          tabs.contains(tab)) {
+                                        previews.frame(
+                                          tab.server,
+                                          tab.previewId!,
+                                          bytes,
+                                          taken,
+                                        );
+                                      }
+                                    }
+                                  : null,
+                              handBackAll: handBackAll,
+                              releaseRevision: releaseRevision,
+                              onStatus: (s) {
+                                if (mounted && tab.server.direct && !s.active) {
+                                  previews.disconnected(tab.server);
                                 }
-                              }
-                            : null,
-                        handBackAll: handBackAll,
-                        releaseRevision: releaseRevision,
-                        onStatus: (s) {
-                          if (mounted && tab.server.direct && !s.active) {
-                            previews.disconnected(tab.server);
-                          }
-                          if (mounted && s.status != tab.status) {
-                            setState(() => tab.status = s.status);
-                          }
-                        },
-                        showSwitcher: showSwitcher,
-                        toggleSwitcher: toggleSwitcher,
-                        library: () => showTab(null),
-                        watch: tab.watch,
-                        connectRevision: tab.connectRevision,
-                        start: tab.start,
-                        onClose: (issue) => removeTab(tab, issue),
-                      ),
+                                if (mounted && s.status != tab.status) {
+                                  setState(() => tab.status = s.status);
+                                }
+                              },
+                              showSwitcher: showSwitcher,
+                              toggleSwitcher: toggleSwitcher,
+                              library: () => showTab(null),
+                              watch: tab.watch,
+                              connectRevision: tab.connectRevision,
+                              start: tab.start,
+                              onClose: (issue) => removeTab(tab, issue),
+                            ),
                     ),
                 ],
               ),
@@ -1592,7 +1657,7 @@ class _HomeState extends State<Home> {
               }
             },
             itemBuilder: (_) => [
-              if (!expanded && !kind.viewOnly)
+              if (!expanded && !kind.viewOnly && !s.ssh)
                 const PopupMenuItem(value: 'watch', child: Text('Watch')),
               if (!expanded)
                 PopupMenuItem(
@@ -1604,7 +1669,9 @@ class _HomeState extends State<Home> {
                   value: 'remember',
                   checked: s.remembersPassword,
                   child: Text(
-                    kind == DeviceKind.rdp
+                    s.ssh
+                        ? 'Remember credentials'
+                        : kind == DeviceKind.rdp
                         ? 'Remember password'
                         : 'Remember VNC password',
                   ),
@@ -1622,11 +1689,15 @@ class _HomeState extends State<Home> {
     final unavailable = s.unavailable(n);
     final status = kind != null
         ? [
-            kind == DeviceKind.rdp
+            s.ssh
+                ? 'SSH · ${s.device!.username}'
+                : kind == DeviceKind.rdp
                 ? 'RDP'
                 : kind.viewOnly
                 ? 'View only'
-                : 'VNC · ${kind.label}',
+                : '${s.url.scheme.toUpperCase()} · ${kind.label}',
+            if (s.device!.via != null)
+              'via ${lib.gateway(s.device!.via)?.label ?? 'missing gateway'}',
             s.url.authority,
           ].join(' · ')
         : unavailable == ScreenSupport.missing
@@ -1736,7 +1807,9 @@ class _HomeState extends State<Home> {
                     children: [
                       if (!expanded && !narrow) ...[
                         Icon(
-                          running || s.direct
+                          s.ssh
+                              ? Icons.terminal_rounded
+                              : running || s.direct
                               ? Icons.desktop_windows_outlined
                               : Icons.power_settings_new_rounded,
                           color: running ? mint : muted,
@@ -1805,7 +1878,7 @@ class _HomeState extends State<Home> {
                       if (!expanded) options ?? star,
                       if (!opened &&
                           (kind != null
-                              ? expanded && !kind.viewOnly
+                              ? expanded && !kind.viewOnly && !s.ssh
                               : running && !s.locked))
                         IconButton(
                           tooltip: 'Watch',
@@ -1943,23 +2016,97 @@ class _LoginState extends State<Login> {
       password = TextEditingController();
   String? pin, error;
   bool get rdp => kind == DeviceKind.rdp;
+  bool get ssh => kind == DeviceKind.ssh;
+  bool get vnc => kind != null && !rdp && !ssh;
+  late String transport = vnc ? widget.server?.url.scheme ?? 'vnc' : 'vnc';
+  late String? via = widget.server?.device?.via;
+  late bool keyAuth = widget.server?.device?.keyAuth ?? false;
+  String? privateKey;
+  bool get ve => vnc && transport == 'vencrypt';
+  bool get pinTransport => ssh || rdp || ve || (vnc && transport == 'wss');
   bool get editing => widget.editing;
+  Future<void> pickKey() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final paths = await fileBridge.invokeListMethod<String>('pickKey');
+      if (paths == null || paths.isEmpty) return;
+      final file = File(paths.single);
+      try {
+        if (await file.length() > 256 * 1024) {
+          throw const Problem('Choose a private key smaller than 256 KiB.');
+        }
+        privateKey = await file.readAsString();
+      } finally {
+        if (Platform.isIOS) await file.delete();
+      }
+    } catch (_) {
+      error = 'Unable to read this private key file.';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<String> probe(Uri uri) async {
+    if (ssh) return inspectSsh(uri);
+    if (ve) return inspectVeNCrypt(uri);
+    if (!rdp) return inspectCertificate(uri);
+    if (via == null) return inspectRdp(uri);
+    final jump = widget.lib.gateway(via);
+    await jump?.restoringPassword;
+    if (jump == null || !mounted) throw const Problem('Choose an SSH gateway.');
+    if (jump.locked) {
+      if (await showDialog<Server>(
+            context: context,
+            builder: (_) => Login(widget.lib, jump),
+          ) ==
+          null) {
+        throw const Problem('Unlock the SSH gateway to continue.');
+      }
+    }
+    final tunnel = await DesktopTunnel.open(jump.device, uri);
+    try {
+      return await inspectRdp(tunnel.endpoint);
+    } finally {
+      await tunnel.close();
+    }
+  }
+
   bool get moved {
     final old = widget.server;
     if (old == null) return false;
     try {
-      return destination != old.url;
+      return destination != old.url || via != old.device?.via;
     } on Problem {
       return true;
     }
   }
 
-  Uri get destination =>
-      kind == null ? address(host.text) : deviceAddress(host.text, kind!);
+  Uri get destination {
+    if (kind == null) return address(host.text);
+    final input = host.text.trim();
+    final url = deviceAddress(
+      vnc && !input.contains('://') ? '$transport://$input' : input,
+      kind!,
+    );
+    if (vnc && url.scheme != transport) {
+      throw const Problem(
+        'Select the matching VNC transport for this address.',
+      );
+    }
+    return url;
+  }
+
   bool get needsPin =>
-      (rdp || kind == null) && (widget.server == null || moved) && pin == null;
+      (pinTransport || kind == null) &&
+      (widget.server == null || moved) &&
+      pin == null;
   bool get sameAccount =>
-      !rdp || user.text.trim() == widget.server?.device?.username;
+      !(rdp || ssh || ve) ||
+      (user.text.trim() == widget.server?.device?.username &&
+          keyAuth == widget.server?.device?.keyAuth);
   bool get hasPassword =>
       !moved && sameAccount && widget.server?.device?.password != null;
   bool reveal = false;
@@ -1970,13 +2117,13 @@ class _LoginState extends State<Login> {
     super.initState();
     final old = widget.server;
     if (old != null) {
-      host.text = old.url.scheme == 'vncs'
+      host.text = old.url.scheme == 'wss'
           ? old.endpoint
           : old.url.scheme == 'https' && old.url.port == 443
           ? '${old.url.authority}:443'
           : old.url.authority;
       name.text = old.label;
-      if (rdp) {
+      if (rdp || ssh || ve) {
         user.text = old.device!.interactive ? '' : old.device!.username;
       } else if (!old.direct && old.hermesUsername.isNotEmpty) {
         user.text = old.hermesUsername;
@@ -2005,11 +2152,18 @@ class _LoginState extends State<Login> {
     try {
       final old = widget.server;
       final url = destination;
-      final changed = old != null && url != old.url;
+      final changed = old != null && moved;
+      if (changed && widget.lib.inUse(old)) {
+        throw const Problem(
+          'Change the SSH gateway on dependent desktops first.',
+        );
+      }
       final label = name.text.trim().isEmpty ? url.host : name.text.trim();
       final username = user.text.trim();
-      final secret = password.text;
-      if (widget.lib.servers.any((s) => s != old && s.url == url)) {
+      var secret = password.text;
+      if (widget.lib.servers.any(
+        (s) => s != old && s.url == url && s.device?.via == via,
+      )) {
         throw const Problem('This server is already saved.');
       }
       if (widget.active &&
@@ -2021,18 +2175,38 @@ class _LoginState extends State<Login> {
         );
       }
       if (needsPin) {
-        pin = rdp ? await inspectRdp(url) : await inspectCertificate(url);
+        pin = await probe(url);
         return;
       }
       final existing = changed ? null : old;
       final fingerprint = existing?.pin ?? pin ?? '';
       if (kind != null) {
+        if (ssh && keyAuth) {
+          if (privateKey != null) {
+            secret = jsonEncode({
+              'pem': privateKey,
+              'phrase': secret.isEmpty ? null : secret,
+            });
+            await decodeIdentity(secret);
+          } else if (secret.isNotEmpty || !hasPassword && !editing) {
+            throw const Problem('Choose an SSH private key first.');
+          }
+        }
         final keep = existing != null && sameAccount && secret.isEmpty;
         final interactive = rdp && username.isEmpty && secret.isEmpty;
         if (rdp && !interactive) {
           rdpAccount(username);
           if ((!keep && secret.isEmpty) || secret.contains('\x00')) {
             throw const Problem('Enter the account password.');
+          }
+        } else if (ssh || (ve && username.isNotEmpty)) {
+          if (username.isEmpty || username.contains('\x00')) {
+            throw const Problem('Enter the username.');
+          }
+          if ((!keep || !editing) && secret.isEmpty) {
+            throw Problem(
+              keyAuth ? 'Import an SSH private key.' : 'Enter the password.',
+            );
           }
         } else if (!rdp &&
             (!keep || !editing) &&
@@ -2050,7 +2224,12 @@ class _LoginState extends State<Login> {
               url,
               fingerprint,
               widget.lib.cache,
-              device: DirectDevice(kind!, url, fingerprint: fingerprint),
+              device: DirectDevice(
+                kind!,
+                url,
+                fingerprint: fingerprint,
+                via: via,
+              ),
             );
         if (editing && keep && !hasPassword && !interactive) {
           // A locked card can still be renamed without entering credentials.
@@ -2077,8 +2256,11 @@ class _LoginState extends State<Login> {
           await server.unlockDevice(
             keep ? server.device!.password! : secret,
             remember: remember,
+            account: ssh || ve ? username : null,
+            keyAuth: keyAuth,
           );
         }
+        if ((ssh || ve) && existing != null) widget.lib.cache();
         if (existing == null) {
           widget.lib.install(server, replacing: old);
         } else if (editing) {
@@ -2153,7 +2335,9 @@ class _LoginState extends State<Login> {
             children: [
               if (initial) ...[
                 DropdownButtonFormField<String>(
-                  initialValue: rdp
+                  initialValue: ssh
+                      ? 'ssh'
+                      : rdp
                       ? 'rdp'
                       : kind == null
                       ? 'hermes'
@@ -2170,6 +2354,14 @@ class _LoginState extends State<Login> {
                         value: 'rdp',
                         child: Text('RDP · Windows / xrdp'),
                       ),
+                    DropdownMenuItem(
+                      value: 'ssh',
+                      child: Text(
+                        Platform.isIOS || Platform.isMacOS
+                            ? 'SSH · Terminal & SFTP'
+                            : 'SSH · Terminal',
+                      ),
+                    ),
                     const DropdownMenuItem(
                       value: 'vnc',
                       child: Text('VNC · Screen Sharing'),
@@ -2181,16 +2373,21 @@ class _LoginState extends State<Login> {
                           kind = switch (value) {
                             'rdp' => DeviceKind.rdp,
                             'vnc' => DeviceKind.mac,
+                            'ssh' => DeviceKind.ssh,
                             _ => null,
                           };
-                          user.text = rdp ? '' : 'admin';
+                          user.text = kind == null ? 'admin' : '';
+                          transport = 'vnc';
+                          via = null;
+                          privateKey = null;
+                          keyAuth = false;
                           password.clear();
                           error = null;
                           remember = false;
                         }),
                 ),
                 const SizedBox(height: 16),
-                if (kind != null && !rdp) ...[
+                if (vnc) ...[
                   DropdownButtonFormField<DeviceKind>(
                     initialValue: kind,
                     isExpanded: true,
@@ -2199,13 +2396,15 @@ class _LoginState extends State<Login> {
                     ),
                     items: [
                       for (final k in DeviceKind.values)
-                        if (k != DeviceKind.rdp)
+                        if (k != DeviceKind.rdp && k != DeviceKind.ssh)
                           DropdownMenuItem(value: k, child: Text(k.label)),
                     ],
                     onChanged: busy
                         ? null
                         : (v) => setState(() {
                             kind = v;
+                            via = null;
+                            transport = "vnc";
                             password.clear();
                             remember = false;
                             error = null;
@@ -2215,13 +2414,113 @@ class _LoginState extends State<Login> {
                 ],
               ],
               if (initial || editing) ...[
+                if (vnc && !kind!.viewOnly) ...[
+                  DropdownButtonFormField<String>(
+                    key: ValueKey(transport),
+                    initialValue: transport,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'VNC transport',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'vnc',
+                        child: Text('Classic VNC'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'vencrypt',
+                        child: Text('VeNCrypt · X.509'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'wss',
+                        child: Text('Secure WebSocket'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'vncs',
+                        child: Text('Direct TLS'),
+                      ),
+                    ],
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() {
+                            transport = v!;
+                            pin = null;
+                            via = null;
+                            error = null;
+                            password.clear();
+                            user.clear();
+                            if (host.text.contains('://')) {
+                              host.text =
+                                  Uri.tryParse(host.text)?.authority ?? '';
+                            }
+                          }),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if ((rdp || (vnc && transport == 'vnc' && !kind!.viewOnly)) &&
+                    (widget.lib.servers.any((s) => s.ssh) || via != null)) ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: via ?? '',
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'SSH gateway'),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('Direct connection'),
+                      ),
+                      if (via != null && widget.lib.gateway(via) == null)
+                        DropdownMenuItem(
+                          value: via,
+                          child: const Text('Missing gateway'),
+                        ),
+                      for (final jump in widget.lib.servers.where((s) => s.ssh))
+                        DropdownMenuItem(
+                          value: jump.key,
+                          child: Text(
+                            'Via ${jump.label} · ${jump.url.authority}',
+                          ),
+                        ),
+                    ],
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() {
+                            via = v!.isEmpty ? null : v;
+                            pin = null;
+                            password.clear();
+                            error = null;
+                          }),
+                  ),
+                  if (via != null)
+                    const Text(
+                      'Enter the desktop address as seen from the SSH host.',
+                      style: caption,
+                    ),
+                  const SizedBox(height: 16),
+                ],
                 TextField(
                   autofocus: initial,
                   autocorrect: false,
                   controller: host,
-                  onChanged: editing
+                  onChanged: editing || vnc
                       ? (_) => setState(() {
                           pin = null;
+                          if (vnc &&
+                              !kind!.viewOnly &&
+                              host.text.contains('://')) {
+                            final scheme = Uri.tryParse(host.text)?.scheme;
+                            if ([
+                                  'vnc',
+                                  'vncs',
+                                  'wss',
+                                  'vencrypt',
+                                ].contains(scheme) &&
+                                transport != scheme) {
+                              transport = scheme!;
+                              via = null;
+                              user.clear();
+                            }
+                          }
+                          privateKey = null;
                           password.clear();
                           reveal = false;
                           error = null;
@@ -2232,9 +2531,13 @@ class _LoginState extends State<Login> {
                   decoration: InputDecoration(
                     labelText: kind == null
                         ? 'Hermes IP or host'
+                        : vnc && transport == 'wss'
+                        ? 'Secure WebSocket address'
                         : 'Device IP or hostname',
                     hintText: kind == null
                         ? 'hermes.example.com:9120'
+                        : vnc && transport == 'wss'
+                        ? 'wss://host.example/websockify'
                         : 'device.local:${kind!.port}',
                   ),
                 ),
@@ -2265,14 +2568,19 @@ class _LoginState extends State<Login> {
                 if (initial) const SizedBox(height: 16),
                 if (!initial && !editing && widget.server != null)
                   Text(widget.server!.url.authority, style: caption),
-                if (rdp && pin != null) ...[
+                if (pinTransport && pin != null) ...[
                   const Text(
                     'Verify this SHA-256 fingerprint with the host before connecting. It will be checked on every connection.',
                     style: caption,
                   ),
                   const SizedBox(height: 8),
                   SelectableText(
-                    pin!.replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} '),
+                    ssh
+                        ? pin!
+                        : pin!.replaceAllMapped(
+                            RegExp('.{4}'),
+                            (m) => '${m[0]} ',
+                          ),
                     style: const TextStyle(
                       fontFamily: 'monospace',
                       fontSize: 12,
@@ -2281,7 +2589,7 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (rdp && !needsPin) ...[
+                if ((rdp || ssh || ve) && !needsPin) ...[
                   TextField(
                     controller: user,
                     enabled: !busy,
@@ -2289,15 +2597,47 @@ class _LoginState extends State<Login> {
                     autofocus: widget.server == null,
                     autocorrect: false,
                     enableSuggestions: false,
-                    decoration: const InputDecoration(
-                      labelText: 'Username',
-                      hintText: r'DOMAIN\user or user@domain',
+                    decoration: InputDecoration(
+                      labelText: ve
+                          ? 'Username for X509Plain (optional)'
+                          : 'Username',
+                      hintText: rdp ? r'DOMAIN\user or user@domain' : null,
+                      helperText: ve ? 'Leave blank for X509Vnc.' : null,
                     ),
                     textInputAction: TextInputAction.next,
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (!rdp || !needsPin) ...[
+                if (!needsPin) ...[
+                  if (ssh && (Platform.isIOS || Platform.isMacOS)) ...[
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Use SSH private key'),
+                      value: keyAuth,
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() {
+                              keyAuth = v;
+                              privateKey = null;
+                              password.clear();
+                              reveal = false;
+                            }),
+                    ),
+                    if (keyAuth) ...[
+                      OutlinedButton.icon(
+                        onPressed: busy ? null : pickKey,
+                        icon: const Icon(Icons.key),
+                        label: Text(
+                          privateKey != null
+                              ? 'Key selected · Replace'
+                              : hasPassword
+                              ? 'Replace saved key'
+                              : 'Import private key',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                  ],
                   TextField(
                     controller: password,
                     autofocus: !initial && !editing && pin == null,
@@ -2306,15 +2646,21 @@ class _LoginState extends State<Login> {
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: rdp
+                      labelText: ssh && keyAuth
+                          ? "Key passphrase (optional)"
+                          : ssh || (ve && user.text.trim().isNotEmpty) || rdp
                           ? 'Password'
                           : kind!.viewOnly
                           ? 'Temporary password'
                           : 'VNC password',
                       suffixIcon: visibilityButton(),
                       helperMaxLines: 3,
-                      helperText: hasPassword
+                      helperText: ssh && keyAuth
+                          ? null
+                          : hasPassword
                           ? 'Leave blank to keep this account’s password.'
+                          : ssh || (ve && user.text.trim().isNotEmpty)
+                          ? null
                           : rdp
                           ? (user.text.trim().isEmpty
                                 ? 'Leave both fields blank to sign in on the remote PC if supported.'
@@ -2328,7 +2674,11 @@ class _LoginState extends State<Login> {
                       value: remember && (!rdp || user.text.trim().isNotEmpty),
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        rdp ? 'Remember password' : 'Remember VNC password',
+                        ssh && keyAuth
+                            ? 'Remember key and passphrase'
+                            : ssh || rdp || ve
+                            ? 'Remember password'
+                            : 'Remember VNC password',
                       ),
                       subtitle: Text(
                         Platform.isIOS || Platform.isMacOS
@@ -2342,7 +2692,7 @@ class _LoginState extends State<Login> {
                   const SizedBox(height: 12),
                 ],
                 if (initial) Text(kind!.guide),
-                if (!rdp) ...[
+                if (vnc && transport == "vnc") ...[
                   const SizedBox(height: 12),
                   const Text(
                     'Use a trusted private network or VPN. Classic VNC does not encrypt screen or keyboard traffic. Never expose it to the internet.',
@@ -2420,7 +2770,7 @@ class _LoginState extends State<Login> {
                 ? 'Connecting…'
                 : editing
                 ? (needsPin ? 'Continue' : 'Save')
-                : rdp
+                : pinTransport
                 ? (initial
                       ? 'Continue'
                       : widget.server == null

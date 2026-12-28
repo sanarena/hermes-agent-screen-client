@@ -14,6 +14,7 @@ class Server extends ChangeNotifier {
   String label;
   String hermesUsername;
   final DirectDevice? device;
+  bool get ssh => device?.ssh == true;
   bool get direct => device != null;
   bool remembersPassword = false;
   Future<void>? restoringPassword;
@@ -26,14 +27,31 @@ class Server extends ChangeNotifier {
       device!.kind.name,
       device!.username,
       device!.interactive,
+      if (device!.via != null) device!.via,
     ]),
   );
 
-  Future<void> unlockDevice(String password, {required bool remember}) async {
+  Future<void> unlockDevice(
+    String password, {
+    required bool remember,
+    String? account,
+    bool? keyAuth,
+  }) async {
+    final d = device!;
+    final username = account ?? d.username;
+    final useKey = keyAuth ?? d.keyAuth;
     final save = remember && !device!.kind.viewOnly;
     try {
       if (save) {
-        await storage.write(key: key, value: password);
+        // A stale card must never interpret a private key as a password.
+        final stored = ssh
+            ? jsonEncode({
+                'user': username,
+                'keyAuth': useKey,
+                'value': password,
+              })
+            : password;
+        await storage.write(key: key, value: stored);
       } else {
         await storage.delete(key: key);
       }
@@ -48,7 +66,10 @@ class Server extends ChangeNotifier {
     }
     if (removed) return;
     remembersPassword = save && !temporary;
-    device!.password = password;
+    d
+      ..password = password
+      ..username = username
+      ..keyAuth = useKey;
     locked = false;
     fresh = true;
     notifyListeners();
@@ -133,7 +154,11 @@ class Server extends ChangeNotifier {
   static const storage = FlutterSecureStorage(
     mOptions: MacOsOptions(usesDataProtectionKeychain: false),
   );
-  String get key => 'session-${digest('$url|$pin')}';
+  String get key {
+    final route = device?.via;
+    return 'session-${digest(route == null ? '$url|$pin' : '$url|$pin|$route')}';
+  }
+
   Future<void> _writing = Future.value();
   Future<void> _save(String value) => _writing = _writing.then((_) async {
     try {
@@ -163,10 +188,11 @@ class Server extends ChangeNotifier {
     'url': endpoint,
     if (direct) 'device': device!.kind.name,
     if (!direct && hermesUsername.isNotEmpty) 'hermesUsername': hermesUsername,
-    if (device?.kind == DeviceKind.rdp) ...{
+    if (device?.via != null) 'via': device!.via,
+    if (ssh) 'keyAuth': device!.keyAuth,
+    if (device?.kind == DeviceKind.rdp || ssh || url.scheme == 'vencrypt')
       'username': device!.username,
-      'rdpSignIn': device!.signIn.name,
-    },
+    if (device?.kind == DeviceKind.rdp) ...{'rdpSignIn': device!.signIn.name},
     'pin': pin,
     'names': names,
     'running': running.toList(),
@@ -181,7 +207,16 @@ class Server extends ChangeNotifier {
               (locked || device!.interactive) &&
               saved != null &&
               saved.isNotEmpty) {
-            device!.password = saved;
+            if (ssh) {
+              final entry = jsonDecode(saved);
+              if (entry['user'] != device!.username ||
+                  entry['keyAuth'] != device!.keyAuth) {
+                return;
+              }
+              device!.password = entry['value'] as String;
+            } else {
+              device!.password = saved;
+            }
             remembersPassword = true;
             locked = false;
           }
@@ -427,6 +462,10 @@ class Server extends ChangeNotifier {
 }
 
 class Library extends ChangeNotifier {
+  Server? gateway(String? key) =>
+      servers.where((s) => s.ssh && s.key == key && !s.removed).firstOrNull;
+  bool inUse(Server server) =>
+      server.ssh && servers.any((s) => s.device?.via == server.key);
   final SharedPreferences prefs;
   final List<Server> servers = [];
   Library(this.prefs) {
@@ -449,6 +488,8 @@ class Library extends ChangeNotifier {
                   kind,
                   deviceAddress(uri.toString(), kind),
                   username: data['username'] ?? '',
+                  keyAuth: data['keyAuth'] == true,
+                  via: data['via'],
                   signIn: RdpSignIn.saved(data['rdpSignIn']),
                   fingerprint: data['pin'],
                 ),

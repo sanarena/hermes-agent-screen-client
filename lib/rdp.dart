@@ -307,7 +307,8 @@ Future<void> _worker(_Config config) async {
 
 class RdpStream extends DesktopStream {
   final DirectDevice device;
-  RdpStream(this.device, super.frame);
+  final Uri? endpoint;
+  RdpStream(this.device, super.frame, {this.endpoint});
   SendPort? _commands;
   bool _closed = false, _visible = true;
   int _buttons = 0;
@@ -347,7 +348,7 @@ class RdpStream extends DesktopStream {
     final messages = ReceivePort();
     try {
       await Isolate.spawn(_worker, (
-        uri: device.address,
+        uri: endpoint ?? device.address,
         account: interactive ? '' : device.username,
         password: interactive ? '' : password!,
         signIn: device.signIn,

@@ -7,6 +7,10 @@ import 'package:pointycastle/block/des_base.dart';
 import 'hermes.dart';
 
 enum DeviceKind {
+  ssh(
+    'SSH',
+    'Open a terminal and transfer files using SFTP. Verify the host key fingerprint with the administrator before signing in.',
+  ),
   rdp(
     'Remote Desktop',
     'Enable Remote Desktop on Windows or use xrdp on Linux. Connect over a trusted LAN or VPN. TLS is required.',
@@ -35,7 +39,9 @@ enum DeviceKind {
   const DeviceKind(this.label, this.guide);
   final String label, guide;
   bool get viewOnly => this == ios;
-  int get port => this == rdp
+  int get port => this == ssh
+      ? 22
+      : this == rdp
       ? 3389
       : viewOnly
       ? 5901
@@ -45,18 +51,33 @@ enum DeviceKind {
 Uri deviceAddress(String input, DeviceKind kind) {
   final text = input.trim();
   final rdp = kind == DeviceKind.rdp;
-  final scheme = rdp ? 'rdp' : 'vnc';
+  final ssh = kind == DeviceKind.ssh;
+  final scheme = ssh
+      ? 'ssh'
+      : rdp
+      ? 'rdp'
+      : 'vnc';
   final u = Uri.tryParse(text.contains('://') ? text : '$scheme://$text');
   if (RegExp(r':0*/?$').hasMatch(text) ||
       u == null ||
-      (rdp ? u.scheme != 'rdp' : !['vnc', 'vncs'].contains(u.scheme)) ||
+      (rdp || ssh
+          ? u.scheme != scheme
+          : !['vnc', 'vncs', 'vencrypt', 'wss'].contains(u.scheme)) ||
       u.host.isEmpty ||
       u.userInfo.isNotEmpty ||
       u.hasQuery ||
       u.hasFragment ||
-      !['', '/'].contains(u.path) ||
+      (u.scheme != 'wss' && !['', '/'].contains(u.path)) ||
       u.host.contains('%') ||
       (u.hasPort && (u.port < 1 || u.port > 65535))) {
+    if (ssh) {
+      throw const Problem('Enter an SSH hostname or IP and optional port.');
+    }
+    if (text.startsWith('wss:')) {
+      throw const Problem(
+        'Use a secure WebSocket URL with no embedded credentials, query or fragment.',
+      );
+    }
     if (rdp) {
       throw const Problem('Enter an RDP hostname or IP and optional port.');
     }
@@ -65,7 +86,12 @@ Uri deviceAddress(String input, DeviceKind kind) {
   return Uri(
     scheme: u.scheme,
     host: u.host,
-    port: u.hasPort ? u.port : kind.port,
+    port: u.hasPort
+        ? u.port
+        : u.scheme == 'wss'
+        ? 443
+        : kind.port,
+    path: u.scheme == 'wss' ? (u.path.isEmpty ? '/websockify' : u.path) : null,
   );
 }
 
@@ -89,18 +115,45 @@ class DirectDevice {
   String username;
   final String fingerprint;
   RdpSignIn signIn;
+  bool keyAuth;
+  final String? via;
+  DirectDevice? gateway;
+  bool get ssh => kind == DeviceKind.ssh;
+  Map<String, dynamic> gatewayParams() => {
+    'address': address.toString(),
+    'pin': fingerprint,
+    'username': username,
+    'keyAuth': keyAuth,
+    'secret': password,
+  };
+  static DirectDevice? readGateway(Map? data) => data == null
+      ? null
+      : DirectDevice(
+          DeviceKind.ssh,
+          deviceAddress(data['address'], DeviceKind.ssh),
+          fingerprint: data['pin'],
+          username: data['username'],
+          keyAuth: data['keyAuth'],
+          password: data['secret'],
+        );
   bool get interactive =>
       kind == DeviceKind.rdp && signIn == RdpSignIn.windowsScreen;
   DirectDevice(
     this.kind,
     this.address, {
     this.password,
+    this.keyAuth = false,
+    this.via,
+    this.gateway,
     this.username = '',
     this.fingerprint = '',
     this.signIn = RdpSignIn.automatic,
   });
 
   Future<Socket> connect() async {
+    if (via != null || !['vnc', 'vncs'].contains(address.scheme)) {
+      throw StateError("Use the configured transport");
+    }
     if (kind == DeviceKind.rdp) throw StateError('Use the RDP transport');
     if (password == null) throw const Problem('Enter the VNC password.');
     const timeout = Duration(seconds: 7);

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'library.dart';
 import 'switcher.dart';
 import 'viewer.dart';
+import 'ssh_viewer.dart';
 
 // Each window owns one Flutter engine. Share only a compact still and
 // display metadata with sibling engines. No second feed or preview request.
@@ -106,29 +107,42 @@ class _DesktopViewerState extends State<DesktopViewer> {
     child: Column(
       children: [
         Expanded(
-          child: Viewer(
-            widget.server,
-            widget.profile,
-            start: widget.start,
-            watch: widget.watch,
-            handBackAll: () => channel.invokeMethod<void>('handBackAll'),
-            onStatus: (s) {
-              if (lastStatus == s.status) return;
-              lastStatus = s.status;
-              channel.invokeMethod<void>('status', lastStatus);
-            },
-            showSwitcher: enabled,
-            toggleSwitcher: () =>
-                channel.invokeMethod<void>('switcher', !enabled),
-            thumbnail: enabled && previews ? send : null,
-            libraryVisible: libraryVisible,
-            libraryPreview: previews && widget.server.direct
-                ? (bytes, taken) => channel.invokeMethod<void>('deviceFrame', {
-                    'bytes': bytes,
-                    'taken': taken.millisecondsSinceEpoch,
-                  })
-                : null,
-          ),
+          child: widget.server.ssh
+              ? SshViewer(
+                  widget.server,
+                  selected: true,
+                  showSwitcher: enabled,
+                  toggleSwitcher: () =>
+                      channel.invokeMethod<void>('switcher', !enabled),
+                  library: () => channel.invokeMethod<void>('library'),
+                  status: (value) =>
+                      channel.invokeMethod<void>('status', value),
+                  onClose: () => channel.invokeMethod<void>('finish'),
+                )
+              : Viewer(
+                  widget.server,
+                  widget.profile,
+                  start: widget.start,
+                  watch: widget.watch,
+                  handBackAll: () => channel.invokeMethod<void>('handBackAll'),
+                  onStatus: (s) {
+                    if (lastStatus == s.status) return;
+                    lastStatus = s.status;
+                    channel.invokeMethod<void>('status', lastStatus);
+                  },
+                  showSwitcher: enabled,
+                  toggleSwitcher: () =>
+                      channel.invokeMethod<void>('switcher', !enabled),
+                  thumbnail: enabled && previews ? send : null,
+                  libraryVisible: libraryVisible,
+                  libraryPreview: previews && widget.server.direct
+                      ? (bytes, taken) =>
+                            channel.invokeMethod<void>('deviceFrame', {
+                              'bytes': bytes,
+                              'taken': taken.millisecondsSinceEpoch,
+                            })
+                      : null,
+                ),
         ),
         if (enabled && entries.isNotEmpty)
           ScreenStrip(

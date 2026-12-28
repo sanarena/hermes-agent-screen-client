@@ -220,20 +220,21 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
         board.clearContents()
         board.setString(text, forType: .string)
         result(board.changeCount)
-      case "pick", "destination":
-        let picking = call.method == "pick"
+      case "pick", "pickKey", "pickFiles", "destination":
+        let key = call.method == "pickKey"
+        let picking = call.method == "pick" || call.method == "pickFiles"
         let picker = NSOpenPanel()
-        picker.canChooseFiles = picking
-        picker.canChooseDirectories = true
+        picker.canChooseFiles = picking || key
+        picker.canChooseDirectories = !key && call.method != "pickFiles"
         picker.allowsMultipleSelection = picking
         picker.canCreateDirectories = !picking
-        picker.prompt = picking ? "Send" : "Receive here"
+        picker.prompt = key ? "Import private key" : picking ? "Send" : "Receive here"
         picker.beginSheetModal(for: self) { answer in
           guard answer == .OK else {
             result(nil)
             return
           }
-          if picking { result(picker.urls.map { $0.path }) } else { result(picker.url?.path) }
+          if picking || key { result(picker.urls.map { $0.path }) } else { result(picker.url?.path) }
         }
       case "reveal":
         if let path = call.arguments as? String {

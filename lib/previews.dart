@@ -55,7 +55,7 @@ class PreviewCache {
       unawaited(store.forget(id));
       return true;
     });
-    for (final s in servers.where((s) => s.direct)) {
+    for (final s in servers.where((s) => s.direct && !s.ssh)) {
       _devices.putIfAbsent(s, () => s.previewId);
     }
     prune();

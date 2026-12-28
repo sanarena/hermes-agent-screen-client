@@ -1,14 +1,28 @@
 # Hermes Screens
 
-A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Connect to an existing device screen by IP or hostname, or keep Hermes Agent Screens in the same library. The library starts empty.
+A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Connect to a desktop or SSH terminal by IP or hostname and keep Hermes Agent Screens in the same library. The library starts empty.
 
 ## Edit a saved connection
 
 Choose **… → Edit connection** on a device or server. In **All servers**, the main menu’s **Edit connections** lists every saved host, including those without a running screen.
 
-Change the name, address, port, username or password and select **Save**. Leave the password blank to keep it for the same device and account. When moving a card, enter fresh credentials and verify the new fingerprint for RDP or Hermes. For Hermes, a successful login replaces the local session. Editing a card never changes your account password on the host.
+Change the name, address, port, username or password and select **Save**. Leave the password blank to keep it for the same device and account. When moving a card, enter fresh credentials and verify the new fingerprint for SSH, RDP, VeNCrypt, secure WebSocket or Hermes. For Hermes, a successful login replaces the local session. Editing a card never changes your account password on the host.
 
 Reopen an active viewer to apply new credentials. Disconnect its screens first when moving a card or changing the Hermes account.
+
+## SSH terminals and files
+
+Choose **Add server → SSH · Terminal & SFTP** on Mac, iPhone or iPad. Enter a hostname or IP address, optionally followed by a port (default 22). Compare the SHA-256 host key fingerprint with a trusted copy from the host administrator. If it matches, enter a username and password or turn on **Use SSH private key** and import a private key with its passphrase if required. Only choose **Remember** on a trusted device. The app uses secure storage for saved credentials. A changed host key blocks the connection.
+
+- Tap the folder icon to browse the host over SFTP, then the terminal icon to return to the same shell. The host must allow the corresponding SSH channels. Choose regular files to upload or tap a remote file to download. The app refuses to overwrite an existing file. Choose a different name or destination if a transfer conflicts. Hidden files, symbolic links and recursive folder transfers are unsupported.
+- On iPhone, swipe across the key row for arrows and navigation keys. Ctrl and Alt apply to the next input. On Mac, use Command-C for a selection, Command-V to paste and Control-C for the shell. The terminal asks before pasting multiple lines. Terminal output stays out of screen previews.
+- Windows, Linux and Android currently offer a password-based SSH terminal. The native key and file pickers are available on Apple devices.
+
+### Use a saved SSH connection as a gateway
+
+On a classic VNC or RDP card, select **SSH gateway → Via** and enter the desktop address as seen from the gateway. For example, use `127.0.0.1:5900` for VNC on the SSH host itself. The gateway must permit TCP forwarding to that destination. Desktop credentials are separate from the gateway login. RDP still verifies the desktop certificate. VNC travels in an SSH channel and RDP uses a temporary loopback port. Closing a viewer closes its tunnel.
+
+SSH protects the connection up to the gateway. If a classic VNC server is on another machine, the last hop still needs a trusted network. An unavailable gateway stops the connection. Change the gateway on dependent cards before removing it.
 
 ## Connect by RDP
 
@@ -38,7 +52,19 @@ This first RDP integration covers macOS and physical iOS devices. It excludes RD
 | Android | Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG), set a password, start the server and approve screen sharing. Grant its optional Accessibility permission only if you want to allow input. |
 | iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Share my screen** on the empty library or under **Session options**. Choose a private IPv4 address. Turn on **Share only Hermes Screens** to limit capture to this app, then create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
 
-**Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. The client supports classic VNC password authentication. VNC mode does not negotiate VeNCrypt, proprietary logins or passwordless sessions.
+**Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. Proprietary logins and passwordless VNC are unsupported.
+
+### Encrypted VNC
+
+Select **VNC transport** on the device card. Compare any requested SHA-256 certificate fingerprint with the administrator’s trusted copy before saving. A changed or expired certificate blocks the connection.
+
+| Transport | Address example | Server requirements |
+| --- | --- | --- |
+| VeNCrypt | `vencrypt://desktop.example:5900` | RFB 3.8, [VeNCrypt 0.2](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst) and an X.509 server certificate. Leave the username blank for X509Vnc with a VNC password. Supply a username and account password for X509Plain. |
+| Secure WebSocket | `wss://desktop.example:6080/websockify` | Binary websockify endpoint with a VNC password. Use the actual WebSocket path, not the noVNC HTML page. The default port is 443 and the default path is `/websockify`. |
+| Direct TLS | `vncs://desktop.example:5900` | TLS from the first byte with a system-trusted certificate, then classic VNC authentication. |
+
+The encrypted transports never retry as classic unencrypted VNC. Plain WebSockets, redirects, embedded URL credentials, token queries and browser login pages are unsupported. For secure WebSockets the TLS certificate identifies the proxy. Use a protected connection between that proxy and the desktop.
 
 After capture starts, choose **Continue in app** to show the viewer your library and any remote screens you open. A bar shows the viewer’s address and a **Stop sharing** button. Stop sharing before opening sensitive content.
 
@@ -209,6 +235,8 @@ For previews, copy `plugin/screen-previews` to `~/.hermes/plugins/screen-preview
 Use Flutter 3.47.6 or a compatible newer version. Build Windows on Windows with Visual Studio Desktop development with C++. For Linux, install the Flutter desktop build dependencies, GTK 3 and libsecret development packages. The desktop workflow builds x64 archives and checks that each client launches. Android requires the Android SDK and Java. The Android Gradle project uses local debug signing for test APKs. Configure your own signing key before distribution.
 
 On Apple platforms use Xcode, CocoaPods and a development team able to sign for the destination device. Building the optional iPhone broadcast host requires the iOS 27 SDK and Swift 6.4 or newer. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
+
+The SSH client uses [dartssh2](https://pub.dev/packages/dartssh2) and the terminal uses [xterm](https://pub.dev/packages/xterm). Both are MIT licensed.
 
 Apple builds require CMake, Perl and the Xcode command line tools. Run the matching native build below before opening the workspace in Xcode and again after `flutter clean`. The script downloads checksum-pinned FreeRDP and OpenSSL source archives, then builds static libraries under `build/rdp`. The Mac command builds both Apple silicon and Intel. The iOS simulator omits RDP. [Third-party notices](native/rdp/NOTICES.txt) are included in the app assets.
 

@@ -181,10 +181,11 @@ class _TileState extends State<_Tile> {
                                 Icons.circle,
                                 size: 7,
                                 color: switch (item.status) {
-                                  'Control' => _mint,
+                                  'Control' || 'SSH' || 'SFTP' => _mint,
                                   'Away' => Colors.amber,
                                   'In use' => Colors.orange,
-                                  'Offline' => Colors.redAccent,
+                                  'Offline' ||
+                                  'Disconnected' => Colors.redAccent,
                                   _ => _muted,
                                 },
                               ),

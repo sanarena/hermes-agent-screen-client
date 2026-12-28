@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'hermes.dart';
 import 'direct.dart';
+import 'ssh.dart';
+import 'vnc_transport.dart';
 import 'remote_keys.dart';
 import 'rfb.dart';
 import 'rdp.dart';
@@ -29,7 +31,8 @@ class Session {
     this.device,
   });
   final DirectDevice? device;
-  Socket? _directSocket;
+  VncConnection? _directSocket;
+  DesktopTunnel? _tunnel;
   late final keys = RemoteKeys(
     appleClient: Platform.isMacOS || Platform.isIOS,
     macHost: device?.kind == DeviceKind.mac,
@@ -356,10 +359,17 @@ class Session {
     }
 
     final stream = rfb = device?.kind == DeviceKind.rdp
-        ? RdpStream(device!, render)
-        : Rfb(source!, (bytes) {
-            if (valid()) send!(bytes);
-          }, render);
+        ? RdpStream(device!, render, endpoint: _tunnel?.endpoint)
+        : Rfb(
+            source!,
+            (bytes) {
+              if (valid()) send!(bytes);
+            },
+            render,
+            vencryptUser: device?.address.scheme == 'vencrypt'
+                ? device!.username
+                : null,
+          );
     stream.phoneBroadcast = viewOnly;
     stream.meter = meter;
     stream.onCursor = (cursor) {
@@ -409,18 +419,28 @@ class Session {
       final direct = device;
       if (direct != null) {
         display = direct.kind.label;
+        if (direct.via != null && direct.kind == DeviceKind.rdp) {
+          final tunnel = await DesktopTunnel.open(
+            direct.gateway,
+            direct.address,
+          );
+          if (!valid()) {
+            await tunnel.close();
+            return;
+          }
+          _tunnel = tunnel;
+        }
         if (direct.kind == DeviceKind.rdp) {
           await _receive(serial);
         } else {
-          final socket = await direct.connect();
+          final socket = await VncConnection.open(direct);
           if (!valid()) {
             socket.destroy();
             return;
           }
           _directSocket = socket;
-          unawaited(socket.done.catchError((Object _) {}));
 
-          await _receive(serial, socket, socket.add);
+          await _receive(serial, socket.stream, socket.add);
         }
         if (!valid()) return;
         await setControl(
@@ -586,6 +606,8 @@ class Session {
     _rpc?.events.remove(this);
     _directSocket?.destroy();
     _directSocket = null;
+    unawaited(_tunnel?.close());
+    _tunnel = null;
     _ws?.close();
     rfb?.close();
     rfb = null;
