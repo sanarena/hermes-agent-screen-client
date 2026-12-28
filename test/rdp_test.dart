@@ -1,0 +1,180 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hermes_screens/direct.dart';
+import 'package:hermes_screens/hermes.dart';
+import 'package:hermes_screens/library.dart';
+import 'package:hermes_screens/main.dart';
+import 'package:hermes_screens/rdp.dart';
+import 'package:hermes_screens/session.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  test('RDP endpoints cannot be misrouted to VNC or carry secrets', () {
+    expect(
+      deviceAddress('work.example', DeviceKind.rdp).toString(),
+      'rdp://work.example:3389',
+    );
+    expect(deviceAddress('rdp://[::1]:3391', DeviceKind.rdp).port, 3391);
+    for (final raw in [
+      '',
+      'vnc://host',
+      'rdp://user:pass@host',
+      'host/path',
+      'host:0',
+      'host:65536',
+      'host?secret',
+      'host#fragment',
+      'two hosts',
+    ]) {
+      expect(
+        () => deviceAddress(raw, DeviceKind.rdp),
+        throwsA(isA<Problem>()),
+        reason: raw,
+      );
+    }
+    expect(
+      () => deviceAddress('rdp://host', DeviceKind.windows),
+      throwsA(isA<Problem>()),
+    );
+    expect(rdpAccount(r'ACME\person'), ('ACME', 'person'));
+    expect(rdpAccount('person@example.com'), ('', 'person@example.com'));
+    for (final raw in [' ', r'a\b\c', r'\user', 'x\x00']) {
+      expect(() => rdpAccount(raw), throwsA(isA<Problem>()));
+    }
+  });
+  test(
+    'RDP input preserves extended keys, mouse releases and both wheel axes',
+    () {
+      expect(rdpScanCode(0xffe3), 29);
+      expect(rdpScanCode(0xff51), 0x14b);
+      expect(rdpScanCode(0xffc9), 88);
+      expect(rdpScanCode(67), 46);
+      expect(rdpScanCode(0x1002603), isNull);
+      expect(rdpMouseFlags(0, 4), [0xa000]);
+      expect(rdpMouseFlags(4, 0), [0x2000]);
+      expect(rdpMouseFlags(1, 1), [0x800]);
+      expect(rdpMouseFlags(0, 8), [0x278]);
+      expect(rdpMouseFlags(0, 16), [0x388]);
+      expect(rdpMouseFlags(0, 32), [0x588]);
+      expect(rdpMouseFlags(0, 64), [0x478]);
+    },
+  );
+  test('RDP credentials round-trip without VNC password limits or plaintext in preferences', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final uri = deviceAddress('test.invalid', DeviceKind.rdp);
+    final pin = 'a' * 64;
+    final server = Library(prefs).add(
+      'Desk',
+      uri,
+      pin,
+      device: DirectDevice(
+        DeviceKind.rdp,
+        uri,
+        username: r'test\person',
+        fingerprint: pin,
+      ),
+    );
+    await server.unlockDevice('long-🔒-fixture', remember: true);
+    expect(prefs.getString('servers'), isNot(contains('long-')));
+    final restored = Library(prefs).servers.single;
+    await restored.restoringPassword;
+    expect(restored.device!.username, r'test\person');
+    expect(restored.device!.password, 'long-🔒-fixture');
+    expect(restored.device!.fingerprint, pin);
+    expect(restored.locked, isFalse);
+  });
+
+  // Optional real FreeRDP Sample server on loopback. Supply the test bridge
+  // path and fixture port with --dart-define when running this suite.
+  const port = int.fromEnvironment('RDP_LOOPBACK_PORT');
+  if (port == 0) return;
+  final uri = deviceAddress('127.0.0.1:$port', DeviceKind.rdp);
+  test('Live RDP rejects a changed certificate and delivers the desktop and input updates', () async {
+    final pin = await inspectRdp(uri);
+    expect(pin.length, 64);
+    final device = DirectDevice(
+      DeviceKind.rdp,
+      uri,
+      username: 'demo',
+      password: 'fixture',
+      fingerprint: pin,
+    );
+    final mismatch = DirectDevice(
+      DeviceKind.rdp,
+      uri,
+      username: 'demo',
+      fingerprint: '0' * 64,
+    );
+    await expectLater(
+      RdpStream(
+        mismatch,
+        (_, _, _) => fail('wrong host'),
+      ).run(password: 'fixture'),
+      throwsA(
+        isA<Problem>().having(
+          (e) => e.message,
+          'error',
+          contains('certificate changed'),
+        ),
+      ),
+    );
+    final second = Completer<void>();
+    int frames = 0;
+    final session = Session(
+      Hermes(uri, pin, {}, (_) async {}),
+      () => throw StateError('unexpected gateway'),
+      'desktop',
+      (data, w, h) {
+        expect(data.length, w * h * 4);
+        expect(data[3], 255);
+        if (++frames == 2) second.complete();
+      },
+      () {},
+      device: device,
+    );
+    addTearDown(session.close);
+    await session.connect();
+    expect(session.canSend, isTrue, reason: session.failure);
+    session.rfb!.pointer(510, 465, 0);
+    await second.future.timeout(const Duration(seconds: 4));
+    await session.setControl(false);
+    expect(session.canSend, isFalse);
+    await session.setControl(true);
+    expect(session.canSend, isTrue);
+  });
+  testWidgets(
+    'Real certificate makes the phone-sized login appear without a VNC password field',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 640);
+      addTearDown(t.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      await t.pumpWidget(
+        Screens(Library(await SharedPreferences.getInstance())),
+      );
+      await t.tap(find.text('Add your first server'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Hermes Agent Screens').last);
+      await t.pumpAndSettle();
+      await t.tap(find.text('RDP · Windows / xrdp').last);
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).first, uri.authority);
+      await t.runAsync(() async {
+        await t.tap(find.text('Continue'));
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+      });
+      await t.pumpAndSettle();
+      expect(find.text('Username'), findsOneWidget);
+      expect(find.text('Password'), findsOneWidget);
+      expect(find.text('VNC password'), findsNothing);
+      expect(find.text('Remember password'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+    },
+  );
+}

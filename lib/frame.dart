@@ -10,7 +10,7 @@ import 'rfb.dart';
 class DesktopFrame {
   final ui.Image base;
   final Map<int, ui.Image> overlay;
-  final Rfb owner;
+  final DesktopStream owner;
   DesktopFrame(this.owner, this.base, this.overlay);
   bool _painted = false;
   void recordPaint() {
@@ -41,7 +41,10 @@ class DesktopFrame {
     return done.future;
   }
 
-  static Future<DesktopFrame> next(Rfb stream, DesktopFrame? previous) async {
+  static Future<DesktopFrame> next(
+    DesktopStream stream,
+    DesktopFrame? previous,
+  ) async {
     final w = stream.width, h = stream.height;
     final dirty = stream.changed.toList();
     stream.changed.clear();
@@ -67,7 +70,7 @@ class DesktopFrame {
         buffer.dispose();
       }
     }
-    const t = Rfb.tile;
+    const t = DesktopStream.tile;
     // Sparse changes can eventually touch every tile. Rebase before the
     // overlays grow into another full texture and hundreds of draw calls.
     final overlayLimit = math.min(32, math.max(6, w * h ~/ (t * t * 3)));
@@ -94,7 +97,8 @@ class DesktopFrame {
     }
     final updates = <int, Future<ui.Image>>{};
     for (final id in dirty) {
-      final x = id % Rfb.columns * t, y = id ~/ Rfb.columns * t;
+      final x = id % DesktopStream.columns * t,
+          y = id ~/ DesktopStream.columns * t;
       final tw = math.min(w - x, t), th = math.min(h - y, t);
       final patch = Uint32List(tw * th);
       for (int row = 0; row < th; row++) {
@@ -123,8 +127,8 @@ class DesktopFrame {
     canvas.scale(dest.width / width, dest.height / height);
     canvas.drawImage(base, ui.Offset.zero, paint);
     for (final item in overlay.entries) {
-      final x = item.key % Rfb.columns * Rfb.tile,
-          y = item.key ~/ Rfb.columns * Rfb.tile;
+      final x = item.key % DesktopStream.columns * DesktopStream.tile,
+          y = item.key ~/ DesktopStream.columns * DesktopStream.tile;
       canvas.drawImage(
         item.value,
         ui.Offset(x.toDouble(), y.toDouble()),

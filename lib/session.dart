@@ -6,6 +6,7 @@ import 'hermes.dart';
 import 'direct.dart';
 import 'remote_keys.dart';
 import 'rfb.dart';
+import 'rdp.dart';
 import 'session_policy.dart';
 import 'streaming.dart';
 import 'cpu_load.dart';
@@ -302,7 +303,7 @@ class Session {
   int _epoch = -1, _serial = 0, _retries = 0;
   Rpc? _rpc;
   WebSocket? _ws;
-  Rfb? rfb;
+  DesktopStream? rfb;
   Timer? _timer;
   Future<void>? _changing;
   bool _visible = true;
@@ -342,23 +343,23 @@ class Session {
   }
 
   Future<void> _receive(
-    Stream<dynamic> source,
-    void Function(List<int>) send,
-    int serial,
-  ) async {
+    int serial, [
+    Stream<dynamic>? source,
+    void Function(List<int>)? send,
+  ]) async {
     bool valid() => !ended && serial == _serial;
     final first = Completer<void>();
-    final stream = rfb = Rfb(
-      source,
-      (bytes) {
-        if (valid()) send(bytes);
-      },
-      (rgba, w, h) {
-        if (!valid()) return;
-        onFrame(rgba, w, h);
-        if (!first.isCompleted) first.complete();
-      },
-    );
+    void render(Uint8List rgba, int w, int h) {
+      if (!valid()) return;
+      onFrame(rgba, w, h);
+      if (!first.isCompleted) first.complete();
+    }
+
+    final stream = rfb = device?.kind == DeviceKind.rdp
+        ? RdpStream(device!, render)
+        : Rfb(source!, (bytes) {
+            if (valid()) send!(bytes);
+          }, render);
     stream.phoneBroadcast = viewOnly;
     stream.meter = meter;
     stream.onCursor = (cursor) {
@@ -407,15 +408,20 @@ class Session {
     try {
       final direct = device;
       if (direct != null) {
-        final socket = await direct.connect();
-        if (!valid()) {
-          socket.destroy();
-          return;
-        }
-        _directSocket = socket;
-        unawaited(socket.done.catchError((Object _) {}));
         display = direct.kind.label;
-        await _receive(socket, socket.add, serial);
+        if (direct.kind == DeviceKind.rdp) {
+          await _receive(serial);
+        } else {
+          final socket = await direct.connect();
+          if (!valid()) {
+            socket.destroy();
+            return;
+          }
+          _directSocket = socket;
+          unawaited(socket.done.catchError((Object _) {}));
+
+          await _receive(serial, socket, socket.add);
+        }
         if (!valid()) return;
         await setControl(
           !viewOnly && !_manualRelease && (_wantsControl || _directControl),
@@ -475,9 +481,9 @@ class Session {
         return;
       }
       _ws = ws;
-      await _receive(ws, (bytes) {
+      await _receive(serial, ws, (bytes) {
         if (ws.readyState == WebSocket.open) ws.add(bytes);
-      }, serial);
+      });
       if (!valid()) return;
       final returning = _interruptedReturn;
       _interruptedReturn = null;
@@ -637,7 +643,11 @@ class Session {
         throw const Problem('This device supports text clipboard only.');
       }
       if (text != null) {
-        stream.sendClipboard(text);
+        if (stream is RdpStream) {
+          await stream.preparePaste(text);
+        } else {
+          stream.sendClipboard(text);
+        }
         await Future<void>.delayed(const Duration(milliseconds: 100));
         if (canSend && identical(rfb, stream)) {
           stream.chord(118, [keys.primary]);
@@ -651,6 +661,7 @@ class Session {
         }
       };
       try {
+        if (stream is RdpStream) stream.requestCopy(true);
         stream.chord(99, [keys.primary]);
         return await response.future.timeout(
           const Duration(seconds: 3),
@@ -659,6 +670,7 @@ class Session {
           ),
         );
       } finally {
+        if (stream is RdpStream) stream.requestCopy(false);
         stream.onClipboard = null;
       }
     }
@@ -691,7 +703,16 @@ class Session {
   Future<void> _finish() async {
     ended = true;
     focus.dispose();
+    final stream = rfb;
     _disconnect();
+    // A Mac viewer owns its Flutter engine. Let the native worker release
+    // its socket before that engine goes away.
+    if (stream is RdpStream) {
+      await stream.stopped.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+    }
     try {
       await _changing;
       await _resuming;

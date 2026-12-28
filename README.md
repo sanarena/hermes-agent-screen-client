@@ -2,10 +2,22 @@
 
 A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Connect to an existing device screen by IP or hostname, or keep Hermes Agent Screens in the same library. The library starts empty.
 
-## Connect without Hermes
+## Connect by RDP
+
+On Mac, iPhone or iPad, choose **Add server → RDP · Windows / xrdp**. Enter the computer’s IP address or hostname. The port defaults to 3389. For a different port, enter `desktop.example.com:3390`. Use a private LAN or VPN.
+
+1. Enable Remote Desktop on the Windows host, or configure [xrdp](https://github.com/neutrinolabs/xrdp) with TLS on Linux. Use an account allowed to sign in remotely.
+2. Select **Continue**. Compare the displayed SHA-256 certificate fingerprint with the one supplied by the administrator through a trusted channel. Cancel if you cannot verify it.
+3. Enter your username, `DOMAIN\user` or `user@domain` and your account password. **Remember password** is optional and uses Keychain. Select **Save & connect**. The app checks the pinned certificate on every connection. If it changes, verify the replacement before removing and adding the server again.
+
+The [FreeRDP](https://github.com/FreeRDP/FreeRDP) client connects directly inside the viewer. It supports TLS, password-based NLA, the app’s keyboard and touchpad, open-screen switching, and Unicode text clipboard when the host permits it. The initial desktop request is 1600 × 1000. Remote Desktop can start a separate desktop or lock the physical console according to the host configuration. Watch mode suppresses local input but still starts an RDP login.
+
+This first RDP integration covers macOS and physical iOS devices. It excludes RD Gateway, Microsoft Entra web sign-in, smart cards, audio, drives and file or image redirection. Windows, Linux and Android clients still offer Hermes and VNC.
+
+## Connect by VNC
 
 1. Set up sharing on the device you want to see. Choose a **separate VNC password** of up to eight printable ASCII characters. Use a private VPN and limit incoming connections to trusted devices.
-2. On the viewing device, choose **Add server** or **+**, then change **Connect to** from Hermes Agent Screens to the device type.
+2. On the viewing device, choose **Add server** or **+**, then change **Connect to** to **VNC · Screen Sharing**, then select the remote device type.
 3. Enter its IP or hostname and optional port, a nickname, and the sharing password. For a permanent host, check **Remember VNC password** to save it in this device’s secure storage. Select **Save & connect**. To reconnect, tap the saved device. You can also change **Remember VNC password** from the device menu while connected or unlocked. Turning it off deletes the saved copy and retains access until you quit. Use its menu to update the password, watch or remove it.
 
 | Device to share | What to set up |
@@ -16,13 +28,13 @@ A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Con
 | Android | Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG), set a password, start the server and approve screen sharing. Grant its optional Accessibility permission only if you want to allow input. |
 | iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Share my screen** on the empty library or under **Session options**. Choose a private IPv4 address. Turn on **Share only Hermes Screens** to limit capture to this app, then create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
 
-**Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. The client supports classic VNC password authentication. It does not negotiate RDP, VeNCrypt, proprietary logins or passwordless sessions.
+**Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. The client supports classic VNC password authentication. VNC mode does not negotiate VeNCrypt, proprietary logins or passwordless sessions.
 
 After capture starts, choose **Continue in app** to show the viewer your library and any remote screens you open. A bar shows the viewer’s address and a **Stop sharing** button. Stop sharing before opening sensitive content.
 
 Each iPhone invitation accepts one viewer, expires after two minutes without a connection, and closes after three wrong passwords. The next broadcast requires a fresh invitation. The iPhone client can still control other supported hosts. No system-wide iPhone input is sent.
 
-The app connects to a saved direct device only when requested. Watch disables local input. Control shares the existing desktop with the person at that device, subject to the host's permissions. Direct sessions can share Latin-1 text when the VNC server supports clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. With previews and the switcher enabled, the mobile library reuses the switcher’s in-memory thumbnail for each open direct connection. No second stream is opened. Optional remembered passwords use platform secure storage. Invitations are never saved.
+The app connects to a saved direct device only when requested. Watch disables local input. VNC control shares the existing desktop with the person at that device, subject to the host’s permissions. Direct sessions can share Latin-1 text when the VNC server supports clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. With previews and the switcher enabled, the mobile library reuses the switcher’s in-memory thumbnail for each open direct connection. No second stream is opened. Optional remembered passwords use platform secure storage. Invitations are never saved.
 
 ## Connect with Hermes
 
@@ -76,7 +88,7 @@ Use **Screen settings** in a viewer to change the auto hand-back delay from 5 to
 
 The viewer normally targets 60 fps. Two consecutive CPU readings of at least 80% lower the ceiling to 30 fps. A reading of 93% or above lowers it to 15 fps. During pointer movement, scrolling and typing those ceilings rise to 45 and 30 fps respectively. Input is sent immediately and the first action can wake a waiting frame request. After 1.5 seconds without input the boost ends. The rate recovers in 15 fps steps after three consecutive readings at or below 68%. Thermal protection and lower user or network limits still apply. The CPU limiter leaves image resolution and color depth unchanged.
 
-Mac, iOS, Windows and Linux viewers use local CPU counters. Android uses app CPU time and system thermal status. An iPhone sending a broadcast also limits capture work. For a Hermes host, **agent-screens 1.2** adds aggregate Linux CPU counters via the authenticated `/api/plugins/agent-screens/cpu` route. Visible, changing sessions check at most once every three seconds. If the route is unavailable, the viewer continues to use local readings. Direct VNC connections do not supply remote CPU counters. Turn on **Show performance** to see a CPU cap when it applies.
+Mac, iOS, Windows and Linux viewers use local CPU counters. Android uses app CPU time and system thermal status. An iPhone sending a broadcast also limits capture work. For a Hermes host, **agent-screens 1.2** adds aggregate Linux CPU counters via the authenticated `/api/plugins/agent-screens/cpu` route. Visible, changing sessions check at most once every three seconds. If the route is unavailable, the viewer continues to use local readings. Direct VNC and RDP connections do not supply remote CPU counters. Turn on **Show performance** to see a CPU cap when it applies.
 
 iPhone sharing targets 60 fps during motion. The broadcaster waits for a new sample when idle. At 60 fps the viewer requests the next capture while the current JPEG arrives, with at most one extra request in flight.
 
@@ -178,6 +190,8 @@ Use Flutter 3.47.6 or a compatible newer version. Build Windows on Windows with 
 
 On Apple platforms use Xcode, CocoaPods and a development team able to sign for the destination device. Building the optional iPhone broadcast host requires the iOS 27 SDK and Swift 6.4 or newer. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
 
+Apple builds require CMake, Perl and the Xcode command line tools. Run the matching native build below before opening the workspace in Xcode and again after `flutter clean`. The script downloads checksum-pinned FreeRDP and OpenSSL source archives, then builds static libraries under `build/rdp`. The Mac command builds both Apple silicon and Intel. The iOS simulator omits RDP. [Third-party notices](native/rdp/NOTICES.txt) are included in the app assets.
+
 ```sh
 flutter pub get
 dart analyze lib test tool
@@ -186,8 +200,8 @@ flutter test --no-pub
 flutter build windows --release
 flutter build linux --release
 flutter build apk --release
-flutter build macos --release
-flutter build ios --release
+native/rdp/build.sh macosx && flutter build macos --release
+native/rdp/build.sh iphoneos && flutter build ios --release
 ```
 
 - The macOS RunnerTests target exercises two independently hosted Flutter windows and their close paths. Run it in Xcode. The private pasteboard test is `tool/mac_clipboard_qa.sh` after a Mac release build.

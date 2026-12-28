@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hermes.dart';
 import 'direct.dart';
+import 'rdp.dart';
 import 'phone_share.dart';
 import 'library.dart';
 import 'previews.dart';
@@ -43,6 +44,8 @@ Future<void> main() async {
                 DeviceKind.values.byName(item['device']),
                 Uri.parse(item['url']),
                 password: item['devicePassword'],
+                username: item['deviceUser'] ?? '',
+                fingerprint: item['pin'],
               ),
       )..locked = false;
       server.names[item['name']] = item['display'];
@@ -456,6 +459,7 @@ class _HomeState extends State<Home> {
           'previews': showPreviews,
           'url': s.endpoint,
           if (s.direct) 'device': s.device!.kind.name,
+          if (s.direct) 'deviceUser': s.device!.username,
           if (s.direct) 'devicePassword': s.device!.password,
           'name': name,
           'label': s.label,
@@ -1456,7 +1460,13 @@ class _HomeState extends State<Home> {
         color: mint,
         size: 24,
       );
-      final status = tab?.status ?? (kind.viewOnly ? 'View only' : 'VNC');
+      final status =
+          tab?.status ??
+          (kind.viewOnly
+              ? 'View only'
+              : kind == DeviceKind.rdp
+              ? 'RDP'
+              : 'VNC');
       return Material(
         key: ValueKey((s, n)),
         color: panel,
@@ -1567,7 +1577,7 @@ class _HomeState extends State<Home> {
                         try {
                           await s.unlockDevice(password, remember: remember);
                           result = s.remembersPassword
-                              ? 'VNC password saved securely.'
+                              ? 'Password saved securely.'
                               : remember
                               ? 'Secure storage unavailable. Password kept until quit.'
                               : 'Saved password deleted. Available until you quit.';
@@ -1602,7 +1612,11 @@ class _HomeState extends State<Home> {
                       CheckedPopupMenuItem(
                         value: 'remember',
                         checked: s.remembersPassword,
-                        child: const Text('Remember VNC password'),
+                        child: Text(
+                          kind == DeviceKind.rdp
+                              ? 'Remember password'
+                              : 'Remember VNC password',
+                        ),
                       ),
                     const PopupMenuItem(
                       value: 'password',
@@ -1877,6 +1891,7 @@ class _LoginState extends State<Login> {
       user = TextEditingController(text: 'admin'),
       password = TextEditingController();
   String? pin, error;
+  bool get rdp => kind == DeviceKind.rdp;
   late DeviceKind? kind = widget.server?.device?.kind;
   late bool remember = widget.server?.remembersPassword ?? false;
   bool busy = false;
@@ -1903,7 +1918,16 @@ class _LoginState extends State<Login> {
         throw const Problem('This server is already saved.');
       }
       if (kind != null) {
-        if (password.text.isEmpty ||
+        if (rdp) {
+          if (old == null && pin == null) {
+            pin = await inspectRdp(url);
+            return;
+          }
+          if (old == null) rdpAccount(user.text);
+          if (password.text.isEmpty || password.text.contains('\x00')) {
+            throw const Problem('Enter the account password.');
+          }
+        } else if (password.text.isEmpty ||
             password.text.length > 8 ||
             password.text.codeUnits.any((c) => c < 32 || c > 126)) {
           throw const Problem(
@@ -1915,8 +1939,13 @@ class _LoginState extends State<Login> {
             widget.lib.add(
               name.text.trim().isEmpty ? url.host : name.text.trim(),
               url,
-              '',
-              device: DirectDevice(kind!, url),
+              pin ?? '',
+              device: DirectDevice(
+                kind!,
+                url,
+                username: rdp ? user.text.trim() : '',
+                fingerprint: pin ?? '',
+              ),
             );
         await server.unlockDevice(password.text, remember: remember);
         if (mounted) Navigator.pop(context, server);
@@ -1972,7 +2001,7 @@ class _LoginState extends State<Login> {
         initial
             ? 'Add server'
             : kind != null
-            ? 'Connect to ${widget.server!.label}'
+            ? 'Connect to ${widget.server?.label ?? host.text}'
             : 'Sign in to ${widget.server?.label ?? host.text}',
       ),
       content: SizedBox(
@@ -1984,7 +2013,11 @@ class _LoginState extends State<Login> {
             children: [
               if (initial) ...[
                 DropdownButtonFormField<String>(
-                  initialValue: kind?.name ?? 'hermes',
+                  initialValue: rdp
+                      ? 'rdp'
+                      : kind == null
+                      ? 'hermes'
+                      : 'vnc',
                   isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Connect to'),
                   items: [
@@ -1992,23 +2025,57 @@ class _LoginState extends State<Login> {
                       value: 'hermes',
                       child: Text('Hermes Agent Screens'),
                     ),
-                    for (final k in DeviceKind.values)
-                      DropdownMenuItem(value: k.name, child: Text(k.label)),
+                    if (rdpAvailable)
+                      const DropdownMenuItem(
+                        value: 'rdp',
+                        child: Text('RDP · Windows / xrdp'),
+                      ),
+                    const DropdownMenuItem(
+                      value: 'vnc',
+                      child: Text('VNC · Screen Sharing'),
+                    ),
                   ],
                   onChanged: busy
                       ? null
                       : (value) => setState(() {
-                          kind = value == 'hermes'
-                              ? null
-                              : DeviceKind.values.byName(value!);
+                          kind = switch (value) {
+                            'rdp' => DeviceKind.rdp,
+                            'vnc' => DeviceKind.mac,
+                            _ => null,
+                          };
+                          user.text = rdp ? '' : 'admin';
                           password.clear();
                           error = null;
                           remember = false;
                         }),
                 ),
                 const SizedBox(height: 16),
+                if (kind != null && !rdp) ...[
+                  DropdownButtonFormField<DeviceKind>(
+                    initialValue: kind,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Remote device',
+                    ),
+                    items: [
+                      for (final k in DeviceKind.values)
+                        if (k != DeviceKind.rdp)
+                          DropdownMenuItem(value: k, child: Text(k.label)),
+                    ],
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() {
+                            kind = v;
+                            password.clear();
+                            remember = false;
+                            error = null;
+                          }),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 TextField(
                   autofocus: true,
+                  autocorrect: false,
                   controller: host,
                   enabled: !busy,
                   keyboardType: TextInputType.url,
@@ -2027,46 +2094,86 @@ class _LoginState extends State<Login> {
                   decoration: const InputDecoration(
                     labelText: 'Server name (optional)',
                   ),
-                  onSubmitted: kind == null ? (_) => submit() : null,
+                  onSubmitted: kind == null || rdp ? (_) => submit() : null,
                 ),
               ],
               if (kind != null) ...[
                 if (initial) const SizedBox(height: 16),
-                if (!initial)
+                if (!initial && widget.server != null)
                   Text(widget.server!.url.authority, style: caption),
-                TextField(
-                  controller: password,
-                  autofocus: !initial,
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: kind!.viewOnly
-                        ? 'Temporary password'
-                        : 'VNC password',
-                    helperText: '1–8 characters · separate from your login',
+                if (rdp && pin != null) ...[
+                  const Text(
+                    'Verify this SHA-256 fingerprint with the host before connecting. It will be checked on every connection.',
+                    style: caption,
                   ),
-                  onSubmitted: (_) => submit(),
-                ),
-                if (!kind!.viewOnly)
-                  CheckboxListTile(
-                    value: remember,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Remember VNC password'),
-                    subtitle: Text(
-                      Platform.isIOS || Platform.isMacOS
-                          ? 'Save securely in Keychain on this device.'
-                          : 'Save in secure storage on this device.',
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    pin!.replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} '),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      color: mint,
                     ),
-                    onChanged: (v) => setState(() => remember = v!),
                   ),
-                const SizedBox(height: 12),
-                Text(kind!.guide),
-                const SizedBox(height: 12),
-                const Text(
-                  'Use a trusted private network or VPN. Classic VNC does not encrypt screen or keyboard traffic. Never expose it to the internet.',
-                  style: TextStyle(color: Color(0xfff6b57d), fontSize: 13),
-                ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: user,
+                    autofocus: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Username',
+                      hintText: r'DOMAIN\user or user@domain',
+                    ),
+                    textInputAction: TextInputAction.next,
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if (rdp && widget.server != null)
+                  Text(widget.server!.device!.username),
+                if (!rdp || !initial) ...[
+                  TextField(
+                    controller: password,
+                    autofocus: !initial && pin == null,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: rdp
+                          ? 'Password'
+                          : kind!.viewOnly
+                          ? 'Temporary password'
+                          : 'VNC password',
+                      helperText: rdp
+                          ? null
+                          : '1–8 characters · separate from your login',
+                    ),
+                    onSubmitted: (_) => submit(),
+                  ),
+                  if (!kind!.viewOnly)
+                    CheckboxListTile(
+                      value: remember,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        rdp ? 'Remember password' : 'Remember VNC password',
+                      ),
+                      subtitle: Text(
+                        Platform.isIOS || Platform.isMacOS
+                            ? 'Save securely in Keychain on this device.'
+                            : 'Save in secure storage on this device.',
+                      ),
+                      onChanged: (v) => setState(() => remember = v!),
+                    ),
+                  const SizedBox(height: 12),
+                ],
+                if (!rdp || initial) Text(kind!.guide),
+                if (!rdp) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Use a trusted private network or VPN. Classic VNC does not encrypt screen or keyboard traffic. Never expose it to the internet.',
+                    style: TextStyle(color: Color(0xfff6b57d), fontSize: 13),
+                  ),
+                ],
               ] else if (!initial) ...[
                 if (pin != null) ...[
                   const Text(
@@ -2125,6 +2232,12 @@ class _LoginState extends State<Login> {
           child: Text(
             busy
                 ? 'Connecting…'
+                : rdp
+                ? (initial
+                      ? 'Continue'
+                      : widget.server == null
+                      ? 'Save & connect'
+                      : 'Save')
                 : kind != null
                 ? (initial
                       ? (kind!.viewOnly ? 'Save & watch' : 'Save & connect')

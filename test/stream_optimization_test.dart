@@ -95,7 +95,7 @@ void main() {
       ..pixels = Uint32List(1024 * 1024);
     var frame = await DesktopFrame.next(remote, null);
     for (int i = 0; i < 7; i++) {
-      final x = i % 4 * Rfb.tile, y = i ~/ 4 * Rfb.tile;
+      final x = i % 4 * DesktopStream.tile, y = i ~/ 4 * DesktopStream.tile;
       remote.pixels[y * 1024 + x] = 0xff00ff00;
       remote.mark(x, y, 1, 1);
       final next = await DesktopFrame.next(remote, frame);
@@ -106,7 +106,7 @@ void main() {
     expect(frame.overlay, isEmpty);
     final bytes = await frame.base.toByteData();
     for (int i = 0; i < 7; i++) {
-      final at = ((i ~/ 4 * 1024 + i % 4) * Rfb.tile) * 4;
+      final at = ((i ~/ 4 * 1024 + i % 4) * DesktopStream.tile) * 4;
       expect(bytes!.getUint32(at, Endian.little), 0xff00ff00);
     }
     frame.dispose();

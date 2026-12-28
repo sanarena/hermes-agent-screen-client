@@ -31,28 +31,17 @@ class CursorShape {
   }
 }
 
-// RFB 3.8 inside Hermes' authenticated, single-use display socket.
-// The TCP byte stream can be split anywhere across WebSocket frames.
-class Rfb {
-  final StreamIterator<dynamic> _stream;
-  final void Function(List<int>) send;
+// Shared desktop surface and input contract for native protocols.
+abstract class DesktopStream {
+  DesktopStream(this.frame);
   final void Function(Uint8List, int, int) frame;
   void Function(CursorShape?)? onCursor;
-  CursorShape? _shape;
   bool phoneBroadcast = false;
   Uint8List? jpeg;
-  bool _local = false;
-  Rfb(Stream<dynamic> stream, this.send, this.frame)
-    : _stream = StreamIterator(stream);
-  Uint8List _chunk = Uint8List(0);
-  int _offset = 0;
   int width = 0, height = 0;
   late Uint32List pixels;
-  final _inflated = _Inflated();
-  late final _decoder = ZLibDecoder().startChunkedConversion(_inflated);
   StreamMeter? meter;
-  bool _small = false;
-  bool _closed = false;
+  void Function(String)? onClipboard;
   final changed = <int>{};
   static const tile = 256;
   static const columns = 256;
@@ -64,6 +53,32 @@ class Rfb {
     }
   }
 
+  set visible(bool value);
+  void close();
+  void localPointer(bool local);
+  Future<void> run({String? password});
+  void sendClipboard(String text);
+  void pointer(int x, int y, int buttons);
+  void key(int keysym, bool down);
+  void chord(int code, List<int> modifiers);
+  void typeKeys(Iterable<int> keys);
+}
+
+// RFB 3.8 inside Hermes' authenticated, single-use display socket.
+// The TCP byte stream can be split anywhere across WebSocket frames.
+class Rfb extends DesktopStream {
+  final StreamIterator<dynamic> _stream;
+  final void Function(List<int>) send;
+  CursorShape? _shape;
+  bool _local = false;
+  Rfb(Stream<dynamic> stream, this.send, super.frame)
+    : _stream = StreamIterator(stream);
+  Uint8List _chunk = Uint8List(0);
+  int _offset = 0;
+  final _inflated = _Inflated();
+  late final _decoder = ZLibDecoder().startChunkedConversion(_inflated);
+  bool _small = false;
+  bool _closed = false;
   int rgb565(int n) {
     final r = (n >> 11) & 31, g = (n >> 5) & 63, b = n & 31;
     return 0xff000000 |
@@ -105,6 +120,7 @@ class Rfb {
 
   bool _visible = true;
   bool? _deferred;
+  @override
   set visible(bool value) {
     _visible = value;
     if (value && _deferred != null && !_closed) {
@@ -113,6 +129,7 @@ class Rfb {
     }
   }
 
+  @override
   void close() {
     _closed = true;
     _pacer.wake();
@@ -164,6 +181,7 @@ class Rfb {
 
   // Ask the server for cursor shape separately when controlling. This
   // avoids a framebuffer redraw and image upload on each pointer move.
+  @override
   void localPointer(bool local) {
     if (phoneBroadcast) {
       // Tight, JPEG quality 8 and DesktopSize. The iOS broadcaster is
@@ -268,7 +286,7 @@ class Rfb {
     ]);
   }
 
-  void Function(String)? onClipboard;
+  @override
   void sendClipboard(String text) {
     if (text.length > 1024 * 1024 || text.runes.any((r) => r > 255)) {
       throw const Problem(
@@ -316,6 +334,7 @@ class Rfb {
     }
   }
 
+  @override
   Future<void> run({String? password}) async {
     try {
       await _handshake(password);
@@ -609,9 +628,11 @@ class Rfb {
     _pacer.accelerate(timing.limit);
   }
 
+  @override
   void key(int keysym, bool down) => _input(_key(keysym, down));
 
   // Keep the entire stroke in one WebSocket frame, including releases.
+  @override
   void chord(int code, List<int> modifiers) => _input([
     for (final m in modifiers) ..._key(m, true),
     ..._key(code, true),
@@ -620,6 +641,7 @@ class Rfb {
   ]);
   // Native input methods can commit a whole word in one edit. Keep every
   // press and release together and avoid a socket write per character.
+  @override
   void typeKeys(Iterable<int> keys) {
     var packet = <int>[];
     for (final code in keys) {
@@ -633,6 +655,7 @@ class Rfb {
     if (packet.isNotEmpty) _input(packet);
   }
 
+  @override
   void pointer(int x, int y, int buttons) =>
       _input([5, buttons, x >> 8, x & 255, y >> 8, y & 255]);
 }

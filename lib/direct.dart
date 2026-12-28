@@ -7,6 +7,10 @@ import 'package:pointycastle/block/des_base.dart';
 import 'hermes.dart';
 
 enum DeviceKind {
+  rdp(
+    'Remote Desktop',
+    'Enable Remote Desktop on Windows or use xrdp on Linux. Connect over a trusted LAN or VPN. TLS is required.',
+  ),
   mac(
     'Mac',
     'On the Mac, open System Settings → General → Sharing → Screen Sharing. Allow VNC viewers to control the screen with a separate VNC password.',
@@ -31,15 +35,21 @@ enum DeviceKind {
   const DeviceKind(this.label, this.guide);
   final String label, guide;
   bool get viewOnly => this == ios;
-  int get port => viewOnly ? 5901 : 5900;
+  int get port => this == rdp
+      ? 3389
+      : viewOnly
+      ? 5901
+      : 5900;
 }
 
 Uri deviceAddress(String input, DeviceKind kind) {
   final text = input.trim();
-  final u = Uri.tryParse(text.contains('://') ? text : 'vnc://$text');
+  final rdp = kind == DeviceKind.rdp;
+  final scheme = rdp ? 'rdp' : 'vnc';
+  final u = Uri.tryParse(text.contains('://') ? text : '$scheme://$text');
   if (RegExp(r':0*/?$').hasMatch(text) ||
       u == null ||
-      !['vnc', 'vncs'].contains(u.scheme) ||
+      (rdp ? u.scheme != 'rdp' : !['vnc', 'vncs'].contains(u.scheme)) ||
       u.host.isEmpty ||
       u.userInfo.isNotEmpty ||
       u.hasQuery ||
@@ -47,6 +57,9 @@ Uri deviceAddress(String input, DeviceKind kind) {
       !['', '/'].contains(u.path) ||
       u.host.contains('%') ||
       (u.hasPort && (u.port < 1 || u.port > 65535))) {
+    if (rdp) {
+      throw const Problem('Enter an RDP hostname or IP and optional port.');
+    }
     throw const Problem('Enter a device IP or hostname and optional VNC port.');
   }
   return Uri(
@@ -60,9 +73,17 @@ class DirectDevice {
   final DeviceKind kind;
   final Uri address;
   String? password;
-  DirectDevice(this.kind, this.address, {this.password});
+  final String username, fingerprint;
+  DirectDevice(
+    this.kind,
+    this.address, {
+    this.password,
+    this.username = '',
+    this.fingerprint = '',
+  });
 
   Future<Socket> connect() async {
+    if (kind == DeviceKind.rdp) throw StateError('Use the RDP transport');
     if (password == null) throw const Problem('Enter the VNC password.');
     const timeout = Duration(seconds: 7);
     final socket = address.scheme == 'vncs'

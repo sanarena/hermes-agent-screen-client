@@ -115,6 +115,7 @@ class Server extends ChangeNotifier {
     'label': label,
     'url': endpoint,
     if (direct) 'device': device!.kind.name,
+    if (device?.kind == DeviceKind.rdp) 'username': device!.username,
     'pin': pin,
     'names': names,
     'running': running.toList(),
@@ -388,7 +389,12 @@ class Library extends ChangeNotifier {
           data: data,
           device: kind == null
               ? null
-              : DirectDevice(kind, deviceAddress(uri.toString(), kind)),
+              : DirectDevice(
+                  kind,
+                  deviceAddress(uri.toString(), kind),
+                  username: data['username'] ?? '',
+                  fingerprint: data['pin'],
+                ),
         );
       }
     }

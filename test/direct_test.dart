@@ -175,7 +175,10 @@ void main() {
       expect(find.text('My Mac'), findsOneWidget);
       expect(find.textContaining('View only'), findsOneWidget);
       expect(prefs.getString('servers'), isNot(contains('sample')));
-      expect(jsonDecode(prefs.getString('servers')!).length, 5);
+      expect(
+        jsonDecode(prefs.getString('servers')!).length,
+        DeviceKind.values.length,
+      );
       await t.pump(const Duration(seconds: 26));
       expect(
         library.servers.every((s) => s.error == null && s.running.isEmpty),
@@ -241,6 +244,10 @@ void main() {
     await t.tap(find.text('Add your first server'));
     await t.pumpAndSettle();
     await t.tap(find.text('Hermes Agent Screens').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('VNC · Screen Sharing').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Mac').last);
     await t.pumpAndSettle();
     await t.tap(find.text('Android').last);
     await t.pumpAndSettle();
