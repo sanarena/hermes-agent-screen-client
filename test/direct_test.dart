@@ -223,7 +223,12 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Device options'));
     await t.pumpAndSettle();
-    await t.tap(find.byType(CheckedPopupMenuItem<String>));
+    await t.tap(
+      find.widgetWithText(
+        CheckedPopupMenuItem<String>,
+        'Remember VNC password',
+      ),
+    );
     await t.pumpAndSettle();
     expect(saved.remembersPassword, isFalse);
     expect(saved.locked, isFalse);

@@ -91,6 +91,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     Self.library?.windows.invokeMethod("deviceFrame", arguments: payload)
   }
   private var subscribed = false
+  private var swapButtons = false
   private static var tabOrder = [String]()
   private static var previews = true
   private static var enabled: Bool {
@@ -288,8 +289,22 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
         result(nil)
+      case "swapButtons":
+        if self === Self.library, let data = call.arguments as? [String: Any],
+          let id = data["id"] as? String, let value = data["value"] as? Bool,
+          let viewer = Self.children[id]
+        {
+          viewer.swapButtons = value
+          if viewer.subscribed { viewer.windows.invokeMethod("swapButtons", arguments: value) }
+        } else if Self.children[self.tabID] === self, let value = call.arguments as? Bool {
+          self.swapButtons = value
+          Self.library?.windows.invokeMethod(
+            "swapButtons", arguments: ["id": self.tabID, "value": value])
+        }
+        result(nil)
       case "subscribe":
         self.subscribed = true
+        self.windows.invokeMethod("swapButtons", arguments: self.swapButtons)
         self.windows.invokeMethod("strip", arguments: Self.stripState())
         result(nil)
       case "still":
@@ -354,6 +369,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     child.initial = config
     child.initial?["id"] = id
     child.tabID = id
+    child.swapButtons = config["swapButtons"] as? Bool ?? false
     child.previewID = config["previewID"] as? String
     child.profileTitle = config["display"] as? String ?? ""
     child.hostTitle = config["label"] as? String ?? ""

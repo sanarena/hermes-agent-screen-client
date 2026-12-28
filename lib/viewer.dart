@@ -77,6 +77,7 @@ class Viewer extends StatefulWidget {
   final Future<void> Function(Uint8List, DateTime)? libraryPreview;
   final bool libraryVisible;
   final ValueChanged<Session>? onStatus;
+  final ValueChanged<bool>? onSwapButtons;
   final int releaseRevision, connectRevision;
   final void Function(String?)? onClose;
   const Viewer(
@@ -93,6 +94,7 @@ class Viewer extends StatefulWidget {
     this.libraryPreview,
     this.libraryVisible = false,
     this.onStatus,
+    this.onSwapButtons,
     this.releaseRevision = 0,
     this.connectRevision = 0,
     required this.start,
@@ -343,6 +345,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             () {
               if (!ticker.isActive) ticker.start();
             },
+            swapButtons: () => widget.server.swapsButtons(widget.name),
           )
           ..showPointer = mobile
           ..positionOnTouch = widget.server.device?.kind == DeviceKind.mac;

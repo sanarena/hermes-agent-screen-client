@@ -248,6 +248,23 @@ extension _Options on _ViewerState {
                     prefs?.setBool('${pref}stats', v);
                   }),
                 ),
+                if (widget.server.device?.kind.viewOnly != true)
+                  ListenableBuilder(
+                    listenable: widget.server,
+                    builder: (_, _) => SwitchListTile(
+                      title: const Text('Swap left and right mouse buttons'),
+                      subtitle: Text(
+                        mobile
+                            ? 'Also swaps one-finger and two-finger taps on this screen.'
+                            : 'Applies only to this screen.',
+                      ),
+                      value: widget.server.swapsButtons(widget.name),
+                      onChanged: (value) {
+                        widget.server.setSwapButtons(widget.name, value);
+                        widget.onSwapButtons?.call(value);
+                      },
+                    ),
+                  ),
                 if (mobile) ...[
                   slider(
                     'pointer',

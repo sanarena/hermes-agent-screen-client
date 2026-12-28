@@ -59,6 +59,7 @@ Future<void> main() async {
               ),
       )..locked = false;
       server.names[item['name']] = item['display'];
+      server.setSwapButtons(item['name'], item['swapButtons'] == true);
       server.api.cookies.addAll(Map<String, String>.from(item['cookies']));
       server.api.plugin = item['plugin'];
       runApp(
@@ -167,6 +168,20 @@ class _HomeState extends State<Home> {
 
   Future<void> watchVisibility() async {
     windows.setMethodCallHandler((call) async {
+      if (call.method == 'swapButtons') {
+        final data = call.arguments as Map;
+        final String id = data['id'];
+        for (final s in lib.servers) {
+          final prefix = '${s.key}/';
+          if (id.startsWith(prefix)) {
+            s.setSwapButtons(
+              id.substring(prefix.length),
+              data['value'] as bool,
+            );
+            break;
+          }
+        }
+      }
       if (call.method == 'deviceFrame' && showPreviews) {
         final data = call.arguments as Map;
         final id = data['id'];
@@ -513,6 +528,7 @@ class _HomeState extends State<Home> {
       try {
         final opened = await windows.invokeMethod<bool>('open', {
           'id': '${s.key}/$name',
+          'swapButtons': s.swapsButtons(name),
           'previews': showPreviews,
           'url': s.endpoint,
           if (s.direct) 'device': s.device!.kind.name,
@@ -1612,80 +1628,92 @@ class _HomeState extends State<Home> {
       ),
     );
     final kind = s.device?.kind;
-    final options = kind == null
-        ? null
-        : PopupMenuButton<String>(
-            tooltip: 'Device options',
-            icon: const Icon(Icons.more_horiz_rounded),
-            style: expanded
-                ? IconButton.styleFrom(
-                    backgroundColor: const Color(0xc00a111c),
-                    minimumSize: const Size(34, 34),
-                    padding: EdgeInsets.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  )
-                : null,
-            onSelected: (action) async {
-              switch (action) {
-                case 'remember':
-                  final password = s.device?.password;
-                  if (password == null || kind.viewOnly) return;
-                  final remember = !s.remembersPassword;
-                  String result;
-                  try {
-                    await s.unlockDevice(password, remember: remember);
-                    result = s.remembersPassword
-                        ? 'Password saved securely.'
-                        : remember
-                        ? 'Secure storage unavailable. Password kept until quit.'
-                        : 'Saved password deleted. Available until you quit.';
-                  } on Problem catch (error) {
-                    result = error.message;
-                  }
-                  if (mounted) {
-                    ScaffoldMessenger.of(context)
-                        .showSnackBar(SnackBar(content: Text(result)));
-                  }
-                case 'edit':
-                  await edit(s);
-                case 'remove':
-                  forget(s);
-                case 'watch':
-                  open(s, n, watch: true);
-                case 'star':
-                  s.star(n);
-              }
-            },
-            itemBuilder: (_) => [
-              if (!expanded && !kind.viewOnly && !s.ssh)
-                const PopupMenuItem(value: 'watch', child: Text('Watch')),
-              if (!expanded)
-                PopupMenuItem(
-                  value: 'star',
-                  child: Text(starred ? 'Unstar' : 'Star'),
-                ),
-              if (!kind.viewOnly && !s.locked && s.device?.password != null)
-                CheckedPopupMenuItem(
-                  value: 'remember',
-                  checked: s.remembersPassword,
-                  child: Text(
-                    s.ssh
-                        ? 'Remember credentials'
-                        : kind == DeviceKind.rdp
-                        ? 'Remember password'
-                        : 'Remember VNC password',
-                  ),
-                ),
-              const PopupMenuItem(
-                value: 'edit',
-                child: Text('Edit connection'),
-              ),
-              const PopupMenuItem(
-                value: 'remove',
-                child: Text('Forget device'),
-              ),
-            ],
-          );
+    final options = PopupMenuButton<String>(
+      tooltip: kind == null ? 'Screen options' : 'Device options',
+      icon: const Icon(Icons.more_horiz_rounded),
+      style: expanded
+          ? IconButton.styleFrom(
+              backgroundColor: const Color(0xc00a111c),
+              minimumSize: const Size(34, 34),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            )
+          : null,
+      onSelected: (action) async {
+        switch (action) {
+          case 'swap':
+            final value = !s.swapsButtons(n);
+            s.setSwapButtons(n, value);
+            if (widget.trackWindow) {
+              await windows.invokeMethod<void>('swapButtons', {
+                'id': '${s.key}/$n',
+                'value': value,
+              });
+            }
+          case 'remember':
+            final password = s.device?.password;
+            if (password == null || kind == null || kind.viewOnly) return;
+            final remember = !s.remembersPassword;
+            String result;
+            try {
+              await s.unlockDevice(password, remember: remember);
+              result = s.remembersPassword
+                  ? 'Password saved securely.'
+                  : remember
+                  ? 'Secure storage unavailable. Password kept until quit.'
+                  : 'Saved password deleted. Available until you quit.';
+            } on Problem catch (error) {
+              result = error.message;
+            }
+            if (mounted) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(result)));
+            }
+          case 'edit':
+            await edit(s);
+          case 'remove':
+            forget(s);
+          case 'watch':
+            open(s, n, watch: true);
+          case 'star':
+            s.star(n);
+        }
+      },
+      itemBuilder: (_) => [
+        if (!expanded && kind != null && !kind.viewOnly && !s.ssh)
+          const PopupMenuItem(value: 'watch', child: Text('Watch')),
+        if (!expanded && kind != null)
+          PopupMenuItem(
+            value: 'star',
+            child: Text(starred ? 'Unstar' : 'Star'),
+          ),
+        if (kind?.viewOnly != true && !s.ssh)
+          CheckedPopupMenuItem(
+            value: 'swap',
+            checked: s.swapsButtons(n),
+            child: const Text('Swap left and right mouse buttons'),
+          ),
+        if (kind != null &&
+            !kind.viewOnly &&
+            !s.locked &&
+            s.device?.password != null)
+          CheckedPopupMenuItem(
+            value: 'remember',
+            checked: s.remembersPassword,
+            child: Text(
+              s.ssh
+                  ? 'Remember credentials'
+                  : kind == DeviceKind.rdp
+                  ? 'Remember password'
+                  : 'Remember VNC password',
+            ),
+          ),
+        if (kind != null)
+          const PopupMenuItem(value: 'edit', child: Text('Edit connection')),
+        if (kind != null)
+          const PopupMenuItem(value: 'remove', child: Text('Forget device')),
+      ],
+    );
     final unavailable = s.unavailable(n);
     final status = kind != null
         ? [
@@ -1787,8 +1815,7 @@ class _HomeState extends State<Home> {
                         ),
                       ),
                     ),
-                    if (options != null)
-                      Positioned(top: 8, left: 8, child: options),
+                    Positioned(top: 8, left: 8, child: options),
                     Positioned(top: 8, right: 8, child: star),
                   ],
                 ),
@@ -1802,7 +1829,9 @@ class _HomeState extends State<Home> {
               ),
               child: LayoutBuilder(
                 builder: (_, box) {
-                  final narrow = box.maxWidth < 345;
+                  // Compact Hermes rows keep both the star and the card menu.
+                  final narrow =
+                      box.maxWidth < (!expanded && kind == null ? 454 : 345);
                   return Row(
                     children: [
                       if (!expanded && !narrow) ...[
@@ -1875,7 +1904,8 @@ class _HomeState extends State<Home> {
                           ],
                         ),
                       ),
-                      if (!expanded) options ?? star,
+                      if (!expanded && kind == null) star,
+                      if (!expanded) options,
                       if (!opened &&
                           (kind != null
                               ? expanded && !kind.viewOnly && !s.ssh

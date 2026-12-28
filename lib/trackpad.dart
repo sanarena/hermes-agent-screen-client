@@ -11,7 +11,9 @@ enum _Mode { tap, move, drag, scroll, pinch, ignore }
 class Trackpad extends ChangeNotifier {
   final void Function(int x, int y, int mask) send;
   final VoidCallback wake;
-  Trackpad(this.send, this.wake);
+  final bool Function()? swapButtons;
+  Trackpad(this.send, this.wake, {this.swapButtons});
+  bool _swapping = false;
   // Pointer-only movement does not repaint the desktop.
   final camera = ValueNotifier<int>(0);
   Size screen = Size.zero, viewport = Size.zero;
@@ -93,10 +95,19 @@ class Trackpad extends ChangeNotifier {
     _lastX = pointer.dx.round();
     _lastY = pointer.dy.round();
     _queued = false;
+    // The common pointer mask uses 1 for left, 2 for middle and 4 for
+    // right. Keep local gesture state and all wheel bits untouched.
+    if (_swapping) {
+      mask = (mask & ~5) | ((mask & 1) << 2) | ((mask & 4) >> 2);
+    }
     send(_lastX, _lastY, mask);
   }
 
   void _button(int mask) {
+    // Changing the preference during a drag takes effect on the next press.
+    if (buttons & 5 == 0 && mask & 5 != 0) {
+      _swapping = swapButtons?.call() ?? false;
+    }
     buttons = mask;
     _emit(mask);
   }

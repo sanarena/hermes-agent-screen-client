@@ -10,6 +10,8 @@ Change the name, address, port, username or password and select **Save**. Leave 
 
 Reopen an active viewer to apply new credentials. Disconnect its screens first when moving a card or changing the Hermes account.
 
+Use **… → Swap left and right mouse buttons** on any controllable desktop card, or toggle it in the open viewer’s settings. The choice is saved separately for each Hermes profile, VNC desktop and RDP connection on this device. On a phone it also swaps one-finger and two-finger taps. Middle-click and scrolling stay the same.
+
 ## SSH terminals and files
 
 Choose **Add server → SSH · Terminal & SFTP** on Mac, iPhone or iPad. Enter a hostname or IP address, optionally followed by a port (default 22). Compare the SHA-256 host key fingerprint with a trusted copy from the host administrator. If it matches, enter a username and password or turn on **Use SSH private key** and import a private key with its passphrase if required. Only choose **Remember** on a trusted device. The app uses secure storage for saved credentials. A changed host key blocks the connection.

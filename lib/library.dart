@@ -113,6 +113,25 @@ class Server extends ChangeNotifier {
   final Map<String, String> names;
   final Set<String> running;
   final Set<String> stars;
+  final Set<String> _swappedButtons;
+  bool swapsButtons(String profile) => _swappedButtons.contains(profile);
+
+  void setSwapButtons(String profile, bool value) {
+    if (removed ||
+        ssh ||
+        device?.kind.viewOnly == true ||
+        swapsButtons(profile) == value) {
+      return;
+    }
+    if (value) {
+      _swappedButtons.add(profile);
+    } else {
+      _swappedButtons.remove(profile);
+    }
+    cache();
+    notifyListeners();
+  }
+
   final void Function() cache;
   bool loading = false,
       fresh = false,
@@ -175,6 +194,7 @@ class Server extends ChangeNotifier {
     : hermesUsername = data?['hermesUsername'] ?? '',
       names = Map.from(data?['names'] ?? {}),
       running = Set.from(data?['running'] ?? []),
+      _swappedButtons = Set.from(data?['swappedButtons'] ?? []),
       stars = Set.from(data?['stars'] ?? []) {
     api = Hermes(url, pin, {}, _save);
     if (direct) {
@@ -197,6 +217,7 @@ class Server extends ChangeNotifier {
     'names': names,
     'running': running.toList(),
     'stars': stars.toList(),
+    if (_swappedButtons.isNotEmpty) 'swappedButtons': _swappedButtons.toList(),
   };
   Future<void> restore() async {
     if (direct) {
@@ -528,6 +549,7 @@ class Library extends ChangeNotifier {
     } else {
       final index = servers.indexOf(replacing);
       next.stars.addAll(replacing.stars);
+      next._swappedButtons.addAll(replacing._swappedButtons);
       servers[index] = next;
       replacing.removeListener(notifyListeners);
       if (replacing.key == next.key) {

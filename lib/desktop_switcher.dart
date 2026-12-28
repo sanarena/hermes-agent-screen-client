@@ -39,6 +39,9 @@ class _DesktopViewerState extends State<DesktopViewer> {
     channel.setMethodCallHandler((call) async {
       if (!mounted) return;
       if (call.method == 'strip') update(call.arguments);
+      if (call.method == 'swapButtons') {
+        widget.server.setSwapButtons(widget.profile, call.arguments as bool);
+      }
       if (call.method == 'libraryVisible') {
         setState(() => libraryVisible = call.arguments);
       }
@@ -124,6 +127,8 @@ class _DesktopViewerState extends State<DesktopViewer> {
                   widget.profile,
                   start: widget.start,
                   watch: widget.watch,
+                  onSwapButtons: (value) =>
+                      channel.invokeMethod<void>('swapButtons', value),
                   handBackAll: () => channel.invokeMethod<void>('handBackAll'),
                   onStatus: (s) {
                     if (lastStatus == s.status) return;
