@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'hermes.dart';
 import 'rfb.dart';
+import 'session_policy.dart';
+import 'streaming.dart';
 
 // Keep the viewer capability on the connection that minted it. Never force
 // release, nor silently reclaim control after another viewer takes over.
@@ -15,6 +17,132 @@ class Session {
   final void Function() update;
   Session(this.api, this.gateway, this.profile, this.onFrame, this.update);
 
+  final meter = StreamMeter();
+  String? notice;
+  bool other = false;
+  late final focus = FocusPolicy(
+    release: _away,
+    resume: _resume,
+    changed: _changed,
+  );
+  String get status => !active
+      ? (failure == null ? 'Connecting' : 'Offline')
+      : control
+      ? 'Control'
+      : other
+      ? 'In use'
+      : focus.waiting
+      ? 'Away'
+      : 'Watch';
+  Json get target => {
+    'profile': profile,
+    'viewer_id': viewer,
+    'display': display.replaceFirst(':', ''),
+  };
+  Future<int?> _away() async {
+    if (!canSend) return null;
+    final serial = _serial;
+    final previous = _epoch;
+    busy = true;
+    _changed();
+    try {
+      final result = await api
+          .request(
+            '/api/plugins/agent-screens/away',
+            body: {...target, 'epoch': previous},
+          )
+          .timeout(const Duration(seconds: 4));
+      if (serial != _serial || ended) return null;
+      _lease(result['lease']);
+      if (!control && !other && _epoch == previous + 1) return _epoch;
+    } catch (_) {
+      if (serial == _serial && !ended && control) {
+        try {
+          final result = await _rpc!.call('display.lease.release', profile, {
+            'viewer_id': viewer,
+          });
+          if (serial == _serial && !ended) _lease(result['lease']);
+        } catch (_) {
+          notice = 'Could not confirm hand-back.';
+        }
+      }
+    } finally {
+      busy = false;
+      _changed();
+    }
+    return null;
+  }
+
+  Future<void>? _resuming;
+  Future<void> _resume(int epoch) => _resuming = _reclaim(epoch);
+  Future<void> _reclaim(int epoch) async {
+    if (!active ||
+        ended ||
+        busy ||
+        other ||
+        control ||
+        _epoch != epoch ||
+        !focus.focused) {
+      return;
+    }
+    final serial = _serial;
+    busy = true;
+    _changed();
+    try {
+      final result = await api.request(
+        '/api/plugins/agent-screens/resume',
+        body: {...target, 'epoch': epoch},
+      );
+      if (serial == _serial && !ended) _lease(result['lease']);
+    } catch (_) {
+      if (serial == _serial && !ended) {
+        notice = 'Still watching. Use Take over to resume.';
+      }
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
+  bool _manualRelease = false;
+  void releaseAll() {
+    _manualRelease = true;
+    focus.cancel();
+    _wantsControl = false;
+
+    _changed();
+  }
+
+  bool _wantsControl = false;
+  void foreground(bool value) {
+    focus.focus(value);
+    if (value && active && _wantsControl && !other && !control && !busy) {
+      _wantsControl = false;
+      unawaited(_initialTake());
+    }
+    if (value && !active && _retryTimer != null) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      unawaited(connect(automatic: false));
+    }
+  }
+
+  Future<void> _initialTake() async {
+    final serial = _serial;
+    try {
+      final snapshot = await _rpc!.call('display.status', profile);
+      if (ended || serial != _serial || !active) return;
+      _lease(snapshot['lease']);
+      if (!_manualRelease && !control && !other && focus.focused) {
+        await setControl(true);
+      }
+    } catch (_) {
+      notice = 'Could not take control.';
+      _changed();
+    }
+  }
+
+  Timer? _retryTimer;
   String state = 'Connecting…', viewer = '', display = '', profileKey = '';
   String? failure;
   bool active = false, control = false, ended = false, busy = false;
@@ -32,6 +160,15 @@ class Session {
 
   bool get canSend => active && control && !busy && !ended;
   void _changed() {
+    if (!ended && _manualRelease && canSend) {
+      _manualRelease = false;
+      unawaited(
+        setControl(false).catchError((_) {
+          notice = 'Hand-back failed.';
+          _changed();
+        }),
+      );
+    }
     if (!ended) update();
   }
 
@@ -43,12 +180,17 @@ class Session {
     control =
         data['holder'] == 'human' &&
         data['viewer_hash'] == digest(viewer).substring(0, 12);
+    other = data['holder'] == 'human' && !control;
+    if (other) _wantsControl = false;
+    focus.ownership(control, other: other);
     if (active && previous != control) rfb?.localPointer(control);
     _changed();
   }
 
   Future<void> connect({bool start = false, bool automatic = true}) async {
     if (ended) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     final serial = ++_serial;
     bool valid() => !ended && serial == _serial;
     failure = null;
@@ -120,6 +262,7 @@ class Session {
           if (!first.isCompleted) first.complete();
         },
       );
+      stream.meter = meter;
       stream.visible = _visible;
       unawaited(
         stream
@@ -143,12 +286,20 @@ class Session {
       if (control) stream.localPointer(true);
       _retries = 0;
       _changed();
-      if (take && _epoch == info['lease']['epoch']) await setControl(true);
+      if (!_manualRelease && take && _epoch == info['lease']['epoch']) {
+        if (focus.focused) {
+          await _initialTake();
+        } else {
+          _wantsControl = true;
+        }
+      }
       if (!valid()) return;
       _timer = Timer.periodic(const Duration(seconds: 8), (_) async {
         if (busy || !valid()) return;
         try {
+          final ping = Stopwatch()..start();
           final data = await rpc.call('display.status', profile);
+          meter.latency = ping.elapsedMilliseconds;
           if (valid() && data['profile_key'] == profileKey) {
             _lease(data['lease']);
           }
@@ -159,7 +310,13 @@ class Session {
     } catch (e) {
       if (!valid()) return;
       _disconnect();
-      if (_retries > 0 && _retries < 3) {
+      if ((e is SocketException ||
+          e is TimeoutException ||
+          e is WebSocketException ||
+          (e is Problem &&
+              (e.code != null && e.code! >= 500 ||
+                  _retries > 0 && e.code == null) &&
+              _retries < 5))) {
         await _lost(serial);
       } else {
         failure = explain(e);
@@ -180,11 +337,26 @@ class Session {
         : 'Reconnecting…';
     _changed();
     _retries++;
-    await Future<void>.delayed(Duration(milliseconds: 350 * _retries));
-    if (!ended && _serial == next) await connect(automatic: false);
+    _retryTimer = Timer(
+      Duration(
+        milliseconds: (350 * (1 << (_retries - 1).clamp(0, 5))).clamp(
+          350,
+          10000,
+        ),
+      ),
+      () {
+        _retryTimer = null;
+        if (!ended && _serial == next) unawaited(connect(automatic: false));
+      },
+    );
   }
 
   void _disconnect() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    focus.cancel();
+    focus.ownership(false);
+    _wantsControl = false;
     _timer?.cancel();
     _rpc?.losses.remove(this);
     _rpc?.events.remove(this);
@@ -194,6 +366,9 @@ class Session {
   }
 
   Future<void> setControl(bool take) async {
+    _manualRelease = false;
+    focus.cancel();
+    _wantsControl = false;
     if (busy || ended || !active) return;
     busy = true;
     _changed();
@@ -254,9 +429,11 @@ class Session {
   Future<void> close() => _closing ??= _finish();
   Future<void> _finish() async {
     ended = true;
+    focus.dispose();
     _disconnect();
     try {
       await _changing;
+      await _resuming;
     } catch (_) {}
     final rpc = _rpc;
     if (rpc != null && !rpc.closed && viewer.isNotEmpty) {

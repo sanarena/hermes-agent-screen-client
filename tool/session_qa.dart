@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:hermes_screens/hermes.dart';
 import 'package:hermes_screens/session.dart';
+import 'package:hermes_screens/streaming.dart';
 
 Future<void> main(List<String> args) async {
   final profile = args.contains('second')
@@ -24,6 +25,14 @@ Future<void> main(List<String> args) async {
     stdout.writeln('Authenticated.');
     final live = await api.live();
     stdout.writeln('Plugin ${api.plugin}, running ${live?.length}');
+    if (args.contains('check') || args.contains('workspace')) {
+      final result = await api.request('/api/plugins/agent-screens/status');
+      stdout.writeln(
+        'Workspace ${result["workspace"]} alerts ${result["attention"]}',
+      );
+      if (result['workspace'] != 1) throw StateError("Plugin update required");
+      if (args.contains('check')) return;
+    }
     final channel = rpc = await api.gateway();
     final status = await channel.call('display.status', profile);
     if (status['profile'] != profile || status['lease']['holder'] != 'agent') {
@@ -31,6 +40,32 @@ Future<void> main(List<String> args) async {
     }
     if (args.contains('stop')) {
       stdout.writeln((await channel.call('display.stop', profile))['stopped']);
+      return;
+    }
+    if (args.contains('reconnect')) {
+      final screen = session = Session(
+        api,
+        () async {
+          if (rpc == null || rpc!.closed) rpc = await api.gateway();
+          return rpc!;
+        },
+        profile,
+        (_, _, _) {},
+        () {},
+      );
+      await screen.connect(automatic: false);
+      if (!screen.active || screen.control) throw StateError('Expected Watch');
+      final id = screen.viewer;
+      final elapsed = Stopwatch()..start();
+      channel.close();
+      while (!screen.active || screen.viewer == id) {
+        if (elapsed.elapsed.inSeconds > 25) throw StateError('Retry failed');
+        await Future.delayed(const Duration(milliseconds: 50));
+      }
+      if (screen.control) throw StateError('Reconnect took control');
+      stdout.writeln(
+        'Reconnected in Watch after ${elapsed.elapsedMilliseconds} ms.',
+      );
       return;
     }
     int frames = 0;
@@ -47,6 +82,7 @@ Future<void> main(List<String> args) async {
           );
         }
       }, () {});
+      if (args.contains('workspace')) s.meter.mode = StreamMode.economy;
       await s.connect(start: i == 0);
       if (!s.canSend) {
         throw StateError(
@@ -56,6 +92,41 @@ Future<void> main(List<String> args) async {
       stdout.writeln(
         'Controlling ${s.display} in ${timer.elapsedMilliseconds} ms',
       );
+      if (args.contains('workspace')) {
+        Future<void> waitFor(
+          bool Function() check,
+          String message,
+          int seconds,
+        ) async {
+          final t = Stopwatch()..start();
+          while (!check()) {
+            if (t.elapsed.inSeconds >= seconds) {
+              throw StateError('$message failed ${s.status} ${s.notice}');
+            }
+            await Future.delayed(const Duration(milliseconds: 50));
+          }
+          stdout.writeln('$message ${t.elapsedMilliseconds} ms');
+        }
+
+        s.foreground(false);
+        await waitFor(() => s.focus.waiting && !s.control, 'Hand-back', 26);
+        s.foreground(true);
+        await waitFor(() => s.canSend, 'Reclaim', 5);
+        s.meter.mode = StreamMode.quality;
+        final before = frames;
+        for (var j = 0; j < 20; j++) {
+          s.rfb!.key(0xffe1, true);
+          s.rfb!.key(0xffe1, false);
+          s.rfb!.pointer(100 + j * 3, 40, 0);
+          await Future.delayed(const Duration(milliseconds: 100));
+        }
+        if (!s.canSend) throw StateError('Lost session during quality change');
+        stdout.writeln('Frames after change ${frames - before}');
+        s.releaseAll();
+        await waitFor(() => !s.control && !s.busy, 'Release all', 5);
+        await s.close();
+        return;
+      }
       if (i == 0) {
         final launch = await Process.run('ssh', [
           if (Platform.environment['HERMES_SSH_USER']

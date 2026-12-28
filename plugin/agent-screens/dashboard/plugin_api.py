@@ -25,7 +25,8 @@ class Paste(Target):
 
 @router.get("/status")
 def status():
-    return {"screens": [name for name, _ in clip.screens()]}
+    live=clip.screens()
+    return {"screens": [name for name, _ in live], "waiting": workspace.attention(live), "workspace": 1, "attention": True}
 
 
 def transfer(body):
@@ -91,3 +92,8 @@ async def paste_media(request: Request, x_screen_profile: str = Header(),
         raise HTTPException(400, str(exc))
     except Exception:
         raise HTTPException(500, "Media paste failed.")
+
+spec = importlib.util.spec_from_file_location("agent_screens_workspace", Path(__file__).with_name("workspace.py"))
+workspace = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(workspace)
+workspace.mount(router, Target, clip, clipboard_lock)

@@ -11,7 +11,7 @@ typedef _Key = (Server, String);
 
 class _Snapshot extends ChangeNotifier {
   MemoryImage? image;
-  DateTime? taken;
+  DateTime? taken, changed;
   DateTime due = DateTime(0);
   String? tag;
   bool failed = false;
@@ -93,6 +93,9 @@ class PreviewCache {
         if (!valid()) return;
         final now = DateTime.now();
         if (result['bytes'].isNotEmpty) {
+          if (entry.tag != null && entry.tag != result['id']) {
+            entry.changed = now;
+          }
           entry.idle = 0;
           entry.evict();
           entry.image = MemoryImage(result['bytes']);
@@ -400,6 +403,26 @@ class _PreviewSurfaceState extends State<PreviewSurface>
           onLongPress: () => inspect(image, stamp),
           child: picture,
         ),
+        if (!entry.failed &&
+            entry.changed != null &&
+            DateTime.now().difference(entry.changed!).inSeconds < 12)
+          const Positioned(
+            left: 10,
+            bottom: 9,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0xe00a101a),
+                borderRadius: BorderRadius.all(Radius.circular(7)),
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Text(
+                  'Activity',
+                  style: TextStyle(fontSize: 11, color: Color(0xff70ead1)),
+                ),
+              ),
+            ),
+          ),
         Positioned(
           right: 10,
           bottom: 9,

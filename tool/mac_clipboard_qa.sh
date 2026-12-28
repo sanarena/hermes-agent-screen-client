@@ -5,7 +5,7 @@ mkdir -p build/qa
 {
   echo 'import Cocoa'
   echo 'import FlutterMacOS'
-  sed -n '/^enum ScreenClipboard/,$p' macos/Runner/MainFlutterWindow.swift
+  sed -n '/^enum ScreenClipboard/,/^}/p' macos/Runner/MainFlutterWindow.swift
   cat <<'SWIFT'
 let board = NSPasteboard.withUniqueName()
 defer { board.releaseGlobally() }

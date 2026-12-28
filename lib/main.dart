@@ -121,6 +121,7 @@ class _Tab {
   final Server server;
   final String profile;
   final bool watch, start;
+  String status = 'Connecting';
   _Tab(this.server, this.profile, this.watch, this.start);
 }
 
@@ -138,16 +139,147 @@ class _HomeState extends State<Home> {
 
   Future<void> watchVisibility() async {
     windows.setMethodCallHandler((call) async {
+      if (call.method == 'favorite') quick(call.arguments);
+      if (call.method == 'search') focus.requestFocus();
       if (call.method == 'visibility') visibility(call.arguments as bool);
     });
     try {
-      visibility(await windows.invokeMethod<bool>('visible') ?? true);
+      if (Platform.isMacOS) {
+        visibility(await windows.invokeMethod<bool>('visible') ?? true);
+        if (restore) {
+          pending.addAll(
+            await windows.invokeListMethod<String>('restore') ?? [],
+          );
+        }
+      } else if (Platform.isIOS) {
+        final id = await windows.invokeMethod<String>('ready');
+        if (id != null) quick(id);
+      }
+      if (mounted) monitor();
     } on MissingPluginException {
       // No native window in widget tests.
     }
   }
 
+  late bool restore = lib.prefs.getBool('restoreOpen') ?? true;
+  late bool alerts = lib.prefs.getBool('agentAlerts') ?? false;
+  bool get native => widget.trackWindow || Platform.isIOS;
+  int releaseRevision = 0;
+  final pending = <String>{};
+  final alerted = <String>{};
+  String? lastStars, requested;
+  void saveTabs() {
+    if (!Platform.isIOS) return;
+    lib.prefs.setStringList('openScreens', [
+      for (final t in tabs) '${t.server.key}/${t.profile}',
+    ]);
+  }
+
+  void quick(String id) {
+    requested = id;
+    monitor();
+  }
+
+  void monitor() {
+    if (!mounted) return;
+    final stars = <Map<String, String>>[];
+    for (final s in lib.servers) {
+      final ids = {...s.stars, ...s.running};
+      for (final n in ids) {
+        final id = '${s.key}/$n';
+        if (s.stars.contains(n)) {
+          stars.add({'title': s.names[n] ?? n, 'host': source(s), 'id': id});
+        }
+        if (s.locked || !s.fresh) continue;
+        final explicit = requested == id && s.stars.contains(n);
+        if (explicit || pending.contains(id) && s.running.contains(n)) {
+          if (explicit) requested = null;
+          pending.remove(id);
+          unawaited(open(s, n, watch: !explicit, restoring: !explicit));
+        }
+      }
+      if (!s.fresh || s.locked) continue;
+      alerted.removeWhere(
+        (id) =>
+            id.startsWith('${s.key}/') &&
+            !s.api.waiting.contains(id.substring(s.key.length + 1)),
+      );
+      for (final n in s.api.waiting) {
+        if (!alerts || !alerted.add('${s.key}/$n')) continue;
+        final msg = '${s.names[n] ?? n} · ${source(s)}';
+        if (native) unawaited(windows.invokeMethod<void>('alert', msg));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$msg needs your attention'),
+            action: SnackBarAction(
+              label: 'View',
+              onPressed: () => open(s, n, watch: true),
+            ),
+          ),
+        );
+      }
+    }
+    if (native && stars.toString() != lastStars) {
+      lastStars = stars.toString();
+      unawaited(windows.invokeMethod<void>('favorites', stars));
+    }
+  }
+
+  void handBackAll() {
+    if (widget.trackWindow) {
+      unawaited(windows.invokeMethod<void>('handBackAll'));
+    }
+    setState(() => releaseRevision++);
+  }
+
+  Widget actions() => PopupMenuButton<String>(
+    tooltip: 'Session options',
+    icon: const Icon(Icons.more_vert_rounded, color: muted),
+    onSelected: (key) async {
+      if (key == 'release') handBackAll();
+      if (key == 'restore') {
+        setState(() => restore = !restore);
+        lib.prefs.setBool('restoreOpen', restore);
+        if (!restore) pending.clear();
+      }
+      if (key == 'alerts') {
+        final ok =
+            !alerts &&
+            native &&
+            await windows.invokeMethod<bool>('allowAlerts') == true;
+        if (!mounted) return;
+        if (!ok && !alerts) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Allow notifications in system settings.'),
+            ),
+          );
+        }
+        setState(() => alerts = ok);
+        lib.prefs.setBool('agentAlerts', alerts);
+        monitor();
+      }
+    },
+    itemBuilder: (_) => [
+      CheckedPopupMenuItem(
+        value: 'restore',
+        checked: restore,
+        child: const Text('Reopen screens in Watch'),
+      ),
+      CheckedPopupMenuItem(
+        value: 'alerts',
+        checked: alerts,
+        child: const Text('Agent attention alerts'),
+      ),
+      const PopupMenuDivider(),
+      const PopupMenuItem(
+        value: 'release',
+        child: Text('Hand back all screens'),
+      ),
+    ],
+  );
   void showTab(_Tab? tab) {
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => selected = tab);
     if (tab == null) unawaited(refresh(full: false));
@@ -157,6 +289,7 @@ class _HomeState extends State<Home> {
     if (!mounted) return;
     setState(() {
       tabs.remove(tab);
+      saveTabs();
       if (selected == tab) selected = tabs.lastOrNull;
     });
     if (issue != null) {
@@ -175,27 +308,32 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
-    if (Platform.isMacOS && widget.trackWindow) unawaited(watchVisibility());
+    if (Platform.isIOS && restore) {
+      pending.addAll(lib.prefs.getStringList('openScreens') ?? []);
+    }
+    if (native) unawaited(watchVisibility());
+    lib.addListener(monitor);
     lib.addListener(previews.prune);
     timer = Timer.periodic(const Duration(seconds: 25), (_) {
-      if (libraryVisible &&
+      if ((libraryVisible || alerts) &&
           (Platform.isMacOS ||
               WidgetsBinding.instance.lifecycleState ==
                   AppLifecycleState.resumed) &&
-          !viewing) {
+          (!viewing || alerts)) {
         refresh(full: false);
       }
     });
     life = AppLifecycleListener(
       onResume: () {
-        if (libraryVisible && !viewing) refresh(full: false);
+        if ((libraryVisible || alerts) && !viewing) refresh(full: false);
       },
     );
   }
 
   @override
   void dispose() {
-    if (Platform.isMacOS && widget.trackWindow) {
+    lib.removeListener(monitor);
+    if (native) {
       windows.setMethodCallHandler(null);
     }
     lib.removeListener(previews.prune);
@@ -218,7 +356,12 @@ class _HomeState extends State<Home> {
     barrierDismissible: false,
     builder: (_) => Login(lib, existing),
   );
-  Future<void> open(Server s, String name, {bool watch = false}) async {
+  Future<void> open(
+    Server s,
+    String name, {
+    bool watch = false,
+    bool restoring = false,
+  }) async {
     if (s.locked && await signin(s) == null) return;
     if (!mounted) return;
     if (Platform.isMacOS) {
@@ -246,7 +389,14 @@ class _HomeState extends State<Home> {
     final tab =
         tabs.where((t) => t.server == s && t.profile == name).firstOrNull ??
         _Tab(s, name, watch, !s.running.contains(name));
-    if (!tabs.contains(tab)) tabs.add(tab);
+    if (!tabs.contains(tab)) {
+      tabs.add(tab);
+      saveTabs();
+    }
+    if (restoring) {
+      setState(() {});
+      return;
+    }
     showTab(tab);
   }
 
@@ -380,6 +530,7 @@ class _HomeState extends State<Home> {
             tab.server.names[tab.profile] ?? tab.profile,
             source(tab.server),
             () => showTab(tab),
+            status: tab.status,
             preview: showPreviews
                 ? PreviewSurface(
                     tab.server,
@@ -435,6 +586,13 @@ class _HomeState extends State<Home> {
                         tab.server,
                         tab.profile,
                         selected: selected == tab,
+                        handBackAll: handBackAll,
+                        releaseRevision: releaseRevision,
+                        onStatus: (s) {
+                          if (mounted && s.status != tab.status) {
+                            setState(() => tab.status = s.status);
+                          }
+                        },
                         showSwitcher: showSwitcher,
                         toggleSwitcher: toggleSwitcher,
                         library: () => showTab(null),
@@ -447,7 +605,10 @@ class _HomeState extends State<Home> {
               ),
             ),
           ),
-          if (tabs.isNotEmpty && showSwitcher) switcher(),
+          if (tabs.isNotEmpty &&
+              showSwitcher &&
+              MediaQuery.viewInsetsOf(context).bottom == 0)
+            switcher(),
         ],
       ),
     );
@@ -629,6 +790,7 @@ class _HomeState extends State<Home> {
           ),
         ),
         if (servers > 0) ...[
+          actions(),
           if (!small)
             IconButton(
               tooltip: showPreviews ? 'Hide previews' : 'Show previews',
@@ -1022,6 +1184,8 @@ class _HomeState extends State<Home> {
     );
     final status = s.locked || !s.fresh
         ? 'Cached'
+        : s.api.waiting.contains(n)
+        ? 'Needs help'
         : opened
         ? 'Open'
         : running
@@ -1111,7 +1275,9 @@ class _HomeState extends State<Home> {
                                   width: 6,
                                   height: 6,
                                   decoration: BoxDecoration(
-                                    color: running && s.fresh && !s.locked
+                                    color: s.fresh && s.api.waiting.contains(n)
+                                        ? Colors.amber
+                                        : running && s.fresh && !s.locked
                                         ? mint
                                         : muted,
                                     shape: BoxShape.circle,

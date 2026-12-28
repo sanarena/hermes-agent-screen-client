@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+
+import 'transfers.dart';
 
 import 'package:flutter/scheduler.dart';
 
@@ -14,6 +17,13 @@ import 'hermes.dart';
 import 'library.dart';
 import 'session.dart';
 import 'trackpad.dart';
+import 'remote_keyboard.dart';
+import 'streaming.dart';
+import 'frame.dart';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+part 'viewer_options.dart';
 
 int symbol(LogicalKeyboardKey key, String? character) {
   const k = LogicalKeyboardKey.new;
@@ -55,8 +65,10 @@ class Viewer extends StatefulWidget {
   final Server server;
   final String name;
   final bool start, watch, selected, showSwitcher;
-  final VoidCallback? toggleSwitcher, library;
+  final VoidCallback? toggleSwitcher, library, handBackAll;
   final ValueChanged<Uint8List>? thumbnail;
+  final ValueChanged<Session>? onStatus;
+  final int releaseRevision;
   final void Function(String?)? onClose;
   const Viewer(
     this.server,
@@ -65,9 +77,12 @@ class Viewer extends StatefulWidget {
     this.onClose,
     this.selected = true,
     this.toggleSwitcher,
+    this.handBackAll,
     this.showSwitcher = true,
     this.library,
     this.thumbnail,
+    this.onStatus,
+    this.releaseRevision = 0,
     required this.start,
     required this.watch,
   });
@@ -84,7 +99,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   double _zoomBase = 1;
   Duration? _lastFrame;
   final pressed = <PhysicalKeyboardKey, int>{};
-  final image = ValueNotifier<ui.Image?>(null);
+  final image = ValueNotifier<DesktopFrame?>(null);
   static const native = MethodChannel('dev.hermesscreens/keys');
   bool leaving = false,
       decoding = false,
@@ -119,7 +134,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           ..reset()
           ..start();
         try {
-          final bytes = await smallStill(image.value!);
+          final bytes = await smallStill(image.value!.base, image.value);
           if (mounted && !leaving && bytes != null) {
             widget.thumbnail?.call(bytes);
           }
@@ -129,6 +144,94 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         }
       },
     );
+  }
+
+  void redraw(VoidCallback change) => setState(change);
+  int generation = 0;
+  bool mirror = false, syncing = false, transferring = false;
+  int? localCount;
+  String remoteTag = '';
+  void resetSync() {
+    generation++;
+    localCount = null;
+    remoteTag = '';
+  }
+
+  bool typing = false,
+      stats = false,
+      appActive = true,
+      keyWindow = true,
+      visible = true;
+  late final Timer pulse;
+  String get pref => 'screen.${widget.server.key}.${widget.name}.';
+  SharedPreferences? prefs;
+  Future<void> settings() async {
+    final p = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    prefs = p;
+    session.focus.configure(p.getInt('${pref}delay') ?? 20);
+    session.meter.mode =
+        StreamMode.values[(p.getInt('${pref}mode') ?? 0).clamp(0, 3)];
+    pad.sensitivity = p.getDouble('${pref}pointer') ?? 1;
+    pad.scrollSpeed = p.getDouble('${pref}scroll') ?? 1;
+    mirror = Platform.isMacOS && (p.getBool('${pref}mirror') ?? false);
+    stats = p.getBool('${pref}stats') ?? false;
+    setState(() {});
+  }
+
+  int? backgroundId;
+  Timer? backgroundLimit;
+  void finishBackground() {
+    backgroundLimit?.cancel();
+    final id = backgroundId;
+    backgroundId = null;
+    if (id != null) unawaited(fileBridge.invokeMethod<void>('endGrace', id));
+  }
+
+  Future<void> backgroundGrace() async {
+    if (!Platform.isIOS || !session.control || session.focus.seconds == 0) {
+      return;
+    }
+    finishBackground();
+    final data = await fileBridge.invokeMapMethod<String, int>('grace');
+    if (!mounted || appActive || !session.control) {
+      if (data != null) {
+        await fileBridge.invokeMethod<void>('endGrace', data['id']);
+      }
+      return;
+    }
+    if (data == null) {
+      await session.focus.giveBack();
+      return;
+    }
+    backgroundId = data['id'];
+    backgroundLimit = Timer(Duration(seconds: data['limit']!), () async {
+      if (!appActive && mounted) await session.focus.giveBack();
+      finishBackground();
+    });
+  }
+
+  bool get foreground => widget.selected && keyWindow && appActive;
+  void synchronize() {
+    if (!foreground) {
+      resetSync();
+      releaseKeys();
+      if (typing) {
+        typing = false;
+        FocusManager.instance.primaryFocus?.unfocus();
+      }
+    }
+    session.visible = widget.selected && visible && (!mobile || appActive);
+    session.foreground(foreground);
+    if (mounted) setState(() {});
+  }
+
+  void status() {
+    if (!mounted || leaving) return;
+    widget.onStatus?.call(session);
+    final msg = session.notice;
+    session.notice = null;
+    if (msg != null && foreground) toast(msg);
   }
 
   bool get mobile => Platform.isAndroid || Platform.isIOS;
@@ -165,18 +268,47 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           }
           if (!session.canSend) pad.cancel();
           pad.enabled = session.canSend;
+          if (!session.control) {
+            typing = false;
+            resetSync();
+            if (!session.busy) finishBackground();
+          }
+          WidgetsBinding.instance.addPostFrameCallback((_) => status());
           setState(() {});
         }
       },
     );
     session.visible = widget.selected;
+    session.foreground(widget.selected);
+    unawaited(settings());
+    pulse = Timer.periodic(const Duration(seconds: 1), (_) {
+      session.meter.sample();
+      if (stats && widget.selected && visible && mounted) setState(() {});
+      syncTick();
+    });
     life = AppLifecycleListener(
-      onInactive: releaseKeys,
+      onResume: () {
+        appActive = true;
+        finishBackground();
+        synchronize();
+      },
+      onInactive: () {
+        appActive = false;
+        synchronize();
+      },
       onPause: () {
-        if (session.canSend) unawaited(handBack());
+        appActive = false;
+        synchronize();
+        unawaited(backgroundGrace());
       },
       onExitRequested: () async {
-        await close();
+        // Preserve the open-window list when quitting the entire application.
+        if (Platform.isMacOS && widget.onClose == null) {
+          releaseKeys();
+          await session.close().catchError((_) {});
+        } else {
+          await close();
+        }
         return ui.AppExitResponse.exit;
       },
     );
@@ -185,7 +317,21 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       native.setMethodCallHandler((call) async {
         if (call.method == 'shortcut') shortcut(call.arguments as String);
         if (call.method == 'close') await close();
+        if (call.method == 'handBackAll') {
+          releaseKeys();
+          session.releaseAll();
+        }
+        if (call.method == 'focusState') {
+          keyWindow = call.arguments['key'];
+          visible = call.arguments['visible'];
+          synchronize();
+        }
+        if (call.method == 'drop' && foreground && session.canSend) {
+          await dropped(call.arguments);
+        }
       });
+      keyWindow = false;
+      session.foreground(false);
       native.invokeMethod('active', true);
     }
     unawaited(session.connect(start: widget.start, automatic: !widget.watch));
@@ -197,8 +343,12 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     if (oldWidget.thumbnail == null && widget.thumbnail != null) {
       scheduleSnapshot();
     }
+    if (widget.releaseRevision != oldWidget.releaseRevision) {
+      releaseKeys();
+      session.releaseAll();
+    }
     if (widget.selected != oldWidget.selected) {
-      session.visible = widget.selected;
+      synchronize();
       if (widget.selected) {
         focus.requestFocus();
       } else {
@@ -216,19 +366,25 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       pending = true;
       return;
     }
+    final source = session.rfb;
+    if (source == null) return;
     decoding = true;
-    ui.decodeImageFromPixels(bytes, w, h, ui.PixelFormat.rgba8888, (newImage) {
+    DesktopFrame.next(source, image.value).then((newImage) {
       decoding = false;
       if (!mounted || leaving) {
         newImage.dispose();
         return;
       }
-      final old = image.value;
-      image.value = newImage;
-      scheduleSnapshot();
-      old?.dispose();
+      if (source == session.rfb) {
+        final old = image.value;
+        image.value = newImage;
+        scheduleSnapshot();
+        old?.dispose();
+      } else {
+        newImage.dispose();
+      }
       final stream = session.rfb;
-      if (pending && stream != null && session.active) {
+      if (pending && stream != null) {
         pending = false;
         frame(
           Uint8List.view(stream.pixels.buffer),
@@ -251,6 +407,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     focus.dispose();
     ticker.dispose();
     pad.dispose();
+    finishBackground();
+    pulse.cancel();
     snapshotTimer?.cancel();
     image.value?.dispose();
     image.dispose();
@@ -317,13 +475,14 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   }
 
   Future<void> transfer(bool copy, {String? text}) async {
-    if (!widget.selected || !session.canSend || clipping) return;
+    if (!foreground || !session.canSend || clipping) return;
+    resetSync();
     clipping = true;
     try {
       const native = MethodChannel('dev.hermesscreens/media');
       if (copy) {
         final result = await session.transfer(null, rich: true);
-        if (!mounted || !widget.selected) return;
+        if (!mounted || !foreground) return;
         if (result is Media) {
           await native.invokeMethod<void>('writeMedia', {
             'kind': result.kind,
@@ -352,7 +511,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         if (media == null && (value == null || value.isEmpty)) {
           throw const Problem('Copy text, an image, video or audio first.');
         }
-        if (!mounted || !widget.selected) return;
+        if (!mounted || !foreground) return;
         await session.transfer(value, media: media);
       }
     } on PlatformException catch (e) {
@@ -374,7 +533,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   }
 
   bool keyboard(KeyEvent event) {
-    if (!mounted || !widget.selected || !focus.hasFocus || !session.canSend) {
+    if (!mounted ||
+        typing ||
+        !foreground ||
+        !focus.hasFocus ||
+        !session.canSend) {
       return false;
     }
     final k = event.logicalKey;
@@ -446,7 +609,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   int mask(int b) => (b & 1) | ((b & 2) << 1) | ((b & 4) >> 1);
 
-  Widget surface(ui.Image img) => LayoutBuilder(
+  Widget surface(DesktopFrame img) => LayoutBuilder(
     builder: (_, box) {
       pad.layout(
         Size(img.width.toDouble(), img.height.toDouble()),
@@ -456,7 +619,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       final canvas = Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (e) {
-          focus.requestFocus();
+          if (!typing) focus.requestFocus();
           if (e.kind == PointerDeviceKind.touch) {
             pad.down(e.pointer, e.localPosition, e.timeStamp);
           } else {
@@ -516,14 +679,21 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       );
     },
   );
-  Widget button(String text, IconData icon, VoidCallback? action) =>
-      IconButton(tooltip: text, icon: Icon(icon, size: 20), onPressed: action);
+  Widget button(String text, IconData icon, VoidCallback? action) => IconButton(
+    tooltip: text,
+    style: IconButton.styleFrom(
+      minimumSize: const Size(40, 44),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    icon: Icon(icon, size: 20),
+    onPressed: action,
+  );
   @override
   Widget build(BuildContext context) {
     final s = session;
     final ready = s.canSend;
     final compact =
-        MediaQuery.sizeOf(context).width < (widget.showSwitcher ? 385 : 435);
+        MediaQuery.sizeOf(context).width < (widget.showSwitcher ? 423 : 490);
     final leaseIcon = s.control
         ? Icons.mouse_outlined
         : Icons.visibility_outlined;
@@ -623,9 +793,17 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                               },
                             ),
                             button(
+                              'Screen settings',
+                              Icons.tune_rounded,
+                              options,
+                            ),
+                            button(
                               'Hide controls',
                               Icons.fullscreen,
-                              () => setState(() => hidden = true),
+                              () => setState(() {
+                                typing = false;
+                                hidden = true;
+                              }),
                             ),
                           ],
                         ),
@@ -673,7 +851,24 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                               ),
                             ),
                     ),
-                    if (mobile && !hidden && ready)
+                    if (mobile && !hidden && ready && typing)
+                      RemoteKeyboard(
+                        (code, mods) {
+                          if (!foreground || !session.canSend) return;
+                          for (final mod in mods) {
+                            session.rfb!.key(mod, true);
+                          }
+                          stroke(code);
+                          for (final mod in mods.reversed) {
+                            session.rfb!.key(mod, false);
+                          }
+                        },
+                        () {
+                          setState(() => typing = false);
+                          focus.requestFocus();
+                        },
+                      ),
+                    if (mobile && !hidden && ready && !typing)
                       Container(
                         color: const Color(0xff141e2b),
                         width: double.infinity,
@@ -682,6 +877,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                           scrollDirection: Axis.horizontal,
                           child: Row(
                             children: [
+                              button('Keyboard', Icons.keyboard_rounded, () {
+                                releaseKeys();
+                                setState(() => typing = true);
+                              }),
                               button(
                                 'Copy selection',
                                 Icons.copy_rounded,
@@ -740,6 +939,26 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       ),
                   ],
                 ),
+                if (stats && s.active && !hidden)
+                  Positioned(
+                    top: 48,
+                    left: 6,
+                    child: IgnorePointer(
+                      child: ColoredBox(
+                        color: Colors.black87,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Text(
+                            '${s.meter.fps} fps · ${s.meter.kbps} kb/s · ${s.meter.latency > 0 ? "${s.meter.latency} ms" : "…"} · ${s.meter.reduced ? "16" : "24"} bit',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (hidden)
                   Positioned(
                     top: 8,
@@ -760,7 +979,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 }
 
 class ScreenPainter extends CustomPainter {
-  final ui.Image image;
+  final DesktopFrame image;
   final Trackpad pad;
   final bool controlled;
   ScreenPainter(this.image, this.pad, this.controlled) : super(repaint: pad);
@@ -784,12 +1003,7 @@ class ScreenPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    canvas.drawImageRect(
-      image,
-      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-      pad.destination,
-      _paint,
-    );
+    image.paint(canvas, pad.destination, _paint);
     if (controlled && (pad.showPointer || pad.zoom > 1)) {
       final pos = pad.local;
       final sizeFactor = pad.cursorScale;
@@ -813,7 +1027,7 @@ class ScreenPainter extends CustomPainter {
       image != old.image || controlled != old.controlled;
 }
 
-Future<Uint8List?> smallStill(ui.Image image) async {
+Future<Uint8List?> smallStill(ui.Image image, [DesktopFrame? desktop]) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   final source = Size(image.width.toDouble(), image.height.toDouble());
@@ -822,12 +1036,20 @@ Future<Uint8List?> smallStill(ui.Image image) async {
     source,
     const Size(162, 108),
   ).destination;
-  canvas.drawImageRect(
-    image,
-    Offset.zero & source,
-    Offset.zero & dest,
-    Paint()..filterQuality = FilterQuality.medium,
-  );
+  if (desktop != null) {
+    desktop.paint(
+      canvas,
+      Offset.zero & dest,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+  } else {
+    canvas.drawImageRect(
+      image,
+      Offset.zero & source,
+      Offset.zero & dest,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+  }
   final picture = recorder.endRecording();
   try {
     final scaled = await picture.toImage(dest.width.ceil(), dest.height.ceil());

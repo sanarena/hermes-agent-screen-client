@@ -130,6 +130,12 @@ Future<void> run() async {
       .take(2)
       .toList();
   if (targets.length < 2) throw StateError('two hosts required');
+  for (final server in targets) {
+    if (!server.api.workspaceAvailable) {
+      throw StateError('Host plugin needs reload');
+    }
+  }
+  logLine('Both workspace APIs live');
   final order = <Server>[];
   for (final server in targets) {
     final card = await wait(
@@ -212,6 +218,47 @@ Future<void> run() async {
     await pause(600);
   }
   await wait('return', (w) => button(w, 'Watch'));
+  final qa = targets
+      .where((s) => s.running.contains('screens-qa-1227'))
+      .firstOrNull;
+  if (qa != null) {
+    final card = await wait(
+      'keyboard test card',
+      (w) => w is Material && w.key == ValueKey((qa, 'screens-qa-1227')),
+    );
+    await reveal(card);
+    final connect = await wait(
+      'connect',
+      (w) => w is Text && w.data == 'Connect',
+      root: card,
+    );
+    await tap(connect);
+    final key = await wait('keyboard', (w) => button(w, 'Keyboard'));
+    await tap(key);
+    await pause(950);
+    final view = await wait(
+      'keyboard toolbar',
+      (w) => button(w, 'Hide keyboard'),
+    );
+    if (View.of(view).viewInsets.bottom == 0) {
+      throw StateError('No iOS software keyboard');
+    }
+    await tap(await wait('Ctrl', (w) => w is Text && w.data == 'Ctrl'));
+    await pause(100);
+    await tap(view);
+    await pause(500);
+    await tap(await wait('settings', (w) => button(w, 'Screen settings')));
+    await pause(450);
+    await wait('auto hand-back', (w) => w is Text && w.data == '20 seconds');
+    Navigator.of(elements((w) => w is Text && w.data == 'Auto hand-back').first)
+        .pop();
+    await pause(500);
+    await tap(
+      await wait('disconnect keyboard session', (w) => button(w, 'Disconnect')),
+    );
+    await pause(800);
+    logLine('Native keyboard and session controls passed');
+  }
   logLine('PASS');
 }
 

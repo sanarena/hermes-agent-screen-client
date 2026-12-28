@@ -274,17 +274,23 @@ class Hermes {
     return Rpc(await socket('/api/ws', {'ticket': ticket['ticket']}));
   }
 
+  Set<String> waiting = {};
+  bool workspaceAvailable = false;
   Future<List<String>?> live() async {
     for (final name in {?plugin, 'agent-screens', 'screen-clipboard'}) {
       try {
         final data = await request('/api/plugins/$name/status');
         final profiles = List<String>.from(data['screens']);
+        waiting = Set<String>.from(data['waiting'] ?? []);
+        workspaceAvailable = data['workspace'] == 1;
         plugin = name;
         return profiles;
       } on Problem catch (e) {
         if (e.code != 404) rethrow;
       }
     }
+    waiting.clear();
+    workspaceAvailable = false;
     plugin = null;
     return null;
   }

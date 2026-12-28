@@ -145,6 +145,22 @@ void main() {
         () => clipboard == sample,
         'Input crossed between profiles',
       );
+      await t.pump(const Duration(seconds: 21));
+      expect(
+        (await rpc.call('display.status', second))['lease']['holder'],
+        'agent',
+      );
+      await t.tap(find.text(second).last);
+      await waitFor(
+        () => find.text('Hand back').evaluate().isNotEmpty,
+        'Auto return failed',
+      );
+      expect(
+        (await rpc.call('display.status', second))['lease']['holder'],
+        'human',
+      );
+      await t.tap(find.text(profile).last);
+      await t.pump(const Duration(milliseconds: 500));
       await t.tap(find.byTooltip('Disconnect'));
       await waitFor(
         () =>

@@ -18,9 +18,9 @@ class PreviewStub extends Hermes {
   final seen = <String>[];
   int reused = 0;
   int urgent = 0;
-  final waiting = Completer<List<String>?>();
+  final pendingProfiles = Completer<List<String>?>();
   @override
-  Future<List<String>?> live() => waiting.future;
+  Future<List<String>?> live() => pendingProfiles.future;
   @override
   Future<Rpc> gateway() => Future.error(const Problem('Test host'));
 
@@ -149,7 +149,10 @@ void main() {
     s.locked = false;
     s.running.add('default');
     final binary = t.binding.defaultBinaryMessenger;
-    binary.setMockMethodCallHandler(windows, (call) async => false);
+    binary.setMockMethodCallHandler(
+      windows,
+      (call) async => call.method == "restore" ? <String>[] : false,
+    );
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await t.pumpWidget(Screens(lib, trackWindow: true));
     await t.pumpAndSettle();
@@ -166,7 +169,7 @@ void main() {
     expect(fake.seen.length, count + 1);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await t.pumpWidget(const SizedBox());
-    fake.waiting.complete(['default']);
+    fake.pendingProfiles.complete(['default']);
     fake.close();
   });
   for (final size in [
@@ -237,7 +240,7 @@ void main() {
       await t.pump(const Duration(seconds: 2));
       expect(t.binding.hasScheduledFrame, isFalse);
       expect(find.byType(CircularProgressIndicator), findsNothing);
-      fake.waiting.complete(s.running.toList());
+      fake.pendingProfiles.complete(s.running.toList());
       await pending;
       await t.pumpAndSettle();
       final first = fake.seen.length;

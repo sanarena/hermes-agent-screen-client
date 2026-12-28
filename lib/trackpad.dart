@@ -14,7 +14,7 @@ class Trackpad extends ChangeNotifier {
   Trackpad(this.send, this.wake);
   Size screen = Size.zero, viewport = Size.zero;
   Offset pointer = Offset.zero, origin = Offset.zero;
-  double zoom = 1;
+  double zoom = 1, sensitivity = 1, scrollSpeed = 1;
   double get fit => screen.isEmpty || viewport.isEmpty
       ? 1
       : min(viewport.width / screen.width, viewport.height / screen.height);
@@ -112,6 +112,7 @@ class Trackpad extends ChangeNotifier {
 
   void wheel(Offset pixels, {double unit = 32}) {
     if (!enabled || screen.isEmpty) return;
+    unit /= scrollSpeed;
     double steps(double current, double amount, int negative, int positive) {
       if (current * amount < 0) current = 0;
       final total = current + amount;
@@ -183,7 +184,7 @@ class Trackpad extends ChangeNotifier {
       final delta = p - _previous;
       final speed = delta.distance / dt;
       final gain = .57 + 1.16 * (speed / (speed + 480));
-      _move(pointer + delta * (gain / scale));
+      _move(pointer + delta * (sensitivity * gain / scale));
       _previous = p;
     } else if (_peak == 2) {
       if ((_center - _anchor).distance > 5 || (_distance - _span).abs() > 8) {

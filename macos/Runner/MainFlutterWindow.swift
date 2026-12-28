@@ -1,7 +1,34 @@
+import Carbon.HIToolbox
 import Cocoa
+import CryptoKit
 import FlutterMacOS
+import UserNotifications
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSDraggingDestination {
+  private var mode = "Connecting"
+  private var statusItem: NSStatusItem?
+  private var hotKey: EventHotKeyRef?
+  private var favorites = [[String: String]]()
+  private var frameKey: String {
+    "Screen-" + SHA256.hash(data: Data(tabID.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private func syncFocus() {
+    guard remote else { return }
+    keys.invokeMethod(
+      "focusState",
+      arguments: [
+        "key": isKeyWindow && NSApp.isActive, "visible": occlusionState.contains(.visible),
+      ])
+  }
+
+  private static func handBackAll() {
+    for child in children.values { child.keys.invokeMethod("handBackAll", arguments: nil) }
+  }
+  private static func saveTabs() {
+    UserDefaults.standard.set(tabOrder, forKey: "LastScreens")
+  }
+
   private var remote = false
   private let zoomCursor = ZoomCursor()
   private var zoomArea = false
@@ -13,10 +40,12 @@ class MainFlutterWindow: NSWindow {
   override func resignKey() {
     zoomCursor.restore()
     super.resignKey()
+    syncFocus()
   }
 
   override func becomeKey() {
     super.becomeKey()
+    syncFocus()
     if let view = contentView,
       !view.bounds.contains(view.convert(mouseLocationOutsideOfEventStream, from: nil))
     {
@@ -49,7 +78,9 @@ class MainFlutterWindow: NSWindow {
   static func stripState() -> [String: Any] {
     let items = tabOrder.compactMap { id -> [String: Any]? in
       guard let window = children[id] else { return nil }
-      var item: [String: Any] = ["id": id, "title": window.profileTitle, "host": window.hostTitle]
+      var item: [String: Any] = [
+        "id": id, "title": window.profileTitle, "host": window.hostTitle, "status": window.mode,
+      ]
       if previews && enabled { item["bytes"] = window.still }
       return item
     }
@@ -66,7 +97,8 @@ class MainFlutterWindow: NSWindow {
 
   private func share(_ picture: FlutterStandardTypedData) {
     guard Self.enabled, Self.previews, picture.data.count <= 131072,
-          Self.children[tabID] === self, still?.data != picture.data else { return }
+      Self.children[tabID] === self, still?.data != picture.data
+    else { return }
     still = picture
     for window in Self.children.values where window.subscribed {
       window.windows.invokeMethod("still", arguments: ["id": tabID, "bytes": picture])
@@ -80,12 +112,29 @@ class MainFlutterWindow: NSWindow {
     Self.library = self
     setup()
     super.awakeFromNib()
+    setupMenu()
+  }
+  private func observeVisibility() {
+    for name in [
+      NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+    ] {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(activationChanged), name: name, object: NSApp)
+    }
     NotificationCenter.default.addObserver(
       self, selector: #selector(visibilityChanged),
       name: NSWindow.didChangeOcclusionStateNotification, object: self)
   }
 
+  @objc private func activationChanged() {
+    syncFocus()
+    if NSApp.isActive { syncCursor() } else { zoomCursor.restore() }
+  }
   @objc private func visibilityChanged() {
+    if self !== Self.library {
+      syncFocus()
+      return
+    }
     windows.invokeMethod("visibility", arguments: occlusionState.contains(.visible))
   }
 
@@ -103,13 +152,59 @@ class MainFlutterWindow: NSWindow {
       let enabled = call.arguments as? Bool ?? false
       switch call.method {
       case "zoomCursor": self?.zoomArea = enabled
-      case "active": self?.remote = enabled
+      case "active":
+        self?.remote = enabled
+        self?.syncFocus()
       default:
         result(FlutterMethodNotImplemented)
         return
       }
       self?.syncCursor()
       result(nil)
+    }
+    observeVisibility()
+    registerForDraggedTypes([.fileURL])
+    let files = FlutterMethodChannel(name: "dev.hermesscreens/files", binaryMessenger: messenger)
+    files.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        result(nil)
+        return
+      }
+      let board = NSPasteboard.general
+      switch call.method {
+      case "count": result(board.changeCount)
+      case "replaceText":
+        guard self.isKeyWindow, NSApp.isActive, let args = call.arguments as? [String: Any],
+          args["count"] as? Int == board.changeCount, let text = args["text"] as? String
+        else {
+          result(nil)
+          return
+        }
+        board.clearContents()
+        board.setString(text, forType: .string)
+        result(board.changeCount)
+      case "pick", "destination":
+        let picking = call.method == "pick"
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = picking
+        picker.canChooseDirectories = true
+        picker.allowsMultipleSelection = picking
+        picker.canCreateDirectories = !picking
+        picker.prompt = picking ? "Send" : "Receive here"
+        picker.beginSheetModal(for: self) { answer in
+          guard answer == .OK else {
+            result(nil)
+            return
+          }
+          if picking { result(picker.urls.map { $0.path }) } else { result(picker.url?.path) }
+        }
+      case "reveal":
+        if let path = call.arguments as? String {
+          NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+        result(nil)
+      default: result(FlutterMethodNotImplemented)
+      }
     }
     let media = FlutterMethodChannel(name: "dev.hermesscreens/media", binaryMessenger: messenger)
     media.setMethodCallHandler { call, result in
@@ -122,6 +217,34 @@ class MainFlutterWindow: NSWindow {
         return
       }
       switch call.method {
+      case "handBackAll":
+        Self.handBackAll()
+        result(nil)
+      case "restore": result(UserDefaults.standard.stringArray(forKey: "LastScreens") ?? [])
+      case "status":
+        if let value = call.arguments as? String, value != self.mode {
+          self.mode = value
+          Self.publishStrip()
+        }
+        result(nil)
+      case "favorites":
+        self.favorites = call.arguments as? [[String: String]] ?? []
+        result(nil)
+      case "allowAlerts":
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) {
+          ok, _ in
+          DispatchQueue.main.async { result(ok) }
+        }
+      case "alert":
+        if let body = call.arguments as? String {
+          let content = UNMutableNotificationContent()
+          content.title = "Agent needs your attention"
+          content.body = body
+          content.sound = .default
+          UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+        result(nil)
       case "subscribe":
         self.subscribed = true
         self.windows.invokeMethod("strip", arguments: Self.stripState())
@@ -202,13 +325,23 @@ class MainFlutterWindow: NSWindow {
         child.constrainFrameRect(p.offsetBy(dx: offset, dy: -offset), to: screen), display: true
       )
     }
+    _ = child.setFrameUsingName(child.frameKey)
+    _ = child.setFrameAutosaveName(child.frameKey)
     Self.children[id] = child
     tabOrder.append(id)
+    saveTabs()
     publishStrip()
     child.makeKeyAndOrderFront(nil)
     return child
   }
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+      let index = Int(event.charactersIgnoringModifiers ?? ""), index > 0,
+      index <= Self.tabOrder.count
+    {
+      Self.focusScreen(Self.tabOrder[index - 1])
+      return true
+    }
     if remote && event.modifierFlags.contains(.command),
       let key = event.charactersIgnoringModifiers?.lowercased(),
       ["a", "c", "v", "x", "z", "f", "s", "r", "t", "l", "y"].contains(key)
@@ -219,6 +352,19 @@ class MainFlutterWindow: NSWindow {
     return super.performKeyEquivalent(with: event)
   }
 
+  func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    remote && sender.draggingPasteboard.availableType(from: [.fileURL]) != nil ? .copy : []
+  }
+  func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    guard remote,
+      let urls = sender.draggingPasteboard.readObjects(
+        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
+    else { return false }
+    NSApp.activate(ignoringOtherApps: true)
+    makeKeyAndOrderFront(nil)
+    DispatchQueue.main.async { self.keys.invokeMethod("drop", arguments: urls.map { $0.path }) }
+    return true
+  }
   override func performClose(_ sender: Any?) {
     if self === Self.library && !Self.children.isEmpty {
       orderOut(nil)
@@ -238,8 +384,10 @@ class MainFlutterWindow: NSWindow {
       super.close()
       return
     }
+    saveFrame(usingName: frameKey)
     Self.children.removeValue(forKey: tabID)
     Self.tabOrder.removeAll { $0 == tabID }
+    Self.saveTabs()
     Self.publishStrip()
     super.close()
     let engine = (contentViewController as? FlutterViewController)?.engine
@@ -363,4 +511,89 @@ final class ZoomCursor {
     }
   }
   deinit { restore() }
+}
+
+extension MainFlutterWindow: NSMenuDelegate {
+  private func setupMenu() {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    statusItem = item
+    if #available(macOS 11.0, *) {
+      item.button?.image = NSImage(
+        systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "Hermes Screens")
+    } else {
+      item.button?.title = "HS"
+    }
+    item.menu = NSMenu()
+    item.menu?.delegate = self
+    var spec = EventTypeSpec(
+      eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(
+      GetApplicationEventTarget(),
+      { _, event, _ in
+        var id = EventHotKeyID()
+        guard let event,
+          GetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+            MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr, id.signature == 0x4845_524d
+        else { return OSStatus(eventNotHandledErr) }
+        DispatchQueue.main.async { MainFlutterWindow.library?.showLibrary() }
+        return noErr
+      }, 1, &spec, nil, nil)
+    RegisterEventHotKey(
+      UInt32(kVK_ANSI_H), UInt32(controlKey | optionKey),
+      EventHotKeyID(signature: 0x4845_524d, id: 1), GetApplicationEventTarget(), 0, &hotKey)
+  }
+  @objc private func showLibrary() {
+    NSApp.activate(ignoringOtherApps: true)
+    deminiaturize(nil)
+    makeKeyAndOrderFront(nil)
+    windows.invokeMethod("search", arguments: nil)
+  }
+  @objc private func choose(_ sender: NSMenuItem) {
+    guard let id = sender.representedObject as? String else { return }
+    NSApp.activate(ignoringOtherApps: true)
+    if Self.children[id] != nil {
+      Self.focusScreen(id)
+    } else {
+      showLibrary()
+      windows.invokeMethod("favorite", arguments: id)
+    }
+  }
+  @objc private func releaseScreens() { Self.handBackAll() }
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    menu.removeAllItems()
+    func add(_ title: String, _ action: Selector, _ id: String? = nil) -> NSMenuItem {
+      let row = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+      row.target = self
+      row.representedObject = id
+      return row
+    }
+    _ = add(hotKey == nil ? "Find a screen" : "Find a screen     ⌃⌥H", #selector(showLibrary))
+    if !Self.tabOrder.isEmpty {
+      menu.addItem(.separator())
+      for (i, id) in Self.tabOrder.enumerated() {
+        guard let w = Self.children[id] else { continue }
+        let row = add(
+          w.profileTitle + " · " + w.hostTitle + " · " + w.mode, #selector(choose(_:)), id)
+        if i < 9 { row.keyEquivalent = String(i + 1) }
+        if Self.enabled, Self.previews, let data = w.still?.data, let img = NSImage(data: data) {
+          img.size = NSSize(width: 52, height: 32)
+          row.image = img
+        }
+      }
+      _ = add("Hand back all screens", #selector(releaseScreens))
+    }
+    let more = favorites.filter { Self.children[$0["id"] ?? ""] == nil }
+    if !more.isEmpty {
+      menu.addItem(.separator())
+      for f in more {
+        _ = add(
+          "★ " + (f["title"] ?? "") + " · " + (f["host"] ?? ""), #selector(choose(_:)), f["id"])
+      }
+    }
+    menu.addItem(.separator())
+    menu.addItem(
+      withTitle: "Quit Hermes Screens", action: #selector(NSApplication.terminate(_:)),
+      keyEquivalent: "q")
+  }
 }

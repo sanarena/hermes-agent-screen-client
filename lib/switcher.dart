@@ -7,10 +7,17 @@ const noThumbnail = Center(
 
 class ScreenTab {
   final Object id;
-  final String title, host;
+  final String title, host, status;
   final VoidCallback select;
   final Widget? preview;
-  const ScreenTab(this.id, this.title, this.host, this.select, {this.preview});
+  const ScreenTab(
+    this.id,
+    this.title,
+    this.host,
+    this.select, {
+    this.preview,
+    this.status = '',
+  });
 }
 
 class ScreenStrip extends StatelessWidget {
@@ -111,7 +118,7 @@ class _TileState extends State<_Tile> {
     return Semantics(
       selected: active,
       button: true,
-      label: '${item.title} · ${item.host}',
+      label: '${item.title} · ${item.host} · ${item.status}',
       child: InkWell(
         onTap: item.select,
         canRequestFocus: false,
@@ -165,11 +172,37 @@ class _TileState extends State<_Tile> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      Text(
-                        item.host,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: _muted, fontSize: 11),
+                      Row(
+                        children: [
+                          if (item.status.isNotEmpty) ...[
+                            Tooltip(
+                              message: item.status,
+                              child: Icon(
+                                Icons.circle,
+                                size: 7,
+                                color: switch (item.status) {
+                                  'Control' => _mint,
+                                  'Away' => Colors.amber,
+                                  'In use' => Colors.orange,
+                                  'Offline' => Colors.redAccent,
+                                  _ => _muted,
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Flexible(
+                            child: Text(
+                              item.host,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: _muted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

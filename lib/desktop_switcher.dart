@@ -29,6 +29,7 @@ class _DesktopViewerState extends State<DesktopViewer> {
   static const channel = MethodChannel('dev.hermesscreens/windows');
   final pictures = <String, ValueNotifier<Uint8List?>>{};
   List<ScreenTab> entries = [];
+  String lastStatus = '';
   bool enabled = true, previews = false;
 
   @override
@@ -66,6 +67,7 @@ class _DesktopViewerState extends State<DesktopViewer> {
           item['title'],
           item['host'],
           () => channel.invokeMethod<void>('focus', id),
+          status: item['status'] ?? '',
           preview: previews
               ? ValueListenableBuilder(
                   valueListenable: photo,
@@ -105,6 +107,12 @@ class _DesktopViewerState extends State<DesktopViewer> {
             widget.profile,
             start: widget.start,
             watch: widget.watch,
+            handBackAll: () => channel.invokeMethod<void>('handBackAll'),
+            onStatus: (s) {
+              if (lastStatus == s.status) return;
+              lastStatus = s.status;
+              channel.invokeMethod<void>('status', lastStatus);
+            },
             showSwitcher: enabled,
             toggleSwitcher: () =>
                 channel.invokeMethod<void>('switcher', !enabled),

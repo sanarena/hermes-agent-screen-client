@@ -58,7 +58,8 @@ void main() {
         Screens.window(DesktopViewer('a', s, 'one', watch: true, start: false)),
       );
       await t.pumpAndSettle();
-      expect(calls.single.method, 'subscribe');
+      expect(calls.first.method, 'subscribe');
+      expect(calls.skip(1).every((e) => e.method == 'status'), isTrue);
       Future<void> state(bool enabled, {bool both = true}) => native('strip', {
         'enabled': enabled,
         'previews': true,

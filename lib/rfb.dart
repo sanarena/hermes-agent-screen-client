@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'hermes.dart';
+import 'streaming.dart';
 
 // RFB 3.8 inside Hermes' authenticated, single-use display socket.
 // The TCP byte stream can be split anywhere across WebSocket frames.
@@ -20,7 +21,59 @@ class Rfb {
   late Uint32List pixels;
   final _inflated = _Inflated();
   late final _decoder = ZLibDecoder().startChunkedConversion(_inflated);
+  StreamMeter? meter;
+  bool _small = false;
   bool _closed = false;
+  final changed = <int>{};
+  static const tile = 256;
+  static const columns = 256;
+  void mark(int x, int y, int w, int h) {
+    for (int row = y ~/ tile; row * tile < y + h; row++) {
+      for (int col = x ~/ tile; col * tile < x + w; col++) {
+        changed.add(row * columns + col);
+      }
+    }
+  }
+
+  int rgb565(int n) {
+    final r = (n >> 11) & 31, g = (n >> 5) & 63, b = n & 31;
+    return 0xff000000 |
+        ((r << 3) | (r >> 2)) |
+        (((g << 2) | (g >> 4)) << 8) |
+        (((b << 3) | (b >> 2)) << 16);
+  }
+
+  final _interval = Stopwatch();
+  void _format(bool small) {
+    _small = small;
+    send(
+      small
+          ? [0, 0, 0, 0, 16, 16, 0, 1, 0, 31, 0, 63, 0, 31, 11, 5, 0, 0, 0, 0]
+          : [
+              0,
+              0,
+              0,
+              0,
+              32,
+              24,
+              0,
+              1,
+              0,
+              255,
+              0,
+              255,
+              0,
+              255,
+              0,
+              8,
+              16,
+              0,
+              0,
+              0,
+            ],
+    );
+  }
+
   bool _visible = true;
   bool? _deferred;
   set visible(bool value) {
@@ -49,6 +102,7 @@ class Rfb {
         _chunk = part is Uint8List
             ? part
             : Uint8List.fromList(part as List<int>);
+        meter?.received(_chunk.length);
         _offset = 0;
       }
       final take = min(n - filled, _chunk.length - _offset);
@@ -67,6 +121,7 @@ class Rfb {
     if (w * h == 0 || w * h > 12582912) {
       throw const Problem('Unsupported screen dimensions.');
     }
+    changed.clear();
     width = w;
     height = h;
     pixels = Uint32List(w * h)..fillRange(0, w * h, 0xff000000);
@@ -100,18 +155,29 @@ class Rfb {
     ]);
   }
 
-  void _request(bool incremental) => send([
-    3,
-    incremental ? 1 : 0,
-    0,
-    0,
-    0,
-    0,
-    width >> 8,
-    width & 255,
-    height >> 8,
-    height & 255,
-  ]);
+  void _request(bool incremental) {
+    final small = meter?.reduced ?? false;
+    if (small != _small) {
+      _format(small);
+      if (!small) incremental = false;
+    }
+    _interval
+      ..reset()
+      ..start();
+    send([
+      3,
+      incremental ? 1 : 0,
+      0,
+      0,
+      0,
+      0,
+      width >> 8,
+      width & 255,
+      height >> 8,
+      height & 255,
+    ]);
+  }
+
   Future<void> run() async {
     try {
       const version = 'RFB 003.008\n';
@@ -132,28 +198,7 @@ class Rfb {
       _resize(init.getUint16(0), init.getUint16(2));
       await _read(init.getUint32(20));
       // Little endian RGBA, ZRLE, CopyRect, DesktopSize, raw fallback.
-      send([
-        0,
-        0,
-        0,
-        0,
-        32,
-        24,
-        0,
-        1,
-        0,
-        255,
-        0,
-        255,
-        0,
-        255,
-        0,
-        8,
-        16,
-        0,
-        0,
-        0,
-      ]);
+      _format(meter?.reduced ?? false);
       localPointer(false);
       _request(false);
       while (!_closed) {
@@ -177,19 +222,23 @@ class Rfb {
                 if (w > 1024 || h > 1024) {
                   throw const FormatException('Cursor size');
                 }
-                await _read(w * h * 4 + ((w + 7) ~/ 8) * h);
+                await _read(w * h * (_small ? 2 : 4) + ((w + 7) ~/ 8) * h);
                 continue;
               }
               dirty = true;
               _bounds(x, y, w, h);
+              mark(x, y, w, h);
               switch (encoding) {
                 case 0:
-                  final raw = await _data(w * h * 4);
+                  final raw = await _data(w * h * (_small ? 2 : 4));
                   for (int row = 0; row < h; row++) {
                     for (int col = 0; col < w; col++) {
-                      pixels[(y + row) * width + x + col] =
-                          raw.getUint32((row * w + col) * 4, Endian.little) |
-                          0xff000000;
+                      pixels[(y + row) * width + x + col] = _small
+                          ? rgb565(
+                              raw.getUint16((row * w + col) * 2, Endian.little),
+                            )
+                          : raw.getUint32((row * w + col) * 4, Endian.little) |
+                                0xff000000;
                     }
                   }
                 case 1:
@@ -215,14 +264,21 @@ class Rfb {
                   throw const FormatException('Unknown RFB encoding');
               }
             }
+            if (!resized && dirty) {
+              meter?.frame();
+              frame(Uint8List.view(pixels.buffer), width, height);
+              final delay = meter?.delay(_interval.elapsedMicroseconds) ?? 0;
+              if (delay > 500) {
+                await Future<void>.delayed(Duration(microseconds: delay));
+              }
+              if (_closed) return;
+            }
             if (_visible || resized) {
               _request(!resized);
             } else {
               _deferred = !resized;
             }
-            if (!resized && dirty) {
-              frame(Uint8List.view(pixels.buffer), width, height);
-            }
+
           case 2:
             continue;
           case 3:
@@ -247,8 +303,9 @@ class Rfb {
 
   void _tiles(int left, int top, int w, int h, Uint8List bytes) {
     var p = 0;
-    int color() =>
-        0xff000000 | bytes[p++] | (bytes[p++] << 8) | (bytes[p++] << 16);
+    int color() => _small
+        ? rgb565(bytes[p++] | (bytes[p++] << 8))
+        : 0xff000000 | bytes[p++] | (bytes[p++] << 8) | (bytes[p++] << 16);
     final palette = Uint32List(128);
     for (int y = top; y < top + h; y += 64) {
       final th = min(top + h - y, 64);
