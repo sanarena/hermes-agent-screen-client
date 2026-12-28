@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'design.dart';
 import 'hermes.dart';
 import 'peer_host.dart';
+import 'peer_desktop.dart' show hostPlatform;
 import 'peer_signal.dart';
 import 'pairing_widgets.dart';
 
@@ -33,7 +34,9 @@ class HostingBar extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(vertical: 10),
                         child: Text(
                           host.connected == null
-                              ? host.endpoint.startsWith('127.0.0.1:')
+                              ? host.allowControl && Platform.isAndroid
+                                    ? 'Remote control allowed'
+                                    : host.endpoint.startsWith('127.0.0.1:')
                                     ? 'Hosting'
                                     : 'Hosting · ${host.endpoint}'
                               : !host.streaming
@@ -71,9 +74,91 @@ class _HostPanelState extends State<HostPanel> {
   String? selected, error, source;
   Map<String, String> displays = {};
   bool control = false, loading = true, remote = true;
+  AppLifecycleListener? _life;
+  bool _waitingForAccess = false;
+  Future<void> _checkAccess() async {
+    if (!_waitingForAccess) return;
+    final ready =
+        await hostPlatform.invokeMethod<bool>('androidAccess') == true;
+    if (!mounted || !_waitingForAccess) return;
+    setState(() {
+      _waitingForAccess = false;
+      control = ready;
+      error = ready ? null : 'Control is off. Enable Hermes Screens remote control in Android Accessibility, or share view-only.';
+    });
+  }
+
+  Future<void> _androidControl(bool enabled) async {
+    if (!enabled) {
+      setState(() {
+        control = false;
+        error = null;
+        _waitingForAccess = false;
+      });
+      return;
+    }
+    final ready =
+        await hostPlatform.invokeMethod<bool>('androidAccess') == true;
+    if (!mounted) return;
+    final allow = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.all(16),
+        scrollable: true,
+        title: const DialogHeading(
+          Icons.touch_app_outlined,
+          'Allow remote control?',
+        ),
+        content: SizedBox(
+          width: 380,
+          child: Text(
+            'During this share, a paired helper can use Android Accessibility to tap, swipe, open apps and enter text on your unlocked phone. They can see the entire shared display and act as you. This includes previously paired helpers.\n\n'
+            'Hermes Screens does not read the screen hierarchy or monitor your keystrokes. On Android 13 and later, it uses the focused editor to insert the helper’s text.\n\n'
+            'Stop sharing or lock the phone to end control.'
+            '${ready ? '' : '\n\nIn Accessibility, select Hermes Screens remote control and enable it, then return here.'}',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(ready ? 'Allow for this share' : 'Open Accessibility'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || allow != true) return;
+    if (ready) {
+      setState(() {
+        control = true;
+        error = null;
+      });
+      return;
+    }
+    _waitingForAccess = true;
+    try {
+      await hostPlatform.invokeMethod<void>('androidSettings');
+    } on PlatformException catch (e) {
+      _waitingForAccess = false;
+      if (mounted) setState(() => error = e.message);
+    }
+  }
+
+  @override
+  void dispose() {
+    _life?.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
+    if (Platform.isAndroid) {
+      _life = AppLifecycleListener(onResume: _checkAccess);
+    }
     load();
   }
 
@@ -113,6 +198,7 @@ class _HostPanelState extends State<HostPanel> {
         control: control,
         source: source,
       );
+      if (Platform.isAndroid) control = false;
     } on PlatformException {
       error = 'Screen sharing needs your approval. Please open this app and try again.';
     } on SocketException {
@@ -148,7 +234,9 @@ class _HostPanelState extends State<HostPanel> {
                 phoneHost
                     ? Platform.isIOS
                           ? 'Share Hermes Screens while this app is open. Your helper can watch but cannot control your iPhone or iPad.'
-                          : 'Approve Android’s prompt to share an app or your screen. Your helper can watch but cannot control your phone.'
+                          : control
+                          ? 'Share your full screen with a trusted helper. Stop sharing to end access.'
+                          : 'Share an app or your whole screen. Your helper can only watch unless you allow remote control.'
                     : 'Give the code only to someone you trust. Stop hosting when you’re finished.',
               ),
               SwitchListTile(
@@ -218,6 +306,28 @@ class _HostPanelState extends State<HostPanel> {
                         : (v) => setState(() => source = v),
                   ),
               ],
+              if (Platform.isIOS)
+                const ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('Why is this view only?'),
+                  children: [
+                    Text(
+                      'iOS and iPadOS do not let Hermes Screens send taps or typing to other apps. Where available, you can share your screen in a FaceTime call with a trusted contact and approve their request for control. This is separate from Hermes Screens.',
+                    ),
+                  ],
+                ),
+              if (Platform.isAndroid)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Allow remote control'),
+                  subtitle: Text(
+                    control
+                        ? 'Full screen · Stop sharing or lock to end access.'
+                        : 'Let a trusted helper tap, swipe and navigate this phone.',
+                  ),
+                  value: control,
+                  onChanged: host.busy ? null : _androidControl,
+                ),
               if (!phoneHost)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,

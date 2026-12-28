@@ -52,7 +52,7 @@ int keyForRune(int r) => switch (r) {
 class RemoteKeyboard extends StatefulWidget {
   final void Function(int, List<int>) press;
   final VoidCallback done;
-  final bool macHost;
+  final bool macHost, androidHost;
   final void Function(Iterable<int>)? typeKeys;
   final VoidCallback? copy, paste;
   // The viewer reads this outside Scaffold, before it consumes viewInsets.
@@ -61,6 +61,7 @@ class RemoteKeyboard extends StatefulWidget {
     this.press,
     this.done, {
     this.macHost = false,
+    this.androidHost = false,
     this.typeKeys,
     this.copy,
     this.paste,
@@ -470,65 +471,80 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
               child: Row(
                 children: [
                   editor,
-                  for (final entry in {
-                    if (widget.macHost) 'Cmd': _super,
-                    'Ctrl': _ctrl,
-                    'Alt': _alt,
-                    'Shift': _shift,
-                  }.entries)
-                    SizedBox(
-                      width: entry.key == 'Alt' ? 35 : 42,
-                      child: modifier(entry.key, entry.value),
-                    ),
-                  if (!widget.macHost &&
-                      mods.contains(_super) &&
-                      (!expanded || panel != _Panel.move))
-                    SizedBox(width: 46, child: modifier('Super', _super)),
-                  const VerticalDivider(width: 4, indent: 9, endIndent: 9),
-                  Expanded(
-                    child: LayoutBuilder(
-                      builder: (_, box) {
-                        if (single && expanded) {
-                          return strip(
-                            [for (final p in _Panel.values) ...panelKeys(p)],
-                            64,
-                            key: const ValueKey('allKeys'),
-                          );
-                        }
-                        if (short && expanded) {
-                          return SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: SizedBox(
-                              width: box.maxWidth.clamp(250, double.infinity),
-                              child: Material(
-                                type: MaterialType.transparency,
-                                child: tabs(),
+                  if (widget.androidHost)
+                    Expanded(
+                      child: strip([
+                        clipboard('Paste', widget.paste, 118),
+                        edit('Select all', 97),
+                        for (final entry in _baseKeys.entries)
+                          key(entry.key, entry.value),
+                        key('Home', 0xff50),
+                        key('End', 0xff57),
+                      ], 62),
+                    )
+                  else ...[
+                    for (final entry in {
+                      if (widget.macHost) 'Cmd': _super,
+                      'Ctrl': _ctrl,
+                      'Alt': _alt,
+                      'Shift': _shift,
+                    }.entries)
+                      SizedBox(
+                        width: entry.key == 'Alt' ? 35 : 42,
+                        child: modifier(entry.key, entry.value),
+                      ),
+                    if (!widget.macHost &&
+                        mods.contains(_super) &&
+                        (!expanded || panel != _Panel.move))
+                      SizedBox(width: 46, child: modifier('Super', _super)),
+                    const VerticalDivider(width: 4, indent: 9, endIndent: 9),
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (_, box) {
+                          if (single && expanded) {
+                            return strip(
+                              [for (final p in _Panel.values) ...panelKeys(p)],
+                              64,
+                              key: const ValueKey('allKeys'),
+                            );
+                          }
+                          if (short && expanded) {
+                            return SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: SizedBox(
+                                width: box.maxWidth.clamp(250, double.infinity),
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: tabs(),
+                                ),
                               ),
-                            ),
-                          );
-                        }
-                        return strip([
-                          for (final entry in _baseKeys.entries)
-                            key(entry.key, entry.value),
-                        ], (box.maxWidth / 6).clamp(31.0, 48.0));
+                            );
+                          }
+                          return strip([
+                            for (final entry in _baseKeys.entries)
+                              key(entry.key, entry.value),
+                          ], (box.maxWidth / 6).clamp(31.0, 48.0));
+                        },
+                      ),
+                    ),
+                    IconButton(
+                      constraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 44,
+                      ),
+                      tooltip: expanded ? 'Fewer keys' : 'More keys',
+                      color: design.iris,
+                      icon: Icon(
+                        expanded
+                            ? Icons.expand_more_rounded
+                            : Icons.apps_rounded,
+                      ),
+                      onPressed: () {
+                        stopRepeat();
+                        setState(() => expanded = !expanded);
                       },
                     ),
-                  ),
-                  IconButton(
-                    constraints: const BoxConstraints.tightFor(
-                      width: 40,
-                      height: 44,
-                    ),
-                    tooltip: expanded ? 'Fewer keys' : 'More keys',
-                    color: design.iris,
-                    icon: Icon(
-                      expanded ? Icons.expand_more_rounded : Icons.apps_rounded,
-                    ),
-                    onPressed: () {
-                      stopRepeat();
-                      setState(() => expanded = !expanded);
-                    },
-                  ),
+                  ],
                   IconButton(
                     constraints: const BoxConstraints.tightFor(
                       width: 40,

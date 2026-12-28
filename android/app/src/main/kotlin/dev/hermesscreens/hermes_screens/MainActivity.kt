@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import android.os.Process
 import android.os.SystemClock
 import io.flutter.embedding.android.FlutterActivity
@@ -21,13 +22,53 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        ScreenShareService.clearControl()
+        stopService(Intent(this, ScreenShareService::class.java))
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/host")
+            .setMethodCallHandler { call, result ->
+                val input = PhoneInputService.current
+                when (call.method) {
+                    "viewerConnected" -> {
+                        val message = if (call.arguments == true)
+                            "Helper connected · Remote control allowed"
+                        else "Helper connected · View only"
+                        android.widget.Toast.makeText(applicationContext, message,
+                            android.widget.Toast.LENGTH_SHORT).show()
+                        result.success(null)
+                    }
+                    "androidAccess" -> result.success(input != null)
+                    "androidSettings" -> try {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        result.success(null)
+                    } catch (_: Exception) {
+                        result.error("access", "Open Accessibility in Android Settings.", null)
+                    }
+                    "androidTyping" -> result.success(Build.VERSION.SDK_INT >= 33)
+                    "arm" -> if (input?.arm() == true) result.success(null)
+                        else result.error("access", "Screen sharing or remote control is off.", null)
+                    "input" -> {
+                        val args = call.arguments as? List<*>
+                        if (args != null && input?.input(args) == true) result.success(null)
+                        else result.error("access", "Remote control is no longer available.", null)
+                    }
+                    "typing" -> { input?.enableTyping(true); result.success(null) }
+                    "release" -> { input?.release(); result.success(null) }
+                    "disarm" -> { input?.disarm(); result.success(null) }
+                    else -> result.notImplemented()
+                }
+            }
         val projection = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/projection")
         projection.setMethodCallHandler { call, result ->
             val service = Intent(this, ScreenShareService::class.java)
             when (call.method) {
                 "start" -> {
+                    service.putExtra("control",call.arguments == true)
                     ScreenShareService.onStopRequest = { projection.invokeMethod("stop", null) }
                     ScreenShareService.ready = result
                     try {
@@ -45,6 +86,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "stop" -> {
+                    ScreenShareService.clearControl()
                     ScreenShareService.onStopRequest = null
                     stopService(service)
                     result.success(null)

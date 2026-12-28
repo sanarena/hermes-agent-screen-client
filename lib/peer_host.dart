@@ -75,16 +75,27 @@ class PeerHost extends ChangeNotifier {
     }
   }
 
-  Future<void> _startPhone() async {
+  bool _androidTyping = false;
+
+  Future<void> _startPhone(bool control) async {
     if (Platform.isAndroid) {
-      if (!await Helper.requestCapturePermission()) {
+      if (control &&
+          await hostPlatform.invokeMethod<bool>('androidAccess') != true) {
+        throw const Problem(
+          'Enable Hermes Screens remote control in Accessibility or turn off remote control to share view-only.',
+        );
+      }
+      _androidTyping =
+          control &&
+          await hostPlatform.invokeMethod<bool>('androidTyping') == true;
+      if (!await Helper.requestCapturePermission(fullScreenOnly: control)) {
         throw const Problem('Screen sharing was cancelled.');
       }
       _projection.setMethodCallHandler((c) async {
         if (c.method == 'stop') stop();
       });
       await _projection
-          .invokeMethod<void>('start')
+          .invokeMethod<void>('start', control)
           .timeout(const Duration(seconds: 6));
     }
     final stream = _phone = await navigator.mediaDevices.getDisplayMedia({
@@ -150,7 +161,7 @@ class PeerHost extends ChangeNotifier {
     _update();
     try {
       if (phoneHost) {
-        control = false;
+        if (!Platform.isAndroid) control = false;
       } else if (!Platform.isMacOS) {
         final displays = await hostDisplays();
         if (source == null || !displays.containsKey(source)) {
@@ -227,7 +238,11 @@ class PeerHost extends ChangeNotifier {
               : Map<String, String>.from(jsonDecode(saved)),
         );
       if (_disposed) return;
-      if (phoneHost) await _startPhone();
+      if (phoneHost) {
+        final before = _epoch;
+        await _startPhone(control);
+        if (_epoch != before) return;
+      }
       if (_disposed) return;
       _native = !phoneHost;
       await _listen(address, peerPort, control);
@@ -527,6 +542,7 @@ class PeerHost extends ChangeNotifier {
               'session': call.ticket,
               'control': call.control,
               'platform': Platform.operatingSystem,
+              if (Platform.isAndroid) 'typing': _androidTyping,
             }),
           );
         } catch (_) {
@@ -545,6 +561,7 @@ class PeerHost extends ChangeNotifier {
       if (call == null || !call.active || digest(call.ticket) != id) {
         return deny(403);
       }
+      if (phoneHost) return deny(403);
       if (call.transferring) return deny(409);
       call.transferring = true;
       try {
@@ -636,6 +653,14 @@ class _HostCall {
               // mobile screen a fresh frame after the decoder is ready.
               if (!streaming) {
                 streaming = true;
+                if (Platform.isAndroid) {
+                  // Also refreshes a static display when the app is backgrounded.
+                  unawaited(
+                    hostPlatform
+                        .invokeMethod<void>('viewerConnected', control)
+                        .catchError((_) {}),
+                  );
+                }
                 changed();
               }
               if (data.length == 2 && data[1] is int) {
@@ -652,10 +677,18 @@ class _HostCall {
               unawaited(_pace());
             case 'enable':
               if (control && data[1] == true) {
+                if (Platform.isAndroid && !_enabled) {
+                  unawaited(
+                    hostPlatform.invokeMethod<void>('typing').catchError((_) {
+                      end();
+                    }),
+                  );
+                }
                 _enabled = true;
               } else {
                 _release();
               }
+            case 'navigate' || 'text' when Platform.isAndroid:
             case 'pointer' || 'key':
               if (active && !_choosing) {
                 unawaited(

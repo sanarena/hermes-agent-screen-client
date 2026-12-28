@@ -1,0 +1,4 @@
+<resources>
+    <string name="remote_input_title">Hermes Screens remote control</string>
+    <string name="remote_input_description">Lets a paired helper tap, swipe, navigate and enter text on your unlocked phone. Works only during screen sharing sessions you start with remote control enabled. Stop sharing to end access. Does not read the screen hierarchy or monitor your keystrokes.</string>
+</resources>

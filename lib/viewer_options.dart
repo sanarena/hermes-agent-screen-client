@@ -306,6 +306,18 @@ extension _Options on _ViewerState {
                     icon: const Icon(Icons.close),
                   ),
                 ),
+                if (phoneStream != null)
+                  ListTile(
+                    title: Text(androidScreen ? 'Android' : 'iPhone or iPad'),
+                    subtitle: Text(
+                      !androidScreen
+                          ? 'iOS allows viewing only in Hermes Screens.'
+                          : session.viewOnly
+                          ? 'To allow control, stop sharing and start again with Allow remote control on.'
+                          : 'Click to tap, drag to swipe, hold to long-press and right-click to go back. '
+                                '${phoneStream!.androidTyping ? "Type into an open field or use Paste to send text." : "Use the phone’s on-screen keyboard."}',
+                    ),
+                  ),
                 if (!widget.server.direct) ...[
                   section(Icons.mouse_outlined, 'Session control'),
                   SwitchListTile(
@@ -354,14 +366,14 @@ extension _Options on _ViewerState {
                           (
                             'Tap with one finger',
                             widget.server.swapsButtons(widget.name)
-                                ? 'Right-click'
-                                : 'Left-click',
+                                ? (androidScreen ? 'Back' : 'Right-click')
+                                : (androidScreen ? 'Tap' : 'Left-click'),
                           ),
                           (
                             'Tap with two fingers',
                             widget.server.swapsButtons(widget.name)
-                                ? 'Left-click'
-                                : 'Right-click',
+                                ? (androidScreen ? 'Tap' : 'Left-click')
+                                : (androidScreen ? 'Back' : 'Right-click'),
                           ),
                           (
                             'Slide two fingers',
@@ -441,6 +453,7 @@ extension _Options on _ViewerState {
                   ),
                 ],
                 if (session.rfb is PeerStream &&
+                    phoneStream == null &&
                     (Platform.isMacOS || Platform.isIOS || pcDesktop)) ...[
                   section(Icons.swap_vert_rounded, 'File transfer'),
                   for (final send in [true, false])

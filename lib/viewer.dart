@@ -686,6 +686,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     session.rfb!.chord(code, ctrl ? const [0xffe3] : const []);
   }
 
+  PeerStream? get phoneStream => switch (session.rfb) {
+    final PeerStream p when p.androidHost || p.iosHost => p,
+    _ => null,
+  };
+  bool get androidScreen => phoneStream?.androidHost == true;
   Future<void> transfer(bool copy, {String? text}) async {
     if (!foreground || !session.canSend || clipping) return;
     resetSync();
@@ -716,11 +721,15 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         toast('Copied to this device');
       } else {
         Uint8List? media;
-        if (pcDesktop && session.rfb is PeerStream && text == null) {
+        if (!androidScreen &&
+            pcDesktop &&
+            session.rfb is PeerStream &&
+            text == null) {
           media = await readDesktopImage();
         } else if ((!widget.server.direct ||
                 widget.server.device?.peer == true) &&
             text == null &&
+            !androidScreen &&
             (Platform.isMacOS || Platform.isIOS)) {
           try {
             media = await native.invokeMethod<Uint8List>('readMedia');
@@ -966,7 +975,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                   child: CustomPaint(painter: TouchTargetPainter(pad)),
                 ),
               ),
-            if (peer == null &&
+            if ((peer == null || peer.androidHost && zoomed && !mobile) &&
                 session.canSend &&
                 (mobile || zoomed || foreground))
               RemoteCursorLayer(
@@ -979,7 +988,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       );
       if (Platform.isMacOS && widget.onClose == null) {
         return DesktopCursor(
-          zoomed: zoomed || peer != null && session.canSend,
+          zoomed:
+              zoomed || peer != null && !peer.androidHost && session.canSend,
           child: canvas,
         );
       }
@@ -1012,6 +1022,21 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) {
     final s = session;
     final ready = s.canSend;
+    final android = ready && androidScreen;
+    final canType = !android || phoneStream?.androidTyping == true;
+    final navigationInHeader =
+        !mobile && MediaQuery.sizeOf(context).width >= 790;
+    final navigation = [
+      for (final (target, icon, name) in [
+        (AndroidNavigation.back, Icons.arrow_back_rounded, 'Android Back'),
+        (AndroidNavigation.home, Icons.radio_button_unchecked, 'Android Home'),
+        (AndroidNavigation.recent, Icons.crop_square_rounded, 'Recent apps'),
+      ])
+        button(name, icon, () {
+          releaseKeys();
+          phoneStream?.navigate(target);
+        }),
+    ];
     final compact =
         MediaQuery.sizeOf(context).width < (widget.showSwitcher ? 423 : 490);
     final leaseIcon = s.control
@@ -1088,7 +1113,15 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                     ),
                                   ),
                                   Text(
-                                    widget.server.direct
+                                    phoneStream?.iosHost == true
+                                        ? 'iOS · View only'
+                                        : androidScreen
+                                        ? (s.viewOnly
+                                              ? 'Android · View only'
+                                              : s.control
+                                              ? 'Android · Control'
+                                              : 'Android · Watch')
+                                        : widget.server.direct
                                         ? s.display
                                         : '${widget.server.label}  ${s.display}',
                                     overflow: TextOverflow.ellipsis,
@@ -1152,7 +1185,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 ),
                                 onPressed: widget.toggleSwitcher,
                               ),
-                            if (!mobile && ready)
+                            if (android && navigationInHeader) ...navigation,
+                            if (!mobile && ready && canType)
                               button(
                                 'Send text',
                                 Icons.keyboard_alt_outlined,
@@ -1298,6 +1332,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                           focus.requestFocus();
                         },
                         macHost: session.keys.macHost,
+                        androidHost: android,
                         typeKeys: (codes) {
                           if (foreground && session.canSend) {
                             session.rfb!.typeKeys(codes);
@@ -1310,6 +1345,18 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                         copy: () => transfer(true),
                         paste: () => transfer(false),
                       ),
+                    if (!hidden &&
+                        !typing &&
+                        android &&
+                        !navigationInHeader &&
+                        !mobile)
+                      ColoredBox(
+                        color: design.panel,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: navigation,
+                        ),
+                      ),
                     if (mobile && !hidden && ready && !typing)
                       Container(
                         color: design.panel,
@@ -1319,36 +1366,42 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                           scrollDirection: Axis.horizontal,
                           child: Row(
                             children: [
-                              button('Keyboard', Icons.keyboard_rounded, () {
-                                releaseKeys();
-                                setState(() => typing = true);
-                              }),
+                              if (android) ...navigation,
+                              if (canType)
+                                button('Keyboard', Icons.keyboard_rounded, () {
+                                  releaseKeys();
+                                  setState(() => typing = true);
+                                }),
                               const SizedBox(
                                 height: 20,
                                 child: VerticalDivider(width: 6),
                               ),
-                              button(
-                                'Copy selection',
-                                Icons.copy_rounded,
-                                () => transfer(true),
-                              ),
-                              button(
-                                'Paste',
-                                Icons.content_paste_rounded,
-                                () => transfer(false),
-                              ),
-                              button('Select all', Icons.select_all, () {
-                                if (session.canSend) {
-                                  session.rfb!.chord(97, [
-                                    session.keys.primary,
-                                  ]);
-                                }
-                              }),
-                              button(
-                                'Send text',
-                                Icons.keyboard_alt_outlined,
-                                typeText,
-                              ),
+                              if (!android)
+                                button(
+                                  'Copy selection',
+                                  Icons.copy_rounded,
+                                  () => transfer(true),
+                                ),
+                              if (canType)
+                                button(
+                                  'Paste',
+                                  Icons.content_paste_rounded,
+                                  () => transfer(false),
+                                ),
+                              if (canType)
+                                button('Select all', Icons.select_all, () {
+                                  if (session.canSend) {
+                                    session.rfb!.chord(97, [
+                                      session.keys.primary,
+                                    ]);
+                                  }
+                                }),
+                              if (canType)
+                                button(
+                                  'Send text',
+                                  Icons.keyboard_alt_outlined,
+                                  typeText,
+                                ),
                               IconButton(
                                 tooltip: 'Drag to select',
                                 isSelected: pad.dragLock,
@@ -1362,25 +1415,28 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                   setState(() => pad.dragLock = !pad.dragLock);
                                   toast(
                                     pad.dragLock
-                                        ? 'Drag to select. Tap the hand to release.'
+                                        ? androidScreen
+                                              ? 'Drag to swipe. Tap the hand to release.'
+                                              : 'Drag to select. Tap the hand to release.'
                                         : 'One finger moves. Two fingers scroll or tap to right-click.',
                                   );
                                 },
                               ),
-                              for (final entry in {
-                                'Esc': 0xff1b,
-                                'Tab': 0xff09,
-                                'Enter': 0xff0d,
-                                '⌫': 0xff08,
-                                'Ctrl+C': 99,
-                              }.entries)
-                                TextButton(
-                                  onPressed: () => stroke(
-                                    entry.value,
-                                    ctrl: entry.key == 'Ctrl+C',
+                              if (canType)
+                                for (final entry in {
+                                  'Esc': 0xff1b,
+                                  'Tab': 0xff09,
+                                  'Enter': 0xff0d,
+                                  '⌫': 0xff08,
+                                  if (!android) 'Ctrl+C': 99,
+                                }.entries)
+                                  TextButton(
+                                    onPressed: () => stroke(
+                                      entry.value,
+                                      ctrl: entry.key == 'Ctrl+C',
+                                    ),
+                                    child: Text(entry.key),
                                   ),
-                                  child: Text(entry.key),
-                                ),
                             ],
                           ),
                         ),

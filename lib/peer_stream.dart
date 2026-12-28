@@ -15,6 +15,22 @@ import 'rfb.dart';
 import 'streaming.dart';
 import 'transfers.dart' show fileBridge, validRelativeName;
 
+enum AndroidNavigation { back, home, recent }
+
+/// Negotiate input independently of the platform running the viewer.
+/// The original Mac host omitted the platform field.
+class PeerCapabilities {
+  final bool mac, android, ios, control;
+  final bool _typing;
+  PeerCapabilities(Json answer)
+    : mac = answer['platform'] == null || answer['platform'] == 'macos',
+      android = answer['platform'] == 'android',
+      ios = answer['platform'] == 'ios',
+      control = answer['platform'] != 'ios' && answer['control'] == true,
+      _typing = answer['typing'] == true;
+  bool get androidTyping => android && control && _typing;
+}
+
 class PeerStream extends DesktopStream {
   PeerStream(this.device, super.frame);
   final DirectDevice device;
@@ -27,8 +43,18 @@ class PeerStream extends DesktopStream {
   RTCDataChannel? _input;
   MediaStreamTrack? _track;
   String? _ticket;
-  bool macHost = true;
-  bool allowControl = false, _local = false, _visible = true;
+  PeerCapabilities _host = PeerCapabilities(const {});
+  bool get macHost => _host.mac;
+  bool get androidHost => _host.android;
+  bool get iosHost => _host.ios;
+  bool get androidTyping => _host.androidTyping;
+  bool get allowControl => _host.control;
+
+  void navigate(AndroidNavigation destination) {
+    if (androidHost && _enabled) _send(['navigate', destination.name]);
+  }
+
+  bool _local = false, _visible = true;
   bool get _enabled => allowControl && _local && _visible && !_done.isCompleted;
   Timer? _timer;
   int _lastRate = 0, _bytes = 0, _frames = 0;
@@ -210,8 +236,7 @@ class PeerStream extends DesktopStream {
       }, token: password);
       if (_done.isCompleted) return;
       _ticket = answer['session'] as String;
-      macHost = answer['platform'] == null || answer['platform'] == 'macos';
-      allowControl = answer['control'] == true;
+      _host = PeerCapabilities(answer);
       var remote = answer['sdp'] as String;
       if (route != null) {
         await _media!.join(route, answer['media'] as String, close);
@@ -270,6 +295,7 @@ class PeerStream extends DesktopStream {
         (x / max(1, width - 1)).clamp(0.0, 1.0),
         (y / max(1, height - 1)).clamp(0.0, 1.0),
         buttons,
+        if (androidHost) ...[width, height],
       ]);
     }
   }
@@ -307,6 +333,23 @@ class PeerStream extends DesktopStream {
 
   Future<Object?> transfer(String? text, Uint8List? media) async {
     if (!_enabled) throw const Problem('Take control first.');
+    if (androidHost) {
+      if (text == null || media != null) {
+        throw const Problem(
+          'Android supports sending text to an open field only.',
+        );
+      }
+      if (!androidTyping) {
+        throw const Problem(
+          'Use the phone’s on-screen keyboard on Android 12 and earlier.',
+        );
+      }
+      if (text.length > 2048 || jsonEncode(['text', text]).length > 4096) {
+        throw const Problem('Send a shorter message to this phone.');
+      }
+      _send(['text', text]);
+      return null;
+    }
     final data = media ?? (text == null ? null : utf8.encode(text));
     if ((data?.length ?? 0) > maxMedia) {
       throw const Problem('Clipboard too large.');

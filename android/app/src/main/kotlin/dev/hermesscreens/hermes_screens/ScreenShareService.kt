@@ -1,7 +1,8 @@
 package dev.hermesscreens.hermes_screens
 
 import android.app.*
-import android.content.Intent
+import android.content.*
+import android.os.PowerManager
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -15,19 +16,53 @@ class ScreenShareService : Service(), DisplayManager.DisplayListener {
         var ready: MethodChannel.Result? = null
         var onNotificationsAllowed: (() -> Unit)? = null
         var onStopRequest: (() -> Unit)? = null
+        private var session: ScreenShareService? = null
+        fun canControl(): Boolean {
+            val host = session ?: return false
+            return host.control && host.captureId != null &&
+                host.getSystemService(PowerManager::class.java).isInteractive &&
+                !host.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        }
+        fun clearControl() {
+            session?.control = false
+            PhoneInputService.current?.disarm()
+        }
+        fun controlLost() {
+            if (session?.control == true) session?.finishShare()
+        }
         private const val CHANNEL = "screen-share"
     }
     private val displays by lazy { getSystemService(DisplayManager::class.java) }
     private val handler = Handler(Looper.getMainLooper())
     private var captureId: Int? = null
 
+    private var control = false
+    private var listening = false
+    private val lock = object: BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF && control) finishShare()
+        }
+    }
+
+    private fun finishShare() {
+        clearControl()
+        stopSelf()
+    }
+
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
         if (intent?.action == "STOP" || ready == null) {
-            stopSelf()
+            finishShare()
             return START_NOT_STICKY
         }
         try {
+            session = this
+            control = intent?.getBooleanExtra("control",false) == true
+            if (control) {
+                check(PhoneInputService.current != null)
+                registerReceiver(lock,IntentFilter(Intent.ACTION_SCREEN_OFF))
+                listening = true
+            }
             val stop = PendingIntent.getService(this, 1,
                 Intent(this, javaClass).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
             val open = PendingIntent.getActivity(this, 2,
@@ -38,7 +73,8 @@ class ScreenShareService : Service(), DisplayManager.DisplayListener {
                 Notification.Builder(this, CHANNEL)
             } else Notification.Builder(this)
             val notification = builder.setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("Hermes Screens is sharing your screen")
+                .setContentTitle(if (control) "Hermes Screens · Remote control allowed"
+                    else "Hermes Screens is sharing your screen")
                 .setContentText("Tap to manage access").setOngoing(true)
                 .setContentIntent(open).addAction(android.R.drawable.ic_menu_close_clear_cancel,
                     "Stop sharing", stop).build()
@@ -64,10 +100,14 @@ class ScreenShareService : Service(), DisplayManager.DisplayListener {
     override fun onDisplayRemoved(id: Int) {
         if (captureId == id) {
             captureId = null
+            PhoneInputService.current?.disarm()
             handler.postDelayed({ if (captureId == null) stopSelf() }, 500)
         }
     }
     override fun onDestroy() {
+        clearControl()
+        session = null
+        if (listening) unregisterReceiver(lock)
         onNotificationsAllowed = null
         handler.removeCallbacksAndMessages(null)
         displays.unregisterDisplayListener(this)
