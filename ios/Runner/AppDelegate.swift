@@ -3,6 +3,11 @@ import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
 
+#if compiler(>=6.4) && canImport(ScreenCaptureKit)
+  import ScreenCaptureKit
+  import CoreImage
+#endif
+
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate
 {
@@ -41,6 +46,16 @@ import UserNotifications
     let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ScreenMedia")!
     let bridge = FlutterMethodChannel(
       name: "dev.hermesscreens/windows", binaryMessenger: registrar.messenger())
+    #if compiler(>=6.4) && canImport(ScreenCaptureKit)
+      if #available(iOS 27.0, *) {
+        let sharing = FlutterMethodChannel(
+          name: "dev.hermesscreens/share", binaryMessenger: registrar.messenger())
+        let broadcaster = PhoneBroadcast(sharing)
+        sharing.setMethodCallHandler { call, result in
+          broadcaster.handle(call, result)
+        }
+      }
+    #endif
     windows = bridge
     bridge.setMethodCallHandler { [weak self] call, result in
       guard let self else {
@@ -196,3 +211,126 @@ import UserNotifications
     }
   }
 }
+
+#if compiler(>=6.4) && canImport(ScreenCaptureKit)
+  @available(iOS 27.0, *)
+  private final class PhoneBroadcast: NSObject, SCContentSharingPickerObserver, SCStreamDelegate,
+    SCStreamOutput
+  {
+    private let channel: FlutterMethodChannel
+    private let picker = SCContentSharingPicker.shared
+    private let work = DispatchQueue(label: "dev.hermesscreens.encode")
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var stream: SCStream?
+    private var startup: FlutterResult?
+    // Access to the most recent sample is confined to the capture queue.
+    private var latest: CVPixelBuffer?
+    private weak var sampleSource: SCStream?
+    init(_ channel: FlutterMethodChannel) {
+      self.channel = channel
+      super.init()
+    }
+    func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+      switch call.method {
+      case "available": result(picker.isAvailable)
+      case "start":
+        guard stream == nil, startup == nil, picker.isAvailable else {
+          result(FlutterError(code: "busy", message: "Screen capture unavailable", details: nil))
+          return
+        }
+        startup = result
+        picker.add(self)
+        picker.isActive = true
+        picker.present()
+      case "stop":
+        finish()
+        result(nil)
+      case "frame":
+        guard let current = stream else {
+          result(FlutterError(code: "ended", message: "Sharing ended", details: nil))
+          return
+        }
+        work.async { [self] in
+          let image = sampleSource === current ? latest : nil
+          latest = nil
+          let packet = image.flatMap { buffer -> [String: Any]? in
+            let source = CIImage(cvPixelBuffer: buffer)
+            let ratio = min(1.0, 1440.0 / max(source.extent.width, source.extent.height))
+            let scaled = source.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
+            let rect = scaled.extent.integral
+            guard
+              let jpeg = context.jpegRepresentation(
+                of: scaled.cropped(to: rect), colorSpace: CGColorSpaceCreateDeviceRGB(),
+                options: [
+                  kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.78
+                ])
+            else { return nil }
+            return [
+              "width": Int(rect.width), "height": Int(rect.height),
+              "jpeg": FlutterStandardTypedData(bytes: jpeg),
+            ]
+          }
+          DispatchQueue.main.async { result(current === self.stream ? packet : nil) }
+        }
+      default: result(FlutterMethodNotImplemented)
+      }
+    }
+    private func finish() {
+      picker.remove(self)
+      picker.isActive = false
+      let current = stream
+      stream = nil
+      current?.stopCapture { _ in }
+      work.async { self.latest = nil }
+      let reply = startup
+      startup = nil
+      reply?(FlutterError(code: "stopped", message: "Screen sharing stopped", details: nil))
+    }
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
+      DispatchQueue.main.async { if self.startup != nil { self.finish() } }
+    }
+    func contentSharingPickerStartDidFailWithError(_ error: Error) {
+      DispatchQueue.main.async { self.finish() }
+    }
+    func contentSharingPicker(
+      _ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?
+    ) {
+      DispatchQueue.main.async { [self] in
+        guard startup != nil, self.stream == nil else { return }
+        let config = SCStreamConfiguration()
+        let capture = SCStream(filter: filter, configuration: config, delegate: self)
+        self.stream = capture
+        do {
+          try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: work)
+          capture.startCapture { error in
+            DispatchQueue.main.async {
+              guard self.stream === capture else { return }
+              if error != nil {
+                self.finish()
+                return
+              }
+              let reply = self.startup
+              self.startup = nil
+              reply?(nil)
+            }
+          }
+        } catch { finish() }
+      }
+    }
+    func stream(
+      _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
+    ) {
+      if type == .screen, sample.isValid, let image = sample.imageBuffer {
+        sampleSource = stream
+        latest = image
+      }
+    }
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+      DispatchQueue.main.async {
+        guard self.stream === stream else { return }
+        self.finish()
+        self.channel.invokeMethod("ended", arguments: nil)
+      }
+    }
+  }
+#endif

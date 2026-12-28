@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'hermes.dart';
+import 'direct.dart';
 import 'rfb.dart';
 import 'session_policy.dart';
 import 'streaming.dart';
@@ -16,7 +17,18 @@ class Session {
   final void Function(Uint8List, int, int) onFrame;
   void Function(CursorShape?)? onCursor;
   final void Function() update;
-  Session(this.api, this.gateway, this.profile, this.onFrame, this.update);
+  Session(
+    this.api,
+    this.gateway,
+    this.profile,
+    this.onFrame,
+    this.update, {
+    this.device,
+  });
+  final DirectDevice? device;
+  Socket? _directSocket;
+  bool get viewOnly => device?.kind.viewOnly ?? false;
+  bool _directControl = false;
 
   final meter = StreamMeter();
   String? notice;
@@ -161,7 +173,7 @@ class Session {
   /// A deliberate Connect is different from selecting a switcher thumbnail.
   /// It also applies to an existing Watch window or a pending connection.
   void requestControl() {
-    if (ended) return;
+    if (ended || viewOnly) return;
     _interruptedReturn = null;
     _manualRelease = false;
     if (canSend) return;
@@ -207,6 +219,10 @@ class Session {
         focus.focused &&
         !busy;
     if (!pending() || _checking) return;
+    if (device != null) {
+      await setControl(true);
+      return;
+    }
     _checking = true;
     try {
       // Keep the intent until a live status check completes *while focused*.
@@ -271,6 +287,57 @@ class Session {
     _changed();
   }
 
+  Future<void> _receive(
+    Stream<dynamic> source,
+    void Function(List<int>) send,
+    int serial,
+  ) async {
+    bool valid() => !ended && serial == _serial;
+    final first = Completer<void>();
+    final stream = rfb = Rfb(
+      source,
+      (bytes) {
+        if (valid()) send(bytes);
+      },
+      (rgba, w, h) {
+        if (!valid()) return;
+        onFrame(rgba, w, h);
+        if (!first.isCompleted) first.complete();
+      },
+    );
+    stream.phoneBroadcast = viewOnly;
+    stream.meter = meter;
+    stream.onCursor = (cursor) {
+      if (valid() && identical(stream, rfb)) onCursor?.call(cursor);
+    };
+    stream.visible = _visible;
+    unawaited(
+      stream
+          .run(password: device?.password)
+          .catchError((Object error) {
+            if (valid() && !first.isCompleted) {
+              first.completeError(
+                device != null && error is Problem
+                    ? error
+                    : const Problem(
+                        'Screen stream ended before the first frame.',
+                      ),
+              );
+            }
+          })
+          .whenComplete(() {
+            if (valid() && active) {
+              unawaited(_lost(serial, evicted: _ws?.closeCode == 4000));
+            }
+          }),
+    );
+    await first.future.timeout(Duration(seconds: viewOnly ? 65 : 24));
+    if (!valid()) return;
+    active = true;
+    if (control) stream.localPointer(true);
+    _retries = 0;
+  }
+
   Future<void> connect({bool start = false, bool automatic = true}) async {
     if (ended) return;
     _retryTimer?.cancel();
@@ -281,9 +348,26 @@ class Session {
     if (automatic && !_manualRelease) _wantsControl = true;
     active = false;
     control = false;
-    state = start ? 'Starting screen…' : 'Connecting…';
+    state = start && device == null ? 'Starting screen…' : 'Connecting…';
     _changed();
     try {
+      final direct = device;
+      if (direct != null) {
+        final socket = await direct.connect();
+        if (!valid()) {
+          socket.destroy();
+          return;
+        }
+        _directSocket = socket;
+        unawaited(socket.done.catchError((Object _) {}));
+        display = direct.kind.label;
+        await _receive(socket, socket.add, serial);
+        if (!valid()) return;
+        await setControl(
+          !viewOnly && !_manualRelease && (_wantsControl || _directControl),
+        );
+        return;
+      }
       final rpc = await gateway();
       if (!valid()) return;
       if (rpc != _rpc) {
@@ -337,44 +421,10 @@ class Session {
         return;
       }
       _ws = ws;
-      final first = Completer<void>();
-      final stream = rfb = Rfb(
-        ws,
-        (bytes) {
-          if (valid() && ws.readyState == WebSocket.open) ws.add(bytes);
-        },
-        (rgba, w, h) {
-          if (!valid()) return;
-          onFrame(rgba, w, h);
-          if (!first.isCompleted) first.complete();
-        },
-      );
-      stream.meter = meter;
-      stream.onCursor = (cursor) {
-        if (valid() && identical(stream, rfb)) onCursor?.call(cursor);
-      };
-      stream.visible = _visible;
-      unawaited(
-        stream
-            .run()
-            .catchError((Object _) {
-              if (valid() && !first.isCompleted) {
-                first.completeError(
-                  const Problem('Screen stream ended before the first frame.'),
-                );
-              }
-            })
-            .whenComplete(() {
-              if (valid() && active) {
-                unawaited(_lost(serial, evicted: ws.closeCode == 4000));
-              }
-            }),
-      );
-      await first.future.timeout(const Duration(seconds: 24));
+      await _receive(ws, (bytes) {
+        if (ws.readyState == WebSocket.open) ws.add(bytes);
+      }, serial);
       if (!valid()) return;
-      active = true;
-      if (control) stream.localPointer(true);
-      _retries = 0;
       final returning = _interruptedReturn;
       _interruptedReturn = null;
       if (returning == (viewer, profileKey, display, _epoch) &&
@@ -403,6 +453,14 @@ class Session {
     } catch (e) {
       if (!valid()) return;
       _disconnect();
+      if (device != null) {
+        failure = e is TimeoutException
+            ? 'The device took too long to respond.'
+            : explain(e);
+        active = false;
+        _changed();
+        return;
+      }
       if ((e is SocketException ||
           e is TimeoutException ||
           e is WebSocketException ||
@@ -432,6 +490,11 @@ class Session {
     _disconnect();
     active = false;
     control = false;
+    if (viewOnly) {
+      failure = 'Broadcast ended. Open a new invitation on the iPhone and update its password.';
+      _changed();
+      return;
+    }
     state = evicted
         ? 'Control moved. Reopening in watch mode…'
         : 'Reconnecting…';
@@ -461,6 +524,8 @@ class Session {
     _timer?.cancel();
     _rpc?.losses.remove(this);
     _rpc?.events.remove(this);
+    _directSocket?.destroy();
+    _directSocket = null;
     _ws?.close();
     rfb?.close();
     rfb = null;
@@ -472,6 +537,12 @@ class Session {
     focus.cancel();
     _wantsControl = false;
     if (busy || ended || !active) return;
+    if (device != null) {
+      control = _directControl = take && !viewOnly;
+      rfb?.localPointer(control);
+      _changed();
+      return;
+    }
     busy = true;
     _changed();
     final serial = _serial;
@@ -506,6 +577,37 @@ class Session {
     bool rich = false,
   }) async {
     if (!canSend) throw const Problem('Take control first.');
+    if (device != null) {
+      final stream = rfb!;
+      if (media != null) {
+        throw const Problem('This device supports text clipboard only.');
+      }
+      if (text != null) {
+        stream.sendClipboard(text);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (canSend && identical(rfb, stream)) {
+          stream.chord(118, const [0xffe3]);
+        }
+        return null;
+      }
+      final response = Completer<String>();
+      stream.onClipboard = (value) {
+        if (!response.isCompleted && canSend && identical(rfb, stream)) {
+          response.complete(value);
+        }
+      };
+      try {
+        stream.chord(99, const [0xffe3]);
+        return await response.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => throw const Problem(
+            'No text received. Check clipboard sharing on the device.',
+          ),
+        );
+      } finally {
+        stream.onClipboard = null;
+      }
+    }
     final id = viewer;
     final result = await _rpc!.call('display.status', profile);
     if (ended ||

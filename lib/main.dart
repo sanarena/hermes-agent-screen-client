@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hermes.dart';
+import 'direct.dart';
+import 'phone_share.dart';
 import 'library.dart';
 import 'previews.dart';
 import 'viewer.dart';
@@ -35,6 +37,13 @@ Future<void> main() async {
         Uri.parse(item['url']),
         item['pin'],
         () {},
+        device: item['device'] == null
+            ? null
+            : DirectDevice(
+                DeviceKind.values.byName(item['device']),
+                Uri.parse(item['url']),
+                password: item['devicePassword'],
+              ),
       )..locked = false;
       server.names[item['name']] = item['display'];
       server.api.cookies.addAll(Map<String, String>.from(item['cookies']));
@@ -124,6 +133,7 @@ class _Tab {
   bool watch;
   final bool start;
   int connectRevision = 0;
+  final still = ValueNotifier<Uint8List?>(null);
   String status = 'Connecting';
   _Tab(this.server, this.profile, this.watch, this.start);
 }
@@ -235,6 +245,12 @@ class _HomeState extends State<Home> {
     setState(() => releaseRevision++);
   }
 
+  Future<void> sharePhone() => showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => const SharePhone(),
+  );
+
   Future<void> setup([Server? server]) async {
     final refreshServer = await showDialog<bool>(
       context: context,
@@ -250,6 +266,7 @@ class _HomeState extends State<Home> {
     tooltip: 'Session options',
     icon: const Icon(Icons.more_vert_rounded, color: muted),
     onSelected: (key) async {
+      if (key == 'share') await sharePhone();
       if (key == 'setup') await setup();
       if (key == 'release') handBackAll();
       if (key == 'restore') {
@@ -286,6 +303,8 @@ class _HomeState extends State<Home> {
         checked: alerts,
         child: const Text('Agent attention alerts'),
       ),
+      if (Platform.isIOS)
+        const PopupMenuItem(value: 'share', child: Text('Share my screen')),
       const PopupMenuItem(value: 'setup', child: Text('Agent Screen setup')),
       const PopupMenuDivider(),
       const PopupMenuItem(
@@ -305,6 +324,11 @@ class _HomeState extends State<Home> {
     if (!mounted) return;
     setState(() {
       tabs.remove(tab);
+      tab.still.dispose();
+      if (tab.server.device?.kind.viewOnly == true) {
+        tab.server.device!.password = null;
+        tab.server.locked = true;
+      }
       saveTabs();
       if (selected == tab) selected = tabs.lastOrNull;
     });
@@ -348,6 +372,9 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    for (final tab in tabs) {
+      tab.still.dispose();
+    }
     lib.removeListener(monitor);
     if (native) {
       windows.setMethodCallHandler(null);
@@ -367,36 +394,61 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Future<Server?> signin([Server? existing]) => showDialog<Server>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => Login(lib, existing),
-  );
+  Future<Server?> signin([Server? existing]) async {
+    final added = await showDialog<Server>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Login(lib, existing),
+    );
+    if (mounted && existing == null && added != null && added.direct) {
+      await open(added, Server.desktop);
+    }
+    return added;
+  }
+
   Future<void> open(
     Server s,
     String name, {
     bool watch = false,
     bool restoring = false,
   }) async {
+    if (s.locked &&
+        Platform.isMacOS &&
+        s.device?.kind.viewOnly == true &&
+        await windows.invokeMethod<bool>('using', s.endpoint) == true) {
+      await windows.invokeMethod<void>('focus', '${s.key}/$name');
+      return;
+    }
     if (s.locked && await signin(s) == null) return;
+    if (s.device?.kind.viewOnly == true) watch = true;
     if (!mounted || s.unavailable(name) != null) return;
     if (Platform.isMacOS) {
       try {
         final opened = await windows.invokeMethod<bool>('open', {
           'id': '${s.key}/$name',
           'previews': showPreviews,
-          'url': s.url.origin,
+          'url': s.endpoint,
+          if (s.direct) 'device': s.device!.kind.name,
+          if (s.direct) 'devicePassword': s.device!.password,
           'name': name,
           'label': s.label,
-          'title': '${s.names[name] ?? name}  ·  ${s.label}',
+          'title': s.direct
+              ? '${s.label} · ${s.device!.kind.label}'
+              : '${s.names[name] ?? name}  ·  ${s.label}',
           'display': s.names[name] ?? name,
           'pin': s.pin,
           'plugin': s.api.plugin,
           'cookies': s.api.cookies,
-          'start': !s.running.contains(name),
+          'start': !s.direct && !s.running.contains(name),
           'watch': watch,
         });
-        if (opened == true) return;
+        if (opened == true) {
+          if (s.device?.kind.viewOnly == true) {
+            s.device!.password = null;
+            s.locked = true;
+          }
+          return;
+        }
       } on MissingPluginException {
         /* The widget test runner has no native windows. */
       }
@@ -404,7 +456,7 @@ class _HomeState extends State<Home> {
     if (!mounted) return;
     final tab =
         tabs.where((t) => t.server == s && t.profile == name).firstOrNull ??
-        _Tab(s, name, watch, !s.running.contains(name));
+        _Tab(s, name, watch, !s.direct && !s.running.contains(name));
     if (!tabs.contains(tab)) {
       tabs.add(tab);
       saveTabs();
@@ -426,7 +478,7 @@ class _HomeState extends State<Home> {
       try {
         using =
             using ||
-            await windows.invokeMethod<bool>('using', s.url.origin) == true;
+            await windows.invokeMethod<bool>('using', s.endpoint) == true;
       } on MissingPluginException {
         /* No native window in widget tests. */
       }
@@ -467,7 +519,10 @@ class _HomeState extends State<Home> {
   List<String> visible(Server s) {
     final q = search.text.trim().toLowerCase();
     final names =
-        {...s.running, if (all || favorites || q.isNotEmpty) ...s.names.keys}
+        {
+              ...s.running,
+              if (s.direct || all || favorites || q.isNotEmpty) ...s.names.keys,
+            }
             .where(
               (n) =>
                   (!favorites || s.stars.contains(n)) &&
@@ -550,11 +605,23 @@ class _HomeState extends State<Home> {
           ScreenTab(
             tab,
             tab.server.names[tab.profile] ?? tab.profile,
-            source(tab.server),
+            tab.server.device?.kind.label ?? source(tab.server),
             () => showTab(tab),
             status: tab.status,
-            preview: showPreviews
-                ? PreviewSurface(
+            preview: !showPreviews
+                ? null
+                : tab.server.direct
+                ? ValueListenableBuilder<Uint8List?>(
+                    valueListenable: tab.still,
+                    builder: (_, bytes, _) => bytes == null
+                        ? noThumbnail
+                        : Image.memory(
+                            bytes,
+                            fit: BoxFit.contain,
+                            gaplessPlayback: true,
+                          ),
+                  )
+                : PreviewSurface(
                     tab.server,
                     tab.profile,
                     previews,
@@ -562,8 +629,7 @@ class _HomeState extends State<Home> {
                     key: ValueKey(('tab', tab.server, tab.profile)),
                     miniature: true,
                     fallback: noThumbnail,
-                  )
-                : null,
+                  ),
           ),
       ],
       selected,
@@ -608,6 +674,14 @@ class _HomeState extends State<Home> {
                         tab.server,
                         tab.profile,
                         selected: selected == tab,
+                        thumbnail:
+                            tab.server.direct && showPreviews && showSwitcher
+                            ? (bytes) {
+                                if (mounted && tabs.contains(tab)) {
+                                  tab.still.value = bytes;
+                                }
+                              }
+                            : null,
                         handBackAll: handBackAll,
                         releaseRevision: releaseRevision,
                         onStatus: (s) {
@@ -648,7 +722,12 @@ class _HomeState extends State<Home> {
   void togglePreviews() {
     setState(() => showPreviews = !showPreviews);
     lib.prefs.setBool('showPreviews', showPreviews);
-    if (!showPreviews) previews.clear();
+    if (!showPreviews) {
+      previews.clear();
+      for (final tab in tabs) {
+        tab.still.value = null;
+      }
+    }
     if (widget.trackWindow) {
       unawaited(windows.invokeMethod<void>('previews', showPreviews));
     }
@@ -710,13 +789,13 @@ class _HomeState extends State<Home> {
                             ),
                             const SizedBox(height: 18),
                             const Text(
-                              'Connect to Hermes',
+                              'Connect to a screen',
                               style: heading,
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 8),
                             const Text(
-                              'Enter the IP and port of your Hermes Webapp to find agent screens.',
+                              'Add a device by IP or hostname, or connect to a Hermes Webapp.',
                               textAlign: TextAlign.center,
                               style: caption,
                             ),
@@ -727,6 +806,14 @@ class _HomeState extends State<Home> {
                                 child: const Text('Add your first server'),
                               ),
                             ),
+                            if (Platform.isIOS)
+                              Center(
+                                child: TextButton.icon(
+                                  onPressed: sharePhone,
+                                  icon: const Icon(Icons.screen_share_outlined),
+                                  label: const Text('Share my screen'),
+                                ),
+                              ),
                             Center(
                               child: TextButton(
                                 onPressed: () => setup(),
@@ -1046,7 +1133,9 @@ class _HomeState extends State<Home> {
           ),
           if (!s.locked)
             Text(
-              hasLive
+              s.direct
+                  ? 'Direct'
+                  : hasLive
                   ? '${s.running.length} running'
                   : s.loading
                   ? 'Checking…'
@@ -1081,10 +1170,13 @@ class _HomeState extends State<Home> {
     ];
   }
 
-  List<Widget> serverNotices(Server s, bool small) => [
-    if (s.locked || s.error != null || s.temporary) notice(s, small),
-    if (!s.locked && s.error == null && s.running.isEmpty) screenNotice(s),
-  ];
+  List<Widget> serverNotices(Server s, bool small) => s.direct
+      ? []
+      : [
+          if (s.locked || s.error != null || s.temporary) notice(s, small),
+          if (!s.locked && s.error == null && s.running.isEmpty)
+            screenNotice(s),
+        ];
 
   Widget screenNotice(Server s) {
     final checking = !s.fresh && s.loading;
@@ -1319,6 +1411,126 @@ class _HomeState extends State<Home> {
             : muted,
       ),
     );
+    if (s.direct) {
+      final kind = s.device!.kind;
+      final smallDevice = MediaQuery.sizeOf(context).width < 650;
+      return Material(
+        key: ValueKey((s, n)),
+        color: panel,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => open(s, n),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+            child: Row(
+              children: [
+                Icon(
+                  switch (kind) {
+                    DeviceKind.ios => Icons.phone_iphone_rounded,
+                    DeviceKind.android => Icons.phone_android_rounded,
+                    DeviceKind.mac => Icons.desktop_mac_rounded,
+                    _ => Icons.desktop_windows_rounded,
+                  },
+                  color: mint,
+                  size: 24,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.label,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 16,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        '${kind.label} · ${kind.viewOnly ? "View only" : "VNC"}',
+                        style: caption,
+                      ),
+                      Text(
+                        s.url.authority,
+                        style: caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (s.temporary)
+                        const Text('Password kept until quit', style: caption),
+                    ],
+                  ),
+                ),
+                if (!smallDevice) star,
+                if (!kind.viewOnly && !smallDevice)
+                  IconButton(
+                    tooltip: 'Watch',
+                    onPressed: () => open(s, n, watch: true),
+                    icon: const Icon(Icons.visibility_outlined),
+                  ),
+                if (smallDevice)
+                  IconButton.filled(
+                    tooltip: kind.viewOnly ? 'Watch' : 'Connect',
+                    onPressed: () => open(s, n),
+                    icon: Icon(
+                      kind.viewOnly
+                          ? Icons.visibility_outlined
+                          : Icons.north_east_rounded,
+                      size: 19,
+                    ),
+                  )
+                else
+                  FilledButton(
+                    onPressed: () => open(s, n),
+                    child: Text(
+                      opened
+                          ? 'Return'
+                          : kind.viewOnly
+                          ? 'Watch'
+                          : 'Connect',
+                    ),
+                  ),
+                PopupMenuButton<String>(
+                  tooltip: 'Device options',
+                  onSelected: (action) {
+                    switch (action) {
+                      case 'password':
+                        signin(s);
+                      case 'remove':
+                        forget(s);
+                      case 'watch':
+                        open(s, n, watch: true);
+                      case 'star':
+                        s.star(n);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (smallDevice && !kind.viewOnly)
+                      const PopupMenuItem(value: 'watch', child: Text('Watch')),
+                    if (smallDevice)
+                      PopupMenuItem(
+                        value: 'star',
+                        child: Text(starred ? 'Unstar' : 'Star'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'password',
+                      child: Text('Update password'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'remove',
+                      child: Text('Forget device'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final unavailable = s.unavailable(n);
     final status = unavailable == ScreenSupport.missing
         ? 'Not installed'
@@ -1576,6 +1788,8 @@ class _LoginState extends State<Login> {
       user = TextEditingController(text: 'admin'),
       password = TextEditingController();
   String? pin, error;
+  late DeviceKind? kind = widget.server?.device?.kind;
+  bool remember = false;
   bool busy = false;
   @override
   void dispose() {
@@ -1593,9 +1807,31 @@ class _LoginState extends State<Login> {
     });
     try {
       final old = widget.server;
-      final url = old?.url ?? address(host.text);
+      final url =
+          old?.url ??
+          (kind == null ? address(host.text) : deviceAddress(host.text, kind!));
       if (old == null && widget.lib.servers.any((s) => s.url == url)) {
         throw const Problem('This server is already saved.');
+      }
+      if (kind != null) {
+        if (password.text.isEmpty ||
+            password.text.length > 8 ||
+            password.text.codeUnits.any((c) => c < 32 || c > 126)) {
+          throw const Problem(
+            'Enter the separate VNC password (1–8 printable ASCII characters).',
+          );
+        }
+        final server =
+            old ??
+            widget.lib.add(
+              name.text.trim().isEmpty ? url.host : name.text.trim(),
+              url,
+              '',
+              device: DirectDevice(kind!, url),
+            );
+        await server.unlockDevice(password.text, remember: remember);
+        if (mounted) Navigator.pop(context, server);
+        return;
       }
       if (old == null && pin == null) {
         pin = await inspectCertificate(url);
@@ -1646,6 +1882,8 @@ class _LoginState extends State<Login> {
       title: Text(
         initial
             ? 'Add server'
+            : kind != null
+            ? 'Connect to ${widget.server!.label}'
             : 'Sign in to ${widget.server?.label ?? host.text}',
       ),
       content: SizedBox(
@@ -1656,14 +1894,42 @@ class _LoginState extends State<Login> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (initial) ...[
+                DropdownButtonFormField<String>(
+                  initialValue: kind?.name ?? 'hermes',
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Connect to'),
+                  items: [
+                    const DropdownMenuItem(
+                      value: 'hermes',
+                      child: Text('Hermes Agent Screens'),
+                    ),
+                    for (final k in DeviceKind.values)
+                      DropdownMenuItem(value: k.name, child: Text(k.label)),
+                  ],
+                  onChanged: busy
+                      ? null
+                      : (value) => setState(() {
+                          kind = value == 'hermes'
+                              ? null
+                              : DeviceKind.values.byName(value!);
+                          password.clear();
+                          error = null;
+                          remember = false;
+                        }),
+                ),
+                const SizedBox(height: 16),
                 TextField(
                   autofocus: true,
                   controller: host,
                   enabled: !busy,
                   keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(
-                    labelText: 'Hermes IP or host',
-                    hintText: 'hermes.example.com:9120',
+                  decoration: InputDecoration(
+                    labelText: kind == null
+                        ? 'Hermes IP or host'
+                        : 'Device IP or hostname',
+                    hintText: kind == null
+                        ? 'hermes.example.com:9120'
+                        : 'device.local:${kind!.port}',
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -1672,9 +1938,42 @@ class _LoginState extends State<Login> {
                   decoration: const InputDecoration(
                     labelText: 'Server name (optional)',
                   ),
+                  onSubmitted: kind == null ? (_) => submit() : null,
+                ),
+              ],
+              if (kind != null) ...[
+                if (initial) const SizedBox(height: 16),
+                if (!initial)
+                  Text(widget.server!.url.authority, style: caption),
+                TextField(
+                  controller: password,
+                  autofocus: !initial,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: kind!.viewOnly
+                        ? 'Temporary password'
+                        : 'VNC password',
+                    helperText: '1–8 characters · separate from your login',
+                  ),
                   onSubmitted: (_) => submit(),
                 ),
-              ] else ...[
+                if (!kind!.viewOnly)
+                  CheckboxListTile(
+                    value: remember,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Remember in secure storage'),
+                    onChanged: (v) => setState(() => remember = v!),
+                  ),
+                const SizedBox(height: 12),
+                Text(kind!.guide),
+                const SizedBox(height: 12),
+                const Text(
+                  'Use a trusted private network or VPN. Classic VNC does not encrypt screen or keyboard traffic. Never expose it to the internet.',
+                  style: TextStyle(color: Color(0xfff6b57d), fontSize: 13),
+                ),
+              ] else if (!initial) ...[
                 if (pin != null) ...[
                   const Text(
                     'Verify this SHA-256 certificate fingerprint before signing in. The app will remember it.',
@@ -1732,6 +2031,10 @@ class _LoginState extends State<Login> {
           child: Text(
             busy
                 ? 'Connecting…'
+                : kind != null
+                ? (initial
+                      ? (kind!.viewOnly ? 'Save & watch' : 'Save & connect')
+                      : 'Save')
                 : initial
                 ? 'Continue'
                 : 'Sign in',

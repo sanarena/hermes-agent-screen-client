@@ -287,6 +287,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           setState(() {});
         }
       },
+      device: widget.server.device,
     );
     session.onCursor = (shape) => cursor.value = shape;
     session.visible = widget.selected;
@@ -338,7 +339,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           visible = call.arguments['visible'];
           synchronize();
         }
-        if (call.method == 'drop' && foreground && session.canSend) {
+        if (!widget.server.direct &&
+            call.method == 'drop' &&
+            foreground &&
+            session.canSend) {
           await dropped(call.arguments);
         }
       });
@@ -384,30 +388,39 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     final source = session.rfb;
     if (source == null) return;
     decoding = true;
-    DesktopFrame.next(source, image.value).then((newImage) {
-      decoding = false;
-      if (!mounted || leaving) {
-        newImage.dispose();
-        return;
-      }
-      if (source == session.rfb) {
-        final old = image.value;
-        image.value = newImage;
-        scheduleSnapshot();
-        old?.dispose();
-      } else {
-        newImage.dispose();
-      }
-      final stream = session.rfb;
-      if (pending && stream != null) {
-        pending = false;
-        frame(
-          Uint8List.view(stream.pixels.buffer),
-          stream.width,
-          stream.height,
-        );
-      }
-    });
+    DesktopFrame.next(source, image.value)
+        .then((newImage) {
+          decoding = false;
+          if (!mounted || leaving) {
+            newImage.dispose();
+            return;
+          }
+          if (source == session.rfb) {
+            final old = image.value;
+            image.value = newImage;
+            scheduleSnapshot();
+            old?.dispose();
+          } else {
+            newImage.dispose();
+          }
+          final stream = session.rfb;
+          if (pending && stream != null) {
+            pending = false;
+            frame(
+              Uint8List.view(stream.pixels.buffer),
+              stream.width,
+              stream.height,
+            );
+          }
+        })
+        .catchError((Object error) {
+          decoding = false;
+          pending = false;
+          if (mounted && !leaving && source == session.rfb) {
+            toast('Unable to decode the screen image.');
+            source.close();
+          }
+        });
   }
 
   @override
@@ -512,7 +525,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         toast('Copied to this device');
       } else {
         Uint8List? media;
-        if (text == null && (Platform.isMacOS || Platform.isIOS)) {
+        if (!widget.server.direct &&
+            text == null &&
+            (Platform.isMacOS || Platform.isIOS)) {
           try {
             media = await native.invokeMethod<Uint8List>('readMedia');
           } on MissingPluginException {
@@ -726,7 +741,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     final leaseIcon = s.control
         ? Icons.mouse_outlined
         : Icons.visibility_outlined;
-    final leaseLabel = s.control ? 'Hand back' : 'Take over';
+    final leaseLabel = widget.server.direct
+        ? (s.control ? 'Watch only' : 'Control')
+        : s.control
+        ? 'Hand back'
+        : 'Take over';
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, result) {
@@ -771,7 +790,15 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 ],
                               ),
                             ),
-                            if (s.active && compact)
+                            if (s.active && s.viewOnly)
+                              const Tooltip(
+                                message: 'View only',
+                                child: Icon(
+                                  Icons.visibility_outlined,
+                                  size: 18,
+                                ),
+                              )
+                            else if (s.active && compact)
                               button(
                                 leaseLabel,
                                 leaseIcon,
@@ -855,7 +882,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                     const SizedBox(height: 18),
                                     Text(
                                       leaving
-                                          ? 'Handing back…'
+                                          ? widget.server.direct
+                                                ? 'Disconnecting…'
+                                                : 'Handing back…'
                                           : s.failure ?? s.state,
                                       textAlign: TextAlign.center,
                                     ),

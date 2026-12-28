@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'hermes.dart';
+import 'direct.dart';
 import 'streaming.dart';
 
 /// Premultiplied RGBA in cursor pixels. The hotspot is the click location.
@@ -38,6 +39,8 @@ class Rfb {
   final void Function(Uint8List, int, int) frame;
   void Function(CursorShape?)? onCursor;
   CursorShape? _shape;
+  bool phoneBroadcast = false;
+  Uint8List? jpeg;
   bool _local = false;
   Rfb(Stream<dynamic> stream, this.send, this.frame)
     : _stream = StreamIterator(stream);
@@ -156,6 +159,12 @@ class Rfb {
   // Ask the server for cursor shape separately when controlling. This
   // avoids a framebuffer redraw and image upload on each pointer move.
   void localPointer(bool local) {
+    if (phoneBroadcast) {
+      // Tight, JPEG quality 8 and DesktopSize. The iOS broadcaster is
+      // read-only and sends one complete JPEG per update.
+      send([2, 0, 0, 3, 0, 0, 0, 7, 255, 255, 255, 232, 255, 255, 255, 33]);
+      return;
+    }
     _local = local;
     if (!local && _shape != null) {
       _shape = null;
@@ -255,21 +264,57 @@ class Rfb {
     ]);
   }
 
-  Future<void> run() async {
+  void Function(String)? onClipboard;
+  void sendClipboard(String text) {
+    if (text.length > 1024 * 1024 || text.runes.any((r) => r > 255)) {
+      throw const Problem(
+        'Classic VNC supports up to 1 MiB of Latin-1 text here.',
+      );
+    }
+    final data = latin1.encode(text);
+    final header = ByteData(8)
+      ..setUint8(0, 6)
+      ..setUint32(4, data.length);
+    send([...header.buffer.asUint8List(), ...data]);
+  }
+
+  Future<void> _handshake(String? password) async {
+    final banner = ascii.decode(await _read(12));
+    final version = switch (banner) {
+      'RFB 003.008\n' => 8,
+      'RFB 003.889\n' when password != null => 8,
+      'RFB 003.007\n' when password != null => 7,
+      'RFB 003.003\n' when password != null => 3,
+      _ => throw const Problem(
+        'Unsupported RFB version. Check the VNC server and port.',
+      ),
+    };
+    send(ascii.encode('RFB 003.00$version\n'));
+    // Only the authenticated Hermes WebSocket uses the None security type.
+    final required = password == null ? 1 : 2;
+    final types = version == 3
+        ? [(await _data(4)).getUint32(0)]
+        : await _read((await _read(1)).first);
+    if (!types.contains(required)) {
+      throw Problem(
+        password == null ? 'Unsupported Hermes screen handshake.' : 'This server must offer VNC password authentication. Check its security settings.',
+      );
+    }
+    if (version != 3) send([required]);
+    if (password != null) send(vncResponse(password, await _read(16)));
+    if ((await _data(4)).getUint32(0) != 0) {
+      throw Problem(
+        password == null
+            ? 'Screen access refused.'
+            : 'VNC access refused. Check the device password.',
+        401,
+      );
+    }
+  }
+
+  Future<void> run({String? password}) async {
     try {
-      const version = 'RFB 003.008\n';
-      if (ascii.decode(await _read(12)) != version) {
-        throw const Problem('This screen requires RFB 3.8.');
-      }
-      send(ascii.encode(version));
-      final types = await _read((await _read(1)).first);
-      if (!types.contains(1)) {
-        throw const Problem('Unsupported Hermes screen handshake.');
-      }
-      send([1]);
-      if ((await _data(4)).getUint32(0) != 0) {
-        throw const Problem('Screen access refused.');
-      }
+      await _handshake(password);
       send([1]);
       final init = await _data(24);
       _resize(init.getUint16(0), init.getUint16(2));
@@ -302,7 +347,28 @@ class Rfb {
               dirty = true;
               _bounds(x, y, w, h);
               mark(x, y, w, h);
+              if (phoneBroadcast &&
+                  (encoding != 7 ||
+                      count != 1 ||
+                      x != 0 ||
+                      y != 0 ||
+                      w != width ||
+                      h != height)) {
+                throw const FormatException('Expected a complete phone frame');
+              }
               switch (encoding) {
+                case 7 when phoneBroadcast:
+                  if ((await _read(1)).first != 0x90) {
+                    throw const FormatException('Expected JPEG');
+                  }
+                  final a = (await _read(1)).first;
+                  int n = a & 127;
+                  if (a >= 128) {
+                    final b = (await _read(1)).first;
+                    n |= (b & 127) << 7;
+                    if (b >= 128) n |= (await _read(1)).first << 14;
+                  }
+                  jpeg = await _read(n);
                 case 0:
                   final raw = await _data(w * h * (_small ? 2 : 4));
                   for (int row = 0; row < h; row++) {
@@ -353,7 +419,11 @@ class Rfb {
           case 2:
             continue;
           case 3:
-            await _read((await _data(7)).getInt32(3).abs());
+            final length = (await _data(7)).getInt32(3);
+            final data = await _read(length.abs());
+            if (length > 0 && length <= 1024 * 1024 && onClipboard != null) {
+              onClipboard!(latin1.decode(data));
+            }
           default:
             throw const FormatException('Unknown RFB message');
         }

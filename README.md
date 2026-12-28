@@ -1,6 +1,30 @@
-# Hermes Screens for Mac and iPhone
+# Hermes Screens
 
-Hermes Screens connects directly to Hermes Agent Screens on macOS and iPhone. The library starts empty. Select **Add your first server**, enter your Hermes Webapp IP or hostname, allow Local Network access and sign in. Use **Add server** or **+** for another HTTPS address. An IP without a port uses 9120. Verify the SHA-256 certificate fingerprint on the host before trusting a new address. If the certificate changes, disconnect the server’s windows, forget the server, and add it again after verifying the new fingerprint.
+A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Connect to an existing device screen by IP or hostname, or keep Hermes Agent Screens in the same library. The library starts empty.
+
+## Connect without Hermes
+
+1. Set up sharing on the device you want to see. Choose a **separate VNC password** of up to eight printable ASCII characters. Use a private VPN and limit incoming connections to trusted devices.
+2. On the viewing device, choose **Add server** or **+**, then change **Connect to** from Hermes Agent Screens to the device type.
+3. Enter its IP or hostname and optional port, a nickname, and the sharing password. Select **Save & connect**. To reconnect, tap the saved device. Use its menu to update the password, watch or remove it.
+
+| Device to share | What to set up |
+| --- | --- |
+| Mac | Enable Screen Sharing in System Settings → General → Sharing. Allow VNC viewers with a separate password in the sharing settings. [Apple's VNC guide](https://support.apple.com/guide/remote-desktop/apde0dd523e/mac) |
+| Windows | Run [TightVNC Server](https://www.tightvnc.com/winst.php) with a primary password. Allow the chosen port only from your private network. The Windows RDP service alone does not provide VNC. |
+| Linux | On an X11 desktop use [TigerVNC x0vncserver](https://tigervnc.org/doc/x0vncserver.html) with a password file and VNC authentication. A Wayland session needs a compatible host that supports that compositor. |
+| Android | Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG), set a password, start the server and approve screen sharing. Grant its optional Accessibility permission only if you want to allow input. |
+| iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Share my screen** on the empty library or under **Session options**. Choose a private IPv4 address and create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
+
+**Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. The client supports classic VNC password authentication. It does not negotiate RDP, VeNCrypt, proprietary logins or passwordless sessions.
+
+Each iPhone invitation accepts one viewer, expires after two minutes without a connection, and closes after three wrong passwords. The next broadcast requires a fresh invitation. The iPhone client can still control other supported hosts. No system-wide iPhone input is sent.
+
+The app connects to a saved direct device only when requested. Watch disables local input. Control shares the existing desktop with the person at that device, subject to the host's permissions. Direct sessions can share Latin-1 text when the VNC server supports clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. Switcher thumbnails for direct connections come from the open stream. Optional remembered passwords use platform secure storage. Invitations are never saved.
+
+## Connect with Hermes
+
+Choose **Hermes Agent Screens**, enter the Hermes Webapp IP or hostname, allow Local Network access and sign in. The default HTTPS port is 9120. Verify the SHA-256 certificate fingerprint on the host before trusting a new address. If the certificate changes, disconnect the server’s windows, forget the server, and add it again after verifying the new fingerprint.
 
 ## Set up Agent Screen
 
@@ -20,7 +44,7 @@ Agent Screen gives each Hermes profile its own remote Linux desktop. You can wat
 
 You can reopen the guide from **Session options → Agent Screen setup** or **What is Agent Screen?** on first launch.
 
-## Connect
+## Connect to an agent screen
 
 - Tap a running screen to take control. **All profiles** also lists screens you can start. **Watch** opens without taking control. A screen already controlled by somebody else opens in watch mode.
 - With multiple hosts, **All servers** is the default. Choose **By server** for separate sections and server settings. The choice is saved on this device. The combined view includes the server on each card. Favorites, search and the Running, All profiles and Starred filters work in either layout.
@@ -132,12 +156,18 @@ For previews, copy `plugin/screen-previews` to `~/.hermes/plugins/screen-preview
 
 ## Build and verification
 
-Use Flutter, Xcode, CocoaPods and a development team able to sign for the destination device. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
+Use Flutter 3.47.6 or a compatible newer version. Build Windows on Windows with Visual Studio Desktop development with C++. For Linux, install the Flutter desktop build dependencies, GTK 3 and libsecret development packages. The desktop workflow builds x64 archives and checks that each client launches. Android requires the Android SDK and Java. The Android Gradle project uses local debug signing for test APKs. Configure your own signing key before distribution.
+
+On Apple platforms use Xcode, CocoaPods and a development team able to sign for the destination device. Building the optional iPhone broadcast host requires the iOS 27 SDK and Swift 6.4 or newer. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
 
 ```sh
 flutter pub get
 dart analyze lib test tool
 flutter test --no-pub
+# Choose the command for your target
+flutter build windows --release
+flutter build linux --release
+flutter build apk --release
 flutter build macos --release
 flutter build ios --release
 ```

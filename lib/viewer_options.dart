@@ -2,7 +2,8 @@ part of 'viewer.dart';
 
 extension _Options on _ViewerState {
   Future<void> syncTick() async {
-    if (!mirror ||
+    if (widget.server.direct ||
+        !mirror ||
         ModalRoute.of(context)?.isCurrent != true ||
         !foreground ||
         !session.canSend ||
@@ -190,32 +191,37 @@ extension _Options on _ViewerState {
                     icon: const Icon(Icons.close),
                   ),
                 ),
-                SwitchListTile(
-                  title: const Text('Auto hand-back'),
-                  subtitle: const Text(
-                    'Return control to the agent when you switch away. Resume on focus if nobody else took over.',
-                  ),
-                  value: seconds > 0,
-                  onChanged: (v) => delay(v ? 20 : 0),
-                ),
-                if (seconds > 0)
-                  ListTile(
-                    title: const Text('Time away'),
-                    trailing: DropdownButton<int>(
-                      value: seconds,
-                      items: [
-                        for (final n in [5, 10, 20, 30, 60, 120])
-                          DropdownMenuItem(value: n, child: Text('$n seconds')),
-                      ],
-                      onChanged: (n) => delay(n!),
+                if (!widget.server.direct) ...[
+                  SwitchListTile(
+                    title: const Text('Auto hand-back'),
+                    subtitle: const Text(
+                      'Return control to the agent when you switch away. Resume on focus if nobody else took over.',
                     ),
+                    value: seconds > 0,
+                    onChanged: (v) => delay(v ? 20 : 0),
                   ),
-                ListTile(
-                  title: const Text('Hand back all screens'),
-                  leading: const Icon(Icons.pan_tool_outlined),
-                  onTap: () => Navigator.pop(c, 'release'),
-                ),
-                const Divider(),
+                  if (seconds > 0)
+                    ListTile(
+                      title: const Text('Time away'),
+                      trailing: DropdownButton<int>(
+                        value: seconds,
+                        items: [
+                          for (final n in [5, 10, 20, 30, 60, 120])
+                            DropdownMenuItem(
+                              value: n,
+                              child: Text('$n seconds'),
+                            ),
+                        ],
+                        onChanged: (n) => delay(n!),
+                      ),
+                    ),
+                  ListTile(
+                    title: const Text('Hand back all screens'),
+                    leading: const Icon(Icons.pan_tool_outlined),
+                    onTap: () => Navigator.pop(c, 'release'),
+                  ),
+                  const Divider(),
+                ],
                 ListTile(
                   title: const Text('Streaming'),
                   subtitle: DropdownButton<StreamMode>(
@@ -254,46 +260,48 @@ extension _Options on _ViewerState {
                     (v) => pad.scrollSpeed = v,
                   ),
                 ],
-                const Divider(),
-                if (Platform.isMacOS)
-                  SwitchListTile(
-                    title: const Text('Sync text clipboard'),
-                    subtitle: const Text(
-                      'Share new text in both directions while this screen has focus and control. This can include private text.',
+                if (!widget.server.direct) ...[
+                  const Divider(),
+                  if (Platform.isMacOS)
+                    SwitchListTile(
+                      title: const Text('Sync text clipboard'),
+                      subtitle: const Text(
+                        'Share new text in both directions while this screen has focus and control. This can include private text.',
+                      ),
+                      value: mirror,
+                      onChanged: (v) => change(() {
+                        resetSync();
+                        mirror = v;
+                        prefs?.setBool('${pref}mirror', v);
+                      }),
                     ),
-                    value: mirror,
-                    onChanged: (v) => change(() {
-                      resetSync();
-                      mirror = v;
-                      prefs?.setBool('${pref}mirror', v);
-                    }),
+                  ListTile(
+                    title: const Text('Send files and folders'),
+                    subtitle: Text(
+                      session.canSend
+                          ? 'Up to 512 MiB · hidden files skipped'
+                          : 'Take control to transfer files',
+                    ),
+                    enabled: session.canSend,
+                    leading: const Icon(Icons.upload_file),
+                    onTap: () => Navigator.pop(c, 'send'),
                   ),
-                ListTile(
-                  title: const Text('Send files and folders'),
-                  subtitle: Text(
-                    session.canSend
-                        ? 'Up to 512 MiB · hidden files skipped'
-                        : 'Take control to transfer files',
+                  ListTile(
+                    title: const Text('Open remote Outbox'),
+                    subtitle: const Text(
+                      'Place items here to receive them on this device.',
+                    ),
+                    leading: const Icon(Icons.folder_open),
+                    enabled: session.canSend,
+                    onTap: () => Navigator.pop(c, 'folder'),
                   ),
-                  enabled: session.canSend,
-                  leading: const Icon(Icons.upload_file),
-                  onTap: () => Navigator.pop(c, 'send'),
-                ),
-                ListTile(
-                  title: const Text('Open remote Outbox'),
-                  subtitle: const Text(
-                    'Place items here to receive them on this device.',
+                  ListTile(
+                    title: const Text('Receive Outbox'),
+                    leading: const Icon(Icons.download),
+                    enabled: session.canSend,
+                    onTap: () => Navigator.pop(c, 'receive'),
                   ),
-                  leading: const Icon(Icons.folder_open),
-                  enabled: session.canSend,
-                  onTap: () => Navigator.pop(c, 'folder'),
-                ),
-                ListTile(
-                  title: const Text('Receive Outbox'),
-                  leading: const Icon(Icons.download),
-                  enabled: session.canSend,
-                  onTap: () => Navigator.pop(c, 'receive'),
-                ),
+                ],
               ],
             );
           },

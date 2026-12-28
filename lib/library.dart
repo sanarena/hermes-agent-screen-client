@@ -6,11 +6,31 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hermes.dart';
+import 'direct.dart';
 
 enum ScreenSupport { installed, missing, unsupported, unknown }
 
 class Server extends ChangeNotifier {
   final String label;
+  final DirectDevice? device;
+  bool get direct => device != null;
+  String get endpoint => direct ? url.toString() : url.origin;
+  static const desktop = 'desktop';
+  Future<void> unlockDevice(String password, {required bool remember}) async {
+    device!.password = password;
+    locked = false;
+    fresh = true;
+    temporary = false;
+    if (remember && !device!.kind.viewOnly) {
+      await _save(password);
+    } else {
+      try {
+        await storage.delete(key: key);
+      } catch (_) {}
+    }
+    if (!removed) notifyListeners();
+  }
+
   final Uri url;
   final String pin;
   final Map<String, String> names;
@@ -61,7 +81,7 @@ class Server extends ChangeNotifier {
   Future<void> _writing = Future.value();
   Future<void> _save(String value) => _writing = _writing.then((_) async {
     try {
-      if (removed || value == '{}') {
+      if (removed || !direct && value == '{}') {
         await storage.delete(key: key);
       } else {
         await storage.write(key: key, value: value);
@@ -70,21 +90,42 @@ class Server extends ChangeNotifier {
       temporary = true;
     }
   });
-  Server(this.label, this.url, this.pin, this.cache, {Json? data})
+  Server(this.label, this.url, this.pin, this.cache, {Json? data, this.device})
     : names = Map.from(data?['names'] ?? {}),
       running = Set.from(data?['running'] ?? []),
       stars = Set.from(data?['stars'] ?? []) {
     api = Hermes(url, pin, {}, _save);
+    if (direct) {
+      names[desktop] = label;
+      locked = device!.password == null;
+      fresh = true;
+    }
   }
   Json toJson() => {
     'label': label,
-    'url': url.origin,
+    'url': endpoint,
+    if (direct) 'device': device!.kind.name,
     'pin': pin,
     'names': names,
     'running': running.toList(),
     'stars': stars.toList(),
   };
   Future<void> restore() async {
+    if (direct) {
+      if (!device!.kind.viewOnly) {
+        try {
+          final saved = await storage.read(key: key);
+          if (!removed && locked && saved != null && saved.isNotEmpty) {
+            device!.password = saved;
+            locked = false;
+          }
+        } catch (_) {
+          temporary = true;
+        }
+      }
+      if (!removed) notifyListeners();
+      return;
+    }
     try {
       final saved = await storage.read(key: key);
       if (removed) return;
@@ -102,7 +143,7 @@ class Server extends ChangeNotifier {
   }
 
   Future<void> prepare() async {
-    if (!locked || removed) return;
+    if (direct || !locked || removed) return;
     try {
       await api.passwordProvider();
       if (locked && !removed) {
@@ -141,7 +182,7 @@ class Server extends ChangeNotifier {
   }
 
   void screenConnected(String name) {
-    if (removed || locked || running.contains(name)) return;
+    if (direct || removed || locked || running.contains(name)) return;
     running.add(name);
     _support.remove(name);
     _noDisplayApi = false;
@@ -286,7 +327,7 @@ class Server extends ChangeNotifier {
   }
 
   Future<void> refresh({bool full = true}) async {
-    if (loading || removed || locked) return;
+    if (direct || loading || removed || locked) return;
     loading = true;
     // A routine refresh shouldn't animate or rebuild the library while waiting.
     if (!fresh || error != null) {
@@ -324,7 +365,20 @@ class Library extends ChangeNotifier {
     final saved = prefs.getString('servers');
     if (saved != null) {
       for (final data in jsonDecode(saved)) {
-        add(data['label'], Uri.parse(data['url']), data['pin'], data: data);
+        final uri = Uri.parse(data['url']);
+        final kind = DeviceKind.values
+            .where((k) => k.name == data['device'])
+            .firstOrNull;
+        if (kind == null && uri.scheme != 'https') continue;
+        add(
+          data['label'],
+          uri,
+          data['pin'],
+          data: data,
+          device: kind == null
+              ? null
+              : DirectDevice(kind, deviceAddress(uri.toString(), kind)),
+        );
       }
     }
     for (final s in servers) {
@@ -332,8 +386,14 @@ class Library extends ChangeNotifier {
     }
   }
 
-  Server add(String label, Uri url, String pin, {Json? data}) {
-    final server = Server(label, url, pin, cache, data: data);
+  Server add(
+    String label,
+    Uri url,
+    String pin, {
+    Json? data,
+    DirectDevice? device,
+  }) {
+    final server = Server(label, url, pin, cache, data: data, device: device);
     servers.add(server);
     server.addListener(notifyListeners);
     if (data == null) {

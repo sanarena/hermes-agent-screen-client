@@ -37,6 +37,28 @@ class DesktopFrame {
     final w = stream.width, h = stream.height;
     final dirty = stream.changed.toList();
     stream.changed.clear();
+    final jpeg = stream.jpeg;
+    if (jpeg != null) {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(jpeg);
+      try {
+        final descriptor = await ui.ImageDescriptor.encoded(buffer);
+        try {
+          if (descriptor.width != w || descriptor.height != h) {
+            throw const FormatException('Unexpected JPEG size');
+          }
+          final codec = await descriptor.instantiateCodec();
+          try {
+            return DesktopFrame(stream, (await codec.getNextFrame()).image, {});
+          } finally {
+            codec.dispose();
+          }
+        } finally {
+          descriptor.dispose();
+        }
+      } finally {
+        buffer.dispose();
+      }
+    }
     const t = Rfb.tile;
     if (previous == null ||
         previous.owner != stream ||
