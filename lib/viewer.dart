@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'desktop_cursor.dart';
+import 'direct.dart';
 import 'remote_cursor.dart';
 import 'rfb.dart' show CursorShape;
 import 'hermes.dart';
@@ -194,7 +195,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   }
 
   Future<void> backgroundGrace() async {
-    if (!Platform.isIOS || !session.control || session.focus.seconds == 0) {
+    if (!Platform.isIOS ||
+        widget.server.direct ||
+        !session.control ||
+        session.focus.seconds == 0) {
       return;
     }
     finishBackground();
@@ -258,14 +262,17 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         _lastFrame = null;
       }
     });
-    pad = Trackpad(
-      (x, y, mask) {
-        if (session.canSend) session.rfb!.pointer(x, y, mask);
-      },
-      () {
-        if (!ticker.isActive) ticker.start();
-      },
-    )..showPointer = mobile;
+    pad =
+        Trackpad(
+            (x, y, mask) {
+              if (session.canSend) session.rfb!.pointer(x, y, mask);
+            },
+            () {
+              if (!ticker.isActive) ticker.start();
+            },
+          )
+          ..showPointer = mobile
+          ..positionOnTouch = widget.server.device?.kind == DeviceKind.mac;
     session = Session(
       widget.server.api,
       widget.server.gateway,
@@ -276,7 +283,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           if (session.active && widget.onClose != null) {
             widget.server.screenConnected(widget.name);
           }
-          if (!session.canSend) pad.cancel();
+          if (!session.canSend) {
+            pad.cancel();
+            if (!session.active) pressed.clear();
+          }
           pad.enabled = session.canSend;
           if (!session.control) {
             typing = false;
@@ -903,7 +913,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                           : RepaintBoundary(
                               child: ValueListenableBuilder(
                                 valueListenable: image,
-                                builder: (_, img, child) => img == null
+                                builder: (_, img, child) =>
+                                    img == null || img.owner != s.rfb
                                     ? const SizedBox()
                                     : surface(img),
                               ),
@@ -918,6 +929,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                         () {
                           setState(() => typing = false);
                           focus.requestFocus();
+                        },
+                        typeKeys: (codes) {
+                          if (foreground && session.canSend) {
+                            session.rfb!.typeKeys(codes);
+                          }
                         },
                         viewportHeight:
                             MediaQuery.sizeOf(context).height -

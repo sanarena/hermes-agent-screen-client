@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
@@ -11,7 +12,7 @@ typedef _Key = (Server, String);
 
 class _Snapshot extends ChangeNotifier {
   MemoryImage? image;
-  DateTime? taken, changed;
+  DateTime? taken, changed, checked;
   DateTime due = DateTime(0);
   String? tag;
   bool failed = false;
@@ -19,7 +20,9 @@ class _Snapshot extends ChangeNotifier {
   int idle = 0;
   static const interval = Duration(seconds: 3);
   bool get stale =>
-      !failed && taken != null && DateTime.now().difference(taken!) >= interval;
+      !failed &&
+      checked != null &&
+      clock.now().difference(checked!) >= interval;
   Future<void>? pending;
   void publish() => notifyListeners();
   void evict() {
@@ -91,7 +94,10 @@ class PreviewCache {
           refresh: true,
         );
         if (!valid()) return;
-        final now = DateTime.now();
+        final now = clock.now();
+        // A host can confirm an unchanged preview without recapturing it.
+        // Toggling filters should not recheck that same image immediately.
+        entry.checked = now;
         if (result['bytes'].isNotEmpty) {
           if (entry.tag != null && entry.tag != result['id']) {
             entry.changed = now;
@@ -109,7 +115,9 @@ class PreviewCache {
         // Visible cards track changing screens quickly. Tiny switcher
         // images and unchanged screens can afford to wait longer.
         final periods = 1 + entry.idle + (miniature ? 1 : 0);
-        entry.due = entry.taken!.add(_Snapshot.interval * periods);
+        final interval = _Snapshot.interval * periods;
+        entry.due = entry.taken!.add(interval);
+        if (!entry.due.isAfter(now)) entry.due = now.add(interval);
         entry.failed = false;
         entry.failures = 0;
       } catch (e) {
@@ -121,7 +129,7 @@ class PreviewCache {
         }
         entry.failed = true;
         entry.failures++;
-        entry.due = DateTime.now().add(
+        entry.due = clock.now().add(
           Duration(seconds: (10 * entry.failures).clamp(10, 90)),
         );
       } finally {
@@ -269,13 +277,13 @@ class _PreviewSurfaceState extends State<PreviewSurface>
     }
     if (!onscreen && entry.stale) force = true;
     onscreen = true;
-    if (force || !DateTime.now().isBefore(entry.due)) {
+    if (force || !clock.now().isBefore(entry.due)) {
       force = false;
       await widget.cache._fetch(id, current, widget.miniature, inView);
       if (!mounted || entry != current || !inView()) return;
     }
     final ms = entry.due
-        .difference(DateTime.now())
+        .difference(clock.now())
         .inMilliseconds
         .clamp(500, 90000);
     timer?.cancel();
@@ -405,7 +413,7 @@ class _PreviewSurfaceState extends State<PreviewSurface>
         ),
         if (!entry.failed &&
             entry.changed != null &&
-            DateTime.now().difference(entry.changed!).inSeconds < 12)
+            clock.now().difference(entry.changed!).inSeconds < 12)
           const Positioned(
             left: 10,
             bottom: 9,

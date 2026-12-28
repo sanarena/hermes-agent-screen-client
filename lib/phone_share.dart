@@ -22,7 +22,9 @@ class PhoneShare {
   final Future<void> Function() start;
   final Future<ShareFrame?> Function() nextFrame;
   final VoidCallback stop;
-  final ValueChanged<String> status;
+  ValueChanged<String> status;
+  String? viewer;
+  bool get live => viewer != null && !ended;
   static const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   final _random = Random.secure();
   late final String password = List.generate(
@@ -124,7 +126,8 @@ class PhoneShare {
         const Duration(seconds: 15),
         () => close('No viewer request. Sharing stopped.'),
       );
-      status('Sharing with ${socket.remoteAddress.address} · View only');
+      viewer = socket.remoteAddress.address;
+      status('Sharing with $viewer · View only');
       int width = 1, height = 1;
       socket.add([
         0,
@@ -157,6 +160,11 @@ class PhoneShare {
       ]);
       bool tight = false;
       ShareFrame? pending;
+      final sinceCapture = Stopwatch();
+      // One outstanding request at a time. Include encode and network time
+      // in the frame period instead of adding a fixed sleep to every round trip.
+      const period = 1000000 ~/ 24;
+      int emptySamples = 0;
       while (!ended) {
         switch (await byte()) {
           case 0:
@@ -180,18 +188,31 @@ class PhoneShare {
               () => close('Viewer inactive. Sharing stopped.'),
             );
             if (!tight) return;
-            while (pending == null && !ended) {
-              await Future<void>.delayed(const Duration(milliseconds: 65));
-              pending = await nextFrame().timeout(const Duration(seconds: 4));
-              if (pending == null && !ended) {
-                // An unchanged display may have no sample. Finish the request
-                // periodically to observe a disconnected or paused viewer.
+            if (pending == null) {
+              // Wait locally for a change instead of sending 15 empty
+              // response/request pairs per second on an idle display.
+              final waited = Stopwatch()..start();
+              do {
+                // Back off native polling too when capture has gone idle.
+                final interval = emptySamples >= 3 ? 80000 : period;
+                final delay = interval - sinceCapture.elapsedMicroseconds;
+                if (sinceCapture.isRunning && delay > 0) {
+                  await Future<void>.delayed(Duration(microseconds: delay));
+                }
+                if (ended) return;
+                sinceCapture
+                  ..reset()
+                  ..start();
+                pending = await nextFrame().timeout(const Duration(seconds: 4));
+                emptySamples = pending == null ? emptySamples + 1 : 0;
+                if (ended) return;
+              } while (pending == null && waited.elapsedMilliseconds < 420);
+              if (pending == null) {
                 socket.add([0, 0, 0, 0]);
                 await socket.flush();
-                break;
+                continue;
               }
             }
-            if (pending == null) continue;
             final frame = pending;
             if (width != frame.width || height != frame.height) {
               width = frame.width;
@@ -272,7 +293,8 @@ class PhoneShare {
 }
 
 class SharePhone extends StatefulWidget {
-  const SharePhone({super.key});
+  const SharePhone({super.key, this.onContinue});
+  final void Function(PhoneShare, bool)? onContinue;
   @override
   State<SharePhone> createState() => _SharePhoneState();
 }
@@ -288,9 +310,6 @@ class _SharePhoneState extends State<SharePhone> {
   @override
   void initState() {
     super.initState();
-    channel.setMethodCallHandler((call) async {
-      if (call.method == 'ended') broadcast?.close();
-    });
     unawaited(setup());
   }
 
@@ -327,8 +346,9 @@ class _SharePhoneState extends State<SharePhone> {
   }
 
   Future<void> invite() async {
+    final scope = appOnly;
     final share = PhoneShare(
-      start: () => channel.invokeMethod<void>('start', appOnly),
+      start: () => channel.invokeMethod<void>('start', scope),
       nextFrame: () async {
         final m = await channel.invokeMapMethod<String, dynamic>('frame');
         if (m == null) return null;
@@ -338,11 +358,17 @@ class _SharePhoneState extends State<SharePhone> {
           jpeg: m['jpeg'] as Uint8List,
         );
       },
-      stop: () => channel.invokeMethod<void>('stop'),
+      stop: () {
+        channel.setMethodCallHandler(null);
+        unawaited(channel.invokeMethod<void>('stop'));
+      },
       status: (s) {
         if (!disposing && mounted) setState(() => message = s);
       },
     );
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'ended') share.close();
+    });
     setState(() {
       broadcast = share;
       message = 'Starting…';
@@ -361,7 +387,7 @@ class _SharePhoneState extends State<SharePhone> {
 
   @override
   void dispose() {
-    channel.setMethodCallHandler(null);
+    if (broadcast != null) channel.setMethodCallHandler(null);
     disposing = true;
     broadcast?.close();
     super.dispose();
@@ -371,6 +397,7 @@ class _SharePhoneState extends State<SharePhone> {
   Widget build(BuildContext context) {
     final share = broadcast;
     final active = share != null && !share.ended;
+    final canContinue = share?.live == true && widget.onContinue != null;
     return PopScope(
       canPop: !active,
       child: AlertDialog(
@@ -408,6 +435,12 @@ class _SharePhoneState extends State<SharePhone> {
                 ],
                 onChanged: (v) => setState(() => selected = v),
               ),
+            if (canContinue) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Continuing will show the viewer your library and any remote screens you open.',
+              ),
+            ],
             if (active && !share.authenticated) ...[
               const SizedBox(height: 12),
               SelectableText('${selected!.address}:5901'),
@@ -420,6 +453,16 @@ class _SharePhoneState extends State<SharePhone> {
           ],
         ),
         actions: [
+          if (canContinue)
+            TextButton(
+              onPressed: () {
+                if (share == null || !share.live) return;
+                widget.onContinue!(share, appOnly);
+                broadcast = null; // The library now owns the active session.
+                Navigator.pop(context);
+              },
+              child: const Text('Continue in app'),
+            ),
           if (active)
             FilledButton(
               onPressed: () => share.close(),
@@ -440,4 +483,47 @@ class _SharePhoneState extends State<SharePhone> {
       ),
     );
   }
+}
+
+/// Stays visible above the library, keyboard and full-screen viewer.
+class SharingBar extends StatelessWidget {
+  const SharingBar({super.key, required this.share, required this.appOnly});
+  final PhoneShare share;
+  final bool appOnly;
+  @override
+  Widget build(BuildContext context) => Material(
+    color: const Color(0xff49232d),
+    child: SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.screen_share_rounded,
+              color: Color(0xffffb1b8),
+              size: 19,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                '${appOnly ? "Sharing this app" : "Sharing screen"} · ${share.viewer}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              onPressed: share.close,
+              child: const Text('Stop sharing'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

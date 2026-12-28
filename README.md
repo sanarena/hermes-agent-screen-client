@@ -18,9 +18,11 @@ A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Con
 
 **Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. The client supports classic VNC password authentication. It does not negotiate RDP, VeNCrypt, proprietary logins or passwordless sessions.
 
+After capture starts, choose **Continue in app** to show the viewer your library and any remote screens you open. A bar shows the viewer’s address and a **Stop sharing** button. Stop sharing before opening sensitive content.
+
 Each iPhone invitation accepts one viewer, expires after two minutes without a connection, and closes after three wrong passwords. The next broadcast requires a fresh invitation. The iPhone client can still control other supported hosts. No system-wide iPhone input is sent.
 
-The app connects to a saved direct device only when requested. Watch disables local input. Control shares the existing desktop with the person at that device, subject to the host's permissions. Direct sessions can share Latin-1 text when the VNC server supports clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. Switcher thumbnails for direct connections come from the open stream. Optional remembered passwords use platform secure storage. Invitations are never saved.
+The app connects to a saved direct device only when requested. Watch disables local input. Control shares the existing desktop with the person at that device, subject to the host's permissions. Direct sessions can share Latin-1 text when the VNC server supports clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. With previews and the switcher enabled, the mobile library reuses the switcher’s in-memory thumbnail for each open direct connection. No second stream is opened. Optional remembered passwords use platform secure storage. Invitations are never saved.
 
 ## Connect with Hermes
 

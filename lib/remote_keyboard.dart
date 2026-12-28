@@ -50,12 +50,14 @@ int keyForRune(int r) => switch (r) {
 class RemoteKeyboard extends StatefulWidget {
   final void Function(int, List<int>) press;
   final VoidCallback done;
+  final void Function(Iterable<int>)? typeKeys;
   final VoidCallback? copy, paste;
   // The viewer reads this outside Scaffold, before it consumes viewInsets.
   final double? viewportHeight;
   const RemoteKeyboard(
     this.press,
     this.done, {
+    this.typeKeys,
     this.copy,
     this.paste,
     this.viewportHeight,
@@ -145,6 +147,10 @@ class _RemoteKeyboardState extends State<RemoteKeyboard> {
       return;
     }
     final text = v.text.startsWith(empty.text) ? v.text.substring(1) : v.text;
+    if (text.length > 1 && mods.isEmpty && widget.typeKeys != null) {
+      widget.typeKeys!(text.runes.map(keyForRune));
+      return;
+    }
     for (final r in text.runes) {
       emit(keyForRune(r));
     }

@@ -16,6 +16,7 @@ class PreviewStub extends Hermes {
     : super(Uri.parse('https://test:9120'), 'pin', {}, (_) async {});
   final Uint8List bytes;
   final seen = <String>[];
+  int age = 2;
   int reused = 0;
   int urgent = 0;
   final pendingProfiles = Completer<List<String>?>();
@@ -35,7 +36,7 @@ class PreviewStub extends Hermes {
     if (known != null) reused++;
     return {
       'id': profile,
-      'age': 2,
+      'age': age,
       'after': 12,
       'bytes': known != null ? Uint8List(0) : bytes,
     };
@@ -123,15 +124,21 @@ void main() {
     await t.pumpAndSettle();
     expect(fake.urgent, 1);
     // The test server reports the first capture is already two seconds old.
-    await t.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 1120)),
-    );
     await t.pump(const Duration(milliseconds: 1150));
     await t.pump();
     expect(fake.urgent, 2);
     expect(fake.reused, 1);
     await t.pump(const Duration(seconds: 3));
     expect(fake.seen.length, 2);
+    // Even an older cached capture counts as a successful server check.
+    fake.age = 45;
+    await t.pump(const Duration(seconds: 2));
+    await t.pump();
+    expect(fake.urgent, 3);
+    await t.pump(const Duration(seconds: 2));
+    expect(fake.urgent, 3);
+    await t.pump(const Duration(seconds: 7));
+    expect(fake.urgent, 4);
     await t.pumpWidget(const SizedBox());
     fake.close();
   });

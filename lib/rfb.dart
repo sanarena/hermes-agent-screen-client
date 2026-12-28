@@ -153,7 +153,12 @@ class Rfb {
     changed.clear();
     width = w;
     height = h;
-    pixels = Uint32List(w * h)..fillRange(0, w * h, 0xff000000);
+    // Phone frames go straight from a complete JPEG to a Flutter texture.
+    // They never need the desktop pixel buffer or incremental tile tracking.
+    jpeg = null;
+    pixels = phoneBroadcast
+        ? Uint32List(0)
+        : (Uint32List(w * h)..fillRange(0, w * h, 0xff000000));
   }
 
   // Ask the server for cursor shape separately when controlling. This
@@ -346,7 +351,7 @@ class Rfb {
               }
               dirty = true;
               _bounds(x, y, w, h);
-              mark(x, y, w, h);
+              if (!phoneBroadcast) mark(x, y, w, h);
               if (phoneBroadcast &&
                   (encoding != 7 ||
                       count != 1 ||
@@ -371,16 +376,7 @@ class Rfb {
                   jpeg = await _read(n);
                 case 0:
                   final raw = await _data(w * h * (_small ? 2 : 4));
-                  for (int row = 0; row < h; row++) {
-                    for (int col = 0; col < w; col++) {
-                      pixels[(y + row) * width + x + col] = _small
-                          ? rgb565(
-                              raw.getUint16((row * w + col) * 2, Endian.little),
-                            )
-                          : raw.getUint32((row * w + col) * 4, Endian.little) |
-                                0xff000000;
-                    }
-                  }
+                  _raw(x, y, w, h, raw);
                 case 1:
                   final source = await _data(4);
                   final sx = source.getUint16(0), sy = source.getUint16(2);
@@ -433,6 +429,60 @@ class Rfb {
       try {
         _decoder.close();
       } catch (_) {}
+    }
+  }
+
+  // Raw RFB bytes already have the RGBA channel order we render. The
+  // fourth byte is padding from the server, so always make it opaque.
+  void _raw(int x, int y, int w, int h, ByteData raw) {
+    final dest = pixels;
+    final stride = width;
+    if (_small) {
+      var at = 0;
+      for (int row = 0; row < h; row++) {
+        final start = (y + row) * stride + x;
+        for (int i = start; i < start + w; i++, at += 2) {
+          dest[i] = rgb565(raw.getUint16(at, Endian.little));
+        }
+      }
+      return;
+    }
+    final output = ByteData.view(dest.buffer);
+    var at = 0;
+    for (int row = 0; row < h; row++) {
+      var i = ((y + row) * stride + x) * 4;
+      final end = i + w * 4;
+      const opaque = 0xff000000ff000000;
+      for (; i + 32 <= end; i += 32, at += 32) {
+        output.setUint64(
+          i,
+          raw.getUint64(at, Endian.little) | opaque,
+          Endian.little,
+        );
+        output.setUint64(
+          i + 8,
+          raw.getUint64(at + 8, Endian.little) | opaque,
+          Endian.little,
+        );
+        output.setUint64(
+          i + 16,
+          raw.getUint64(at + 16, Endian.little) | opaque,
+          Endian.little,
+        );
+        output.setUint64(
+          i + 24,
+          raw.getUint64(at + 24, Endian.little) | opaque,
+          Endian.little,
+        );
+      }
+      for (; i + 8 <= end; i += 8, at += 8) {
+        final pair = raw.getUint64(at, Endian.little);
+        output.setUint64(i, pair | opaque, Endian.little);
+      }
+      if (i < end) {
+        dest[i ~/ 4] = raw.getUint32(at, Endian.little) | 0xff000000;
+        at += 4;
+      }
     }
   }
 
@@ -553,6 +603,21 @@ class Rfb {
     ..._key(code, false),
     for (final m in modifiers.reversed) ..._key(m, false),
   ]);
+  // Native input methods can commit a whole word in one edit. Keep every
+  // press and release together and avoid a socket write per character.
+  void typeKeys(Iterable<int> keys) {
+    var packet = <int>[];
+    for (final code in keys) {
+      packet.addAll(_key(code, true));
+      packet.addAll(_key(code, false));
+      if (packet.length == 1024) {
+        send(packet);
+        packet = <int>[];
+      }
+    }
+    if (packet.isNotEmpty) send(packet);
+  }
+
   void pointer(int x, int y, int buttons) =>
       send([5, buttons, x >> 8, x & 255, y >> 8, y & 255]);
 }

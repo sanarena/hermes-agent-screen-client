@@ -38,6 +38,9 @@ class Trackpad extends ChangeNotifier {
   Offset get local => pointer * scale + origin;
   Rect get destination => origin & (screen * scale);
   int buttons = 0;
+  // Screen Sharing can start with the Mac pointer away from our local
+  // cursor. Move on finger-down, before a potential button edge on lift.
+  bool positionOnTouch = false;
   bool enabled = false, showPointer = false, dragLock = false;
   bool _queued = false;
   int _lastX = -1, _lastY = -1;
@@ -150,6 +153,11 @@ class Trackpad extends ChangeNotifier {
     _hold?.cancel();
     _fingers[id] = p;
     if (_fingers.length == 1) {
+      if (positionOnTouch &&
+          enabled &&
+          (_lastX != pointer.dx.round() || _lastY != pointer.dy.round())) {
+        _emit(0);
+      }
       _tapValid = true;
       _mode = _Mode.tap;
       _peak = 1;
@@ -320,6 +328,7 @@ class Trackpad extends ChangeNotifier {
     _inertia = _residual = Offset.zero;
     _lastTap = null;
     if (buttons != 0) _button(0);
+    _lastX = _lastY = -1;
   }
 
   @override

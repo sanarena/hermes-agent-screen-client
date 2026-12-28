@@ -60,12 +60,23 @@ class DesktopFrame {
       }
     }
     const t = Rfb.tile;
+    // Sparse changes can eventually touch every tile. Rebase before the
+    // overlays grow into another full texture and hundreds of draw calls.
+    final overlayLimit = math.min(32, math.max(6, w * h ~/ (t * t * 3)));
+    bool needsRebase(DesktopFrame previous) {
+      final current = previous.overlay;
+      if (current.length + dirty.length <= overlayLimit) return false;
+      final added = dirty.where((id) => !current.containsKey(id)).length;
+      return current.length + added > overlayLimit;
+    }
+
     if (previous == null ||
         previous.owner != stream ||
         previous.width != w ||
         previous.height != h ||
         dirty.isEmpty ||
         dirty.length > 6 ||
+        needsRebase(previous) ||
         dirty.length * t * t * 2 >= w * h) {
       return DesktopFrame(
         stream,

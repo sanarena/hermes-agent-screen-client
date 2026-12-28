@@ -245,10 +245,26 @@ class _HomeState extends State<Home> {
     setState(() => releaseRevision++);
   }
 
+  PhoneShare? activeShare;
+  bool sharingAppOnly = false;
+
+  void continueSharing(PhoneShare share, bool appOnly) {
+    share.status = (message) {
+      if (!mounted || !identical(activeShare, share) || !share.ended) return;
+      setState(() => activeShare = null);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    };
+    setState(() {
+      activeShare = share;
+      sharingAppOnly = appOnly;
+    });
+  }
+
   Future<void> sharePhone() => showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => const SharePhone(),
+    builder: (_) => SharePhone(onContinue: continueSharing),
   );
 
   Future<void> setup([Server? server]) async {
@@ -303,7 +319,7 @@ class _HomeState extends State<Home> {
         checked: alerts,
         child: const Text('Agent attention alerts'),
       ),
-      if (Platform.isIOS)
+      if (Platform.isIOS && activeShare == null)
         const PopupMenuItem(value: 'share', child: Text('Share my screen')),
       const PopupMenuItem(value: 'setup', child: Text('Agent Screen setup')),
       const PopupMenuDivider(),
@@ -372,6 +388,9 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    final share = activeShare;
+    activeShare = null;
+    share?.close();
     for (final tab in tabs) {
       tab.still.dispose();
     }
@@ -659,8 +678,12 @@ class _HomeState extends State<Home> {
       color: bg,
       child: Column(
         children: [
+          if (activeShare case final share?)
+            SharingBar(share: share, appOnly: sharingAppOnly),
           Expanded(
+            key: const ValueKey('workspace'),
             child: MediaQuery.removePadding(
+              removeTop: activeShare != null,
               context: context,
               removeBottom: tabs.isNotEmpty && showSwitcher,
               child: Stack(
@@ -814,7 +837,7 @@ class _HomeState extends State<Home> {
                                 child: const Text('Add your first server'),
                               ),
                             ),
-                            if (Platform.isIOS)
+                            if (Platform.isIOS && activeShare == null)
                               Center(
                                 child: TextButton.icon(
                                   onPressed: sharePhone,
@@ -1398,7 +1421,8 @@ class _HomeState extends State<Home> {
     final running = s.running.contains(n);
     final starred = s.stars.contains(n);
     final title = s.names[n] ?? n;
-    final opened = tabs.any((t) => t.server == s && t.profile == n);
+    final tab = tabs.where((t) => t.server == s && t.profile == n).firstOrNull;
+    final opened = tab != null;
     final star = IconButton(
       tooltip: starred ? 'Unstar' : 'Star',
       onPressed: () => s.star(n),
@@ -1422,6 +1446,17 @@ class _HomeState extends State<Home> {
     if (s.direct) {
       final kind = s.device!.kind;
       final smallDevice = MediaQuery.sizeOf(context).width < 650;
+      final icon = Icon(
+        switch (kind) {
+          DeviceKind.ios => Icons.phone_iphone_rounded,
+          DeviceKind.android => Icons.phone_android_rounded,
+          DeviceKind.mac => Icons.desktop_mac_rounded,
+          _ => Icons.desktop_windows_rounded,
+        },
+        color: mint,
+        size: 24,
+      );
+      final status = tab?.status ?? (kind.viewOnly ? 'View only' : 'VNC');
       return Material(
         key: ValueKey((s, n)),
         color: panel,
@@ -1433,16 +1468,27 @@ class _HomeState extends State<Home> {
             padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
             child: Row(
               children: [
-                Icon(
-                  switch (kind) {
-                    DeviceKind.ios => Icons.phone_iphone_rounded,
-                    DeviceKind.android => Icons.phone_android_rounded,
-                    DeviceKind.mac => Icons.desktop_mac_rounded,
-                    _ => Icons.desktop_windows_rounded,
-                  },
-                  color: mint,
-                  size: 24,
-                ),
+                if (tab != null && showPreviews)
+                  ValueListenableBuilder<Uint8List?>(
+                    valueListenable: tab.still,
+                    builder: (_, bytes, _) => bytes == null
+                        ? icon
+                        : ClipRRect(
+                            borderRadius: BorderRadius.circular(7),
+                            child: ColoredBox(
+                              color: Colors.black,
+                              child: Image.memory(
+                                bytes,
+                                width: smallDevice ? 58 : 78,
+                                height: smallDevice ? 42 : 50,
+                                fit: BoxFit.contain,
+                                gaplessPlayback: true,
+                              ),
+                            ),
+                          ),
+                  )
+                else
+                  icon,
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -1458,8 +1504,10 @@ class _HomeState extends State<Home> {
                         overflow: TextOverflow.ellipsis,
                       ),
                       Text(
-                        '${kind.label} · ${kind.viewOnly ? "View only" : "VNC"}',
-                        style: caption,
+                        '${kind.label} · $status',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: opened ? caption.copyWith(color: mint) : caption,
                       ),
                       Text(
                         s.url.authority,
@@ -1481,10 +1529,16 @@ class _HomeState extends State<Home> {
                   ),
                 if (smallDevice)
                   IconButton.filled(
-                    tooltip: kind.viewOnly ? 'Watch' : 'Connect',
+                    tooltip: opened
+                        ? 'Return'
+                        : kind.viewOnly
+                        ? 'Watch'
+                        : 'Connect',
                     onPressed: () => open(s, n),
                     icon: Icon(
-                      kind.viewOnly
+                      opened
+                          ? Icons.open_in_new_rounded
+                          : kind.viewOnly
                           ? Icons.visibility_outlined
                           : Icons.north_east_rounded,
                       size: 19,
