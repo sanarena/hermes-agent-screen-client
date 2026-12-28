@@ -108,6 +108,30 @@ void main() {
       expect(events, isEmpty);
     },
   );
+  test('Mouse and touch pointers grow across the entire zoom range', () {
+    for (final touch in [false, true]) {
+      pad.showPointer = touch;
+      for (final screen in const [
+        Size(3840, 2160),
+        Size(1440, 900),
+        Size(320, 200),
+      ]) {
+        pad.layout(screen, const Size(390, 640));
+        pad.setZoom(1);
+        final initial = pad.cursorScale;
+        if (!touch) expect(initial, 1);
+        var previous = initial;
+        for (final zoom in [1.01, 1.25, 2.25, 4.0, 5.9, 6.0]) {
+          pad.setZoom(zoom);
+          expect(pad.cursorScale, greaterThan(previous));
+          previous = pad.cursorScale;
+        }
+        pad.setZoom(1);
+        expect(pad.cursorScale, initial);
+      }
+    }
+  });
+
   test(
     'Phone cursor scales with fit, rotation, zoom and remote dimensions',
     () {

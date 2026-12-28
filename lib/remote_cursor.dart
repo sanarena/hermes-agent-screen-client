@@ -173,10 +173,11 @@ class CursorPainter extends CustomPainter {
     canvas.clipRect(Offset.zero & size);
     final sprite = bitmap;
     if (sprite != null && shape != null) {
-      final scale = math.min(
-        sizeFactor,
-        128 / math.max(sprite.width, sprite.height),
-      );
+      // Apply the native size limit before zoom, including for large custom
+      // pointers. The tip and bitmap must always use the same multiplier.
+      final scale =
+          sizeFactor *
+          math.min(1.0, 128 / math.max(sprite.width, sprite.height));
       final origin = pos - Offset(shape!.hotX * scale, shape!.hotY * scale);
       canvas.drawImageRect(
         sprite,

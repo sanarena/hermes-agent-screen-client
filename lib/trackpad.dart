@@ -21,10 +21,20 @@ class Trackpad extends ChangeNotifier {
       ? 1
       : min(viewport.width / screen.width, viewport.height / screen.height);
   double get scale => fit * zoom;
-  // The drawing is 25 points high at unit scale. Keep a small, legible
-  // pointer at fit and grow continuously with the virtual desktop.
-  double get cursorScale =>
-      showPointer ? (.78 * sqrt(scale)).clamp(.36, 1.08) : 1;
+  // Meet the native Mac pointer at 1x. Zoom the cursor more gently than
+  // the desktop so it remains useful over small controls at high zoom.
+  static const maxZoom = 6.0;
+  double get cursorScale {
+    if (!showPointer) return sqrt(zoom);
+    // Keep the phone's fit cursor legible even on a 4K screen. Bound the
+    // endpoints instead of clamping the result mid-pinch.
+    final natural = .78 * sqrt(fit);
+    final start = natural.clamp(.36, .78);
+    final end = (natural * sqrt(maxZoom)).clamp(.65, 1.35);
+    final progress = (sqrt(zoom) - 1) / (sqrt(maxZoom) - 1);
+    return start + (end - start) * progress;
+  }
+
   Offset get local => pointer * scale + origin;
   Rect get destination => origin & (screen * scale);
   int buttons = 0;
@@ -69,7 +79,7 @@ class Trackpad extends ChangeNotifier {
   }
 
   void setZoom(double value) {
-    zoom = value.clamp(1, 6);
+    zoom = value.clamp(1, maxZoom);
     origin = _target();
     camera.value++;
     notifyListeners();

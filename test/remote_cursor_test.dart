@@ -220,8 +220,20 @@ void main() {
         return data!.buffer.asUint8List();
       }
 
+      int covered(Uint8List data) {
+        int count = 0;
+        for (int i = 3; i < data.length; i += 4) {
+          if (data[i] != 0) count++;
+        }
+        return count;
+      }
+
+      final atTwo = await render(shape, bitmap);
+      pad.setZoom(4);
       final data = await render(shape, bitmap);
-      final offset = (49 * 100 + 49) * 4;
+      expect(covered(data), greaterThan(covered(atTwo)));
+      expect(covered(data), 24);
+      final offset = (48 * 100 + 48) * 4;
       expect(data.sublist(offset - 4, offset + 4), [
         0,
         0,
@@ -236,6 +248,12 @@ void main() {
       pad.setZoom(1);
       final phone = await render(shape, bitmap);
       expect(phone[(50 * 100 + 48) * 4 + 3], greaterThan(0));
+      pad.setZoom(6);
+      final enlarged = await render(shape, bitmap);
+      expect(covered(enlarged), greaterThan(covered(phone)));
+      expect(enlarged[(50 * 100 + 50) * 4 + 3], greaterThan(0));
+      pad.setZoom(1);
+      expect(await render(shape, bitmap), phone);
       final hidden = await render(CursorShape(0, 0, 0, 0, Uint8List(0)), null);
       expect(hidden.any((p) => p != 0), isFalse);
       bitmap.dispose();
