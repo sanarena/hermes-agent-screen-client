@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'apple_pasteboard.dart';
 import 'hermes.dart';
 import 'direct.dart';
 import 'streaming.dart';
@@ -71,6 +72,112 @@ class Rfb extends DesktopStream {
   final void Function(List<int>) send;
   CursorShape? _shape;
   bool _local = false;
+  bool _apple = false, _pasteboard = false;
+  bool get appleServer => _apple;
+  bool get appleClipboard => _pasteboard;
+  int _copyId = 0;
+  Completer<String>? _copy;
+  Timer? _fallback;
+  int? _fetching;
+  bool? _afterCopy;
+
+  /// Use the change signal when available. Copying an unchanged selection or
+  /// reading an existing clipboard may not generate one, so also pull once.
+  Future<String> copyAppleText(int modifier) async {
+    if (!_pasteboard || !_local || _closed) {
+      throw const Problem('Take control first.');
+    }
+    if (_copy != null) throw const Problem('A copy is already in progress.');
+    final response = _copy = Completer<String>();
+    try {
+      chord(99, [modifier]);
+      _fallback = Timer(const Duration(milliseconds: 280), _fetch);
+      return await response.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => throw const Problem(
+          'The Mac did not return its clipboard. Check Screen Sharing permissions or connect using WebRTC.',
+        ),
+      );
+    } finally {
+      _fallback?.cancel();
+      _copy = null;
+      _fetching = null;
+      final request = _afterCopy;
+      _afterCopy = null;
+      if (!_closed && request != null) {
+        if (_visible) {
+          _request(request);
+        } else {
+          _deferred = request;
+        }
+      }
+    }
+  }
+
+  void _fetch() {
+    if (_closed ||
+        !_local ||
+        _copy == null ||
+        _copy!.isCompleted ||
+        _fetching != null) {
+      return;
+    }
+    _copyId = _copyId % 0xffffffff + 1;
+    _fetching = _copyId;
+    send(ApplePasteboard.fetch(_copyId));
+  }
+
+  void _cancelCopy() {
+    final pending = _copy;
+    if (pending != null && !pending.isCompleted) {
+      pending.completeError(const Problem('Clipboard transfer cancelled.'));
+    }
+  }
+
+  Future<void> _readPasteboard() async {
+    final h = await _data(15);
+    final id = h.getUint32(3), size = h.getUint32(7), length = h.getUint32(11);
+    if (length > 100 * 1024 * 1024) {
+      throw const FormatException('Invalid pasteboard length');
+    }
+    final response = _copy;
+    bool expected() =>
+        response != null &&
+        !response.isCompleted &&
+        _local &&
+        !_closed &&
+        id == _fetching &&
+        h.getUint8(1) & 1 == 0;
+    if (!expected() ||
+        size > ApplePasteboard.maxArchive ||
+        length > ApplePasteboard.maxArchive) {
+      if (expected()) {
+        response!.completeError(
+          const Problem('The Mac clipboard is too large. Copy plain text.'),
+        );
+      }
+      for (int left = length; left > 0; left -= 65536) {
+        await _read(min(left, 65536));
+      }
+      return;
+    }
+    final packed = await _read(length);
+    if (!expected()) return;
+    try {
+      final text = ApplePasteboard.read(packed, size);
+      if (text == null) {
+        throw const Problem('No plain text on the Mac clipboard.');
+      }
+      response!.complete(text);
+    } on Problem catch (e) {
+      response!.completeError(e);
+    } catch (_) {
+      response!.completeError(
+        const Problem('Could not read the Mac clipboard.'),
+      );
+    }
+  }
+
   final String? vencryptUser;
   Rfb(Stream<dynamic> stream, this.send, super.frame, {this.vencryptUser})
     : _stream = StreamIterator(stream);
@@ -133,6 +240,7 @@ class Rfb extends DesktopStream {
   @override
   void close() {
     _closed = true;
+    _cancelCopy();
     _pacer.wake();
     _stream.cancel();
   }
@@ -189,6 +297,10 @@ class Rfb extends DesktopStream {
       // read-only and sends one complete JPEG per update.
       send([2, 0, 0, 3, 0, 0, 0, 7, 255, 255, 255, 232, 255, 255, 255, 33]);
       return;
+    }
+    if (_pasteboard && local != _local) {
+      if (!local) _cancelCopy();
+      send(ApplePasteboard.monitor(local));
     }
     _local = local;
     if (!local && _shape != null) {
@@ -267,6 +379,11 @@ class Rfb extends DesktopStream {
   }
 
   void _request(bool incremental) {
+    // Keep an ordered pasteboard reply ahead of the next desktop repaint.
+    if (_fetching != null) {
+      _afterCopy = incremental;
+      return;
+    }
     final small = !phoneBroadcast && (meter?.reduced ?? false);
     if (small != _small) {
       _format(small);
@@ -289,6 +406,11 @@ class Rfb extends DesktopStream {
 
   @override
   void sendClipboard(String text) {
+    if (_pasteboard) {
+      if (!_local || _closed) throw const Problem('Take control first.');
+      send(ApplePasteboard.publish(text));
+      return;
+    }
     if (text.length > 1024 * 1024 || text.runes.any((r) => r > 255)) {
       throw const Problem(
         'Classic VNC supports up to 1 MiB of Latin-1 text here.',
@@ -316,6 +438,7 @@ class Rfb extends DesktopStream {
       }
     } else {
       final banner = ascii.decode(await _read(12));
+      _apple = password != null && banner == 'RFB 003.889\n';
       final version = switch (banner) {
         'RFB 003.008\n' => 8,
         'RFB 003.889\n' when password != null => 8,
@@ -353,10 +476,14 @@ class Rfb extends DesktopStream {
   Future<void> run({String? password}) async {
     try {
       await _handshake(password);
+      // Keep the existing shared RFB 3.8 session and input conventions.
+      // Screen Sharing also supports its pasteboard on this transport.
       send([1]);
       final init = await _data(24);
       _resize(init.getUint16(0), init.getUint16(2));
-      await _read(init.getUint32(20));
+      final name = await _read(init.getUint32(20));
+      _pasteboard = _apple && ApplePasteboard.supported(name);
+      if (_pasteboard) send(ApplePasteboard.viewerInfo());
       // Little endian RGBA, ZRLE, CopyRect, DesktopSize, raw fallback.
       _format(!phoneBroadcast && (meter?.reduced ?? false));
       localPointer(false);
@@ -452,13 +579,28 @@ class Rfb extends DesktopStream {
               _deferred = !resized;
             }
 
+          case 20 when _pasteboard:
+            final header = await _data(3);
+            final status = await _data(header.getUint16(1));
+            if (status.lengthInBytes == 4 &&
+                status.getUint16(0) == 1 &&
+                status.getUint16(2) == 2) {
+              _fetch();
+            }
+          case 31 when _pasteboard:
+            await _readPasteboard();
           case 2:
             continue;
           case 3:
             final length = (await _data(7)).getInt32(3);
             final data = await _read(length.abs());
-            if (length > 0 && length <= 1024 * 1024 && onClipboard != null) {
-              onClipboard!(latin1.decode(data));
+            if (length > 0 && length <= 1024 * 1024) {
+              final copy = _copy;
+              if (_local && copy != null && !copy.isCompleted) {
+                copy.complete(latin1.decode(data));
+              } else {
+                onClipboard?.call(latin1.decode(data));
+              }
             }
           default:
             throw const FormatException('Unknown RFB message');

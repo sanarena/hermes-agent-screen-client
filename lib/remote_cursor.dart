@@ -205,29 +205,3 @@ class CursorPainter extends CustomPainter {
   bool shouldRepaint(CursorPainter old) =>
       shape != old.shape || pad != old.pad || bitmap != old.bitmap;
 }
-
-/// The host cursor is part of the WebRTC video. Give touch users a local,
-/// frame-synchronous target during gestures without drawing another arrow.
-class TouchTargetPainter extends CustomPainter {
-  TouchTargetPainter(this.pad) : super(repaint: pad);
-  final Trackpad pad;
-  static final _edge = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 3
-    ..color = Colors.black54;
-  static final _ring = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.5
-    ..color = const Color(0xff70ead1);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (!pad.touching || pad.screen.isEmpty) return;
-    final radius = (pad.buttons != 0 ? 6.0 : 9.0) * math.sqrt(pad.zoom);
-    canvas.drawCircle(pad.local, radius, _edge);
-    canvas.drawCircle(pad.local, radius, _ring);
-  }
-
-  @override
-  bool shouldRepaint(TouchTargetPainter old) => pad != old.pad;
-}

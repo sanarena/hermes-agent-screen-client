@@ -43,6 +43,18 @@ class Trackpad extends ChangeNotifier {
   // Screen Sharing can start with the Mac pointer away from our local
   // cursor. Move on finger-down, before a potential button edge on lift.
   bool positionOnTouch = false;
+  // With the cursor in the video, waiting another vsync before sending a
+  // move adds directly to visible latency. Flush the leading motion now and
+  // coalesce subsequent positions until the display catches up.
+  bool eagerMotion = false;
+  bool _sentAhead = false;
+  void _leadMotion() {
+    if (!eagerMotion || !_queued || _sentAhead || buttons != 0) return;
+    if (pointer.dx.round() == _lastX && pointer.dy.round() == _lastY) return;
+    _sentAhead = true;
+    _emit(0);
+  }
+
   bool enabled = false, showPointer = false, dragLock = false;
   bool _queued = false;
   int _lastX = -1, _lastY = -1;
@@ -141,7 +153,11 @@ class Trackpad extends ChangeNotifier {
       return;
     }
     _move(coordinate);
-    if (mask != buttons) _button(mask);
+    if (mask != buttons) {
+      _button(mask);
+    } else {
+      _leadMotion();
+    }
   }
 
   void wheel(Offset pixels, {double unit = 32}) {
@@ -224,6 +240,7 @@ class Trackpad extends ChangeNotifier {
       final speed = delta.distance / dt;
       final gain = .57 + 1.16 * (speed / (speed + 480));
       _move(pointer + delta * (sensitivity * gain / scale));
+      _leadMotion();
       _previous = p;
     } else if (_peak == 2) {
       if ((_center - _anchor).distance > 5 || (_distance - _span).abs() > 8) {
@@ -300,12 +317,14 @@ class Trackpad extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// One network motion at most per display refresh. Click edges always flush
+  /// Flush the latest queued motion at display cadence. Click edges always flush
   /// immediately. Camera easing depends on elapsed time, not device refresh rate.
   bool tick(double dt) {
+    _sentAhead = false;
     if (_queued) {
       if (pointer.dx.round() != _lastX || pointer.dy.round() != _lastY) {
         _emit(buttons);
+        _sentAhead = eagerMotion;
       }
       _queued = false;
     }
@@ -335,12 +354,13 @@ class Trackpad extends ChangeNotifier {
       _inertia *= exp(-7.8 * dt);
     }
     if (following || showPointer || zoom > 1) notifyListeners();
-    return following || glide;
+    return following || glide || _sentAhead;
   }
 
   void cancel() {
     _hold?.cancel();
     _fingers.clear();
+    _sentAhead = false;
     _queued = false;
     _mode = _Mode.ignore;
     _inertia = _residual = Offset.zero;

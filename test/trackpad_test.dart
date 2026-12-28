@@ -24,6 +24,42 @@ void main() {
   });
   tearDown(() => pad.dispose());
 
+  test('WebRTC sends the leading hover immediately and flattens a burst without losing a click', () {
+    pad.eagerMotion = true;
+    pad.mouse(const Offset(10, 20), 0);
+    expect(events, [(20, 40, 0)]);
+    for (int x = 11; x <= 80; x++) {
+      pad.mouse(Offset(x.toDouble(), 20), 0);
+    }
+    expect(events.length, 1);
+    expect(pad.tick(1 / 60), isTrue);
+    expect(events.last, (160, 40, 0));
+    pad.mouse(const Offset(85, 20), 0);
+    pad.mouse(const Offset(90, 20), 1);
+    pad.mouse(const Offset(90, 20), 0);
+    expect(events.skip(2), [(180, 40, 1), (180, 40, 0)]);
+    expect(pad.tick(1 / 60), isFalse);
+    pad.cancel();
+    pad.enabled = false;
+    pad.mouse(const Offset(110, 20), 0);
+    expect(events.length, 4);
+  });
+
+  test(
+    'WebRTC touch motion starts immediately and finishes at the last target',
+    () {
+      pad.eagerMotion = true;
+      pad.down(1, const Offset(30, 40), t(0));
+      pad.move(1, const Offset(36, 40), t(8));
+      expect(events.length, 1);
+      pad.move(1, const Offset(45, 40), t(14));
+      pad.up(1, t(16));
+      pad.tick(1 / 60);
+      expect(events.last, (pad.pointer.dx.round(), pad.pointer.dy.round(), 0));
+      expect(events.length, 2);
+    },
+  );
+
   test('stream resolution changes preserve the normalized touch target', () {
     pad.pointer = const Offset(250, 400);
     pad.down(1, const Offset(50, 20), t(0));

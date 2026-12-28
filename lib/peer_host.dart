@@ -733,6 +733,7 @@ class _HostCall {
           'audio': false,
           'video': {
             if (source != null) 'deviceId': {'exact': source},
+            'cursor': 'always',
             'mandatory': {'frameRate': 60.0},
           },
         });

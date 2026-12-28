@@ -38,6 +38,7 @@ class Session {
     appleClient: Platform.isMacOS || Platform.isIOS,
     macHost:
         device?.kind == DeviceKind.mac ||
+        (rfb is Rfb && (rfb as Rfb).appleServer) ||
         (rfb is PeerStream && (rfb as PeerStream).macHost),
   );
   bool get viewOnly => active && rfb is PeerStream
@@ -689,6 +690,13 @@ class Session {
         }
         return null;
       }
+      if (stream is Rfb && stream.appleClipboard) {
+        final value = await stream.copyAppleText(keys.primary);
+        if (!canSend || !identical(stream, rfb)) {
+          throw const Problem('Control has changed.');
+        }
+        return value;
+      }
       final response = Completer<String>();
       stream.onClipboard = (value) {
         if (!response.isCompleted && canSend && identical(rfb, stream)) {
@@ -700,8 +708,10 @@ class Session {
         stream.chord(99, [keys.primary]);
         return await response.future.timeout(
           const Duration(seconds: 3),
-          onTimeout: () => throw const Problem(
-            'No text received. Check clipboard sharing on the device.',
+          onTimeout: () => throw Problem(
+            stream is Rfb && stream.appleServer
+                ? 'This Mac did not offer pasteboard sharing. Use WebRTC for clipboard access.'
+                : 'No text received. Check clipboard sharing on the device.',
           ),
         );
       } finally {

@@ -353,6 +353,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             swapButtons: () => widget.server.swapsButtons(widget.name),
           )
           ..showPointer = mobile
+          ..eagerMotion = widget.server.device?.peer == true
           ..positionOnTouch =
               widget.server.device?.kind == DeviceKind.mac ||
               widget.server.device?.peer == true;
@@ -897,6 +898,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         box.biggest,
       );
       final zoomed = session.canSend && pad.zoom > 1;
+      final embeddedCursor = peer != null && !peer.androidHost;
+      final hideMouse = zoomed || embeddedCursor && session.canSend;
       final canvas = Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (e) {
@@ -969,13 +972,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       ),
                     ),
             ),
-            if (peer != null && mobile && session.canSend)
-              IgnorePointer(
-                child: RepaintBoundary(
-                  child: CustomPaint(painter: TouchTargetPainter(pad)),
-                ),
-              ),
-            if ((peer == null || peer.androidHost && zoomed && !mobile) &&
+            // WebRTC desktop capture already carries the host's real pointer.
+            // Android touch injection has no host pointer, so draw the same
+            // local arrow used by the other protocols on phones and at zoom.
+            if (!embeddedCursor &&
                 session.canSend &&
                 (mobile || zoomed || foreground))
               RemoteCursorLayer(
@@ -987,14 +987,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         ),
       );
       if (Platform.isMacOS && widget.onClose == null) {
-        return DesktopCursor(
-          zoomed:
-              zoomed || peer != null && !peer.androidHost && session.canSend,
-          child: canvas,
-        );
+        return DesktopCursor(zoomed: hideMouse, child: canvas);
       }
       return MouseRegion(
-        cursor: zoomed ? SystemMouseCursors.none : SystemMouseCursors.basic,
+        cursor: hideMouse ? SystemMouseCursors.none : SystemMouseCursors.basic,
         child: canvas,
       );
     },
