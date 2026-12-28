@@ -1,0 +1,53 @@
+name: Desktop clients
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['lib/**', 'pubspec.*', 'linux/**', 'windows/**', '.github/workflows/desktop.yml']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            output: build/linux/x64/release/bundle
+          - os: windows-2022
+            platform: windows
+            output: build/windows/x64/runner/Release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev xvfb
+      - uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4
+        with:
+          flutter-version: '3.47.6'
+          channel: stable
+      - run: flutter pub get
+      - run: flutter build ${{ matrix.platform }} --release
+      - if: runner.os == 'Linux'
+        run: |
+          timeout 8s xvfb-run -a ${{ matrix.output }}/hermes_screens || test $? = 124
+          tar -czf Hermes-Screens-linux-x64.tar.gz -C ${{ matrix.output }} .
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $client = Start-Process -FilePath "${{ matrix.output }}/hermes_screens.exe" -PassThru
+          Start-Sleep 8
+          if ($client.HasExited) { throw 'Desktop client exited during startup' }
+          Stop-Process -InputObject $client
+          Compress-Archive -Path "${{ matrix.output }}/*" -DestinationPath Hermes-Screens-windows-x64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.platform }}-x64
+          path: Hermes-Screens-${{ matrix.platform }}-x64.*
+          if-no-files-found: error
