@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Hermes Screens · Checking phone support</title>
+<style>
+  :root {color-scheme: dark; font: 17px/1.55 system-ui, sans-serif; color: #eef4fa; background: #0c1521}
+  body {margin: 0; min-height: 100svh; display: grid; place-items: center}
+  main {width: min(32rem, 86vw); padding: 2rem 0}
+  header {font-size: .78rem; font-weight: 700; letter-spacing: .13em; color: #76eed4}
+  h1 {font-size: clamp(1.7rem, 5vw, 2.25rem); line-height: 1.15; letter-spacing: -.03em}
+  p, footer {color: #b7c8dc}
+  aside {padding: 1rem 1.2rem; background: #192534; border-radius: .75rem; border-left: 4px solid #ffc477}
+  aside[data-state=yes] {border-color: #76eed4}
+  button {margin: 1.4rem 0; border: 0; border-radius: .7rem; font: inherit; font-weight: 650; color: #10202a; background: #76eed4; padding: .6rem 1.2rem; cursor: pointer}
+  footer {font-size: .84rem; border-top: 1px solid #293744; padding-top: 1rem}
+</style>
+<main>
+  <header>HERMES SCREENS &nbsp; / &nbsp; PASSKEYS</header>
+  <section aria-live="polite">
+    <h1>Checking phone support…</h1>
+    <p>Open this file in the browser running on the agent screen.</p>
+    <aside>Checking the browser’s WebAuthn capabilities.</aside>
+  </section>
+  <button type="button">Check again</button>
+  <footer>This page runs locally. It never requests a passkey, reads an account, or sends data. Website support and physical proximity are separate checks.</footer>
+</main>
+<script>
+  const button = document.querySelector('button');
+  async function check() {
+    button.disabled = true;
+    let hybrid;
+    try {
+      const capabilities = await window.PublicKeyCredential?.getClientCapabilities?.();
+      hybrid = capabilities?.hybridTransport;
+    } catch { /* Missing capability data is inconclusive. */ }
+    const result = document.querySelector('aside');
+    let heading, detail, step;
+    if (hybrid === true) {
+      heading = 'Phone sign-in is available';
+      detail = 'This browser reports support for a nearby phone. Keep your iPhone within Bluetooth range of the computer running this browser.';
+      step = 'On the site, choose “Use a phone or tablet”. View the code on a second screen, scan it with Camera, then verify the website and account on your phone before approving.';
+    } else if (hybrid === false) {
+      heading = 'Phone sign-in is unavailable';
+      detail = 'This browser reports no hybrid transport. Check Bluetooth on the computer running this browser. A VM needs access to a compatible adapter.';
+      step = 'After enabling Bluetooth, restart the remote browser and check again. For a distant host, use a sign-in method the website supports from another device.';
+    } else {
+      heading = 'Browser support is unknown';
+      detail = 'This browser did not report whether it supports a nearby phone.';
+      step = 'Open this file in current Chromium inside the agent screen. An unknown result does not mean Bluetooth is off.';
+    }
+    document.title = 'Hermes Screens · ' + heading;
+    document.querySelector('h1').textContent = heading;
+    document.querySelector('p').textContent = detail;
+    result.textContent = step;
+    result.dataset.state = hybrid === true ? 'yes' : 'other';
+    button.disabled = false;
+  }
+  button.addEventListener('click', check);
+  check();
+</script>
+</html>

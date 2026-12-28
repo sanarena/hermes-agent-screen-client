@@ -50,6 +50,18 @@ The library shows a time-stamped snapshot for each visible running screen. Selec
 
 Mac supports physical mouse input, trackpad scrolling, pinch to zoom and Command shortcuts. While controlling a zoomed screen, the Mac pointer hides over the remote canvas. It returns when you leave the canvas, switch windows, fit the screen or hand back control. **⌘A** selects all. **⌘C** copies a remote selection to this device. **⌘V** pastes from this device into the focused remote app. Use the Mac keyboard for Tab, Return, Escape and Control+C. **Send text** is on the top toolbar when controlling a screen. On iPhone use the Copy and Paste buttons. Clipboard transfer is manual by default. On Mac, **Sync text clipboard** shares newly copied text in both directions while a specific screen has focus and control. Enable it only on a trusted screen. Media always transfers on request. Pointer and scroll speeds are adjustable on iPhone.
 
+## Using an iPhone passkey on an agent screen
+
+For a nearby host, use the remote browser’s standard [cross-device sign-in](https://support.apple.com/guide/iphone/iphf538ea8d0/ios). This requires no device management or Hermes extension. The [Bluetooth proximity check](https://fidoalliance.org/passkeys/) is between the phone and the computer running the remote browser. A VM needs access to a Bluetooth Low Energy adapter. Being near the Mac displaying the screen is only sufficient if the browser host is also nearby.
+
+1. Take control of the screen and open the intended website in Chromium. Check the address and initiate the sign-in yourself.
+2. Select **Use a phone or tablet** or **Use a passkey from another device**. Display the browser’s QR code on the Mac. If you started on iPhone, open the same screen in **Watch** on the Mac.
+3. Scan the live code with iPhone Camera. Verify the website and account on the phone before approving. The signed-in page will be available to anyone who can use that remote desktop, including the agent after hand-back.
+
+To check compatibility, open [passkey-check.html](tool/passkey-check.html) as a local file in Chromium **on the agent screen**. The page checks the browser’s WebAuthn hybrid transport flag. It makes no sign-in requests and sends no data. A positive result does not verify distance, site support or the presence of a matching passkey.
+
+Hermes Screens does not forward Apple Passwords or Touch ID to remote websites. For a distant host, use the site's own second-device approval option where available. Keep your personal password vault off an agent-controlled desktop.
+
 ## Clipboard formats
 
 One media item per transfer up to **24 MiB** or up to **256 KiB** of UTF-8 text. Supported representations include PNG, JPEG, GIF, WebP, MP4, MOV, M4A, MP3 and WAV. The source must put a supported format on the clipboard. Apple Photos may convert images. The destination must support the format. For video and audio, paste into a file manager. Remote file selection supports a single regular media file in a visible location under the Hermes user’s home directory. A link to a video is text.
