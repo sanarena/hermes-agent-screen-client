@@ -23,6 +23,18 @@ void main() {
     pad.layout(const Size(1200, 800), const Size(600, 400));
   });
   tearDown(() => pad.dispose());
+
+  test('stream resolution changes preserve the normalized touch target', () {
+    pad.pointer = const Offset(250, 400);
+    pad.down(1, const Offset(50, 20), t(0));
+    expect(pad.touching, isTrue);
+    pad.layout(const Size(1920, 1280), pad.viewport);
+    expect(pad.pointer.dx / 1919, closeTo(250 / 1199, 0.0001));
+    expect(pad.pointer.dy / 1279, closeTo(400 / 799, 0.0001));
+    pad.up(1, t(80));
+    expect(pad.touching, isFalse);
+    expect(events.last, (400, 640, 0));
+  });
   test('Right-click at cursor even with staggered fingers', () {
     start();
     pad.move(1, const Offset(22, 51), t(25));

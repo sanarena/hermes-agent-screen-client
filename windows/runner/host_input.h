@@ -58,7 +58,7 @@ class WindowsInput {
       return static_cast<WORD>(VK_F1 + (sym - 0xffbe));
     if (sym >= 0xffb0 && sym <= 0xffb9)
       return static_cast<WORD>(VK_NUMPAD0 + sym - 0xffb0);
-    static const std::map<uint32_t, WORD> codes = {
+    static const std::map<uint32_t, int> codes = {
         {0xff08, VK_BACK},     {0xff09, VK_TAB},      {0xff0d, VK_RETURN},
         {0xff1b, VK_ESCAPE},   {0xff50, VK_HOME},     {0xff51, VK_LEFT},
         {0xff52, VK_UP},       {0xff53, VK_RIGHT},    {0xff54, VK_DOWN},
@@ -71,7 +71,7 @@ class WindowsInput {
         {0xff7f, VK_NUMLOCK},  {0xffaa, VK_MULTIPLY}, {0xffab, VK_ADD},
         {0xffad, VK_SUBTRACT}, {0xffae, VK_DECIMAL},  {0xffaf, VK_DIVIDE}};
     auto item = codes.find(sym);
-    if (item != codes.end()) return item->second;
+    if (item != codes.end()) return static_cast<WORD>(item->second);
     if (sym < 32 || sym > 126) return 0;
     const auto k = VkKeyScanW(static_cast<WCHAR>(sym));
     return k == -1 ? 0 : LOBYTE(k);

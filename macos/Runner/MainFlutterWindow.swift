@@ -760,6 +760,11 @@ final class MacScreenHost {
     switch call.method {
     case "status":
       status = call.arguments as? String
+    case "captureEdge":
+      let display = CGMainDisplayID()
+      guard let mode = CGDisplayCopyDisplayMode(display) else { result(nil); return }
+      result(max(mode.pixelWidth, mode.pixelHeight))
+      return
     case "authorize":
       let requested = call.arguments as? Bool == true
       let screen = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()

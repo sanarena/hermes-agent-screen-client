@@ -48,6 +48,7 @@ class Trackpad extends ChangeNotifier {
   int _lastX = -1, _lastY = -1;
   final _fingers = <int, Offset>{};
   final _moved = <int>{};
+  bool get touching => _fingers.isNotEmpty && showPointer;
   _Mode _mode = _Mode.tap;
   Timer? _hold;
   int _peak = 0;
@@ -63,7 +64,13 @@ class Trackpad extends ChangeNotifier {
   void layout(Size remote, Size area) {
     if (screen == remote && viewport == area) return;
     if (screen != remote) {
-      pointer = remote.center(Offset.zero);
+      // Keep the click target fixed if WebRTC changes encoding resolution.
+      pointer = screen.width <= 1 || screen.height <= 1
+          ? remote.center(Offset.zero)
+          : Offset(
+              pointer.dx * (remote.width - 1) / (screen.width - 1),
+              pointer.dy * (remote.height - 1) / (screen.height - 1),
+            );
       screen = remote;
       _lastX = _lastY = -1;
     }

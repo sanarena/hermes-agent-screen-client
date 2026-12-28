@@ -325,7 +325,7 @@ class PeerHost extends ChangeNotifier {
         cancelInvite();
         try {
           final answer = await call
-              .answer(sdp, _source)
+              .answer(sdp, _source, compact: data['compact'] == true)
               .timeout(const Duration(seconds: 18));
           if (!current() || _call != call) return deny(403);
           out.write(
@@ -389,7 +389,12 @@ class _HostCall {
       _choosing = false;
   bool get active => !closed && control && _enabled;
   int _requested = 60, _current = 0;
-  Future<String> answer(String offer, String? source) async {
+  double _scale = 1;
+  Future<String> answer(
+    String offer,
+    String? source, {
+    required bool compact,
+  }) async {
     _deadline = Timer(const Duration(seconds: 30), end);
     final peer = await newPeer();
     if (closed) {
@@ -425,6 +430,16 @@ class _HostCall {
           switch (data.first) {
             case 'close':
               end();
+            case 'ping':
+              if (data.length == 2 && data[1] is int) {
+                unawaited(
+                  channel
+                      .send(
+                        RTCDataChannelMessage(jsonEncode(['pong', data[1]])),
+                      )
+                      .catchError((_) {}),
+                );
+              }
             case 'rate':
               _requested = (data[1] as int).clamp(1, 60);
               unawaited(_pace());
@@ -484,6 +499,18 @@ class _HostCall {
       await peer.createAnswer(const {}),
     );
     if (closed) throw StateError('closed');
+    // Fetch negotiated encodings. Some native senders have none at addTrack.
+    try {
+      final senders = await peer.getSenders();
+      if (senders.length == 1) _sender = senders.single;
+      if (compact && Platform.isMacOS) {
+        final edge = await hostPlatform.invokeMethod<int>('captureEdge');
+        if (edge != null) _scale = max(1.0, edge / 1920);
+      }
+    } catch (_) {
+      // Keep native resolution on older hosts.
+    }
+    if (closed) throw StateError('closed');
     if (control) await hostPlatform.invokeMethod<void>('arm', monitor);
     if (closed) {
       _release();
@@ -504,7 +531,12 @@ class _HostCall {
       if (params.encodings?.isNotEmpty == true) {
         for (final e in params.encodings!) {
           e.maxFramerate = target;
-          e.maxBitrate = target <= 10 ? 2500000 : 18000000;
+          e.scaleResolutionDownBy = _scale;
+          e.maxBitrate = target <= 10
+              ? 2500000
+              : _scale > 1
+              ? 12000000
+              : 18000000;
         }
         if (await _sender!.setParameters(params)) _current = target;
       }

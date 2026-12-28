@@ -11,6 +11,7 @@ import 'hermes.dart';
 import 'peer_signal.dart';
 import 'peer_desktop.dart';
 import 'rfb.dart';
+import 'streaming.dart';
 import 'transfers.dart' show fileBridge, validRelativeName;
 
 class PeerStream extends DesktopStream {
@@ -30,6 +31,24 @@ class PeerStream extends DesktopStream {
   Timer? _timer;
   int _lastRate = 0, _bytes = 0, _frames = 0;
   bool _polling = false;
+  final _clock = Stopwatch()..start();
+  int _lastPing = -1;
+  void _reply(RTCDataChannelMessage m) {
+    if (m.isBinary || m.text.length > 80 || _lastPing < 0) return;
+    try {
+      final message = jsonDecode(m.text);
+      if (message is List &&
+          message.length == 2 &&
+          message.first == 'pong' &&
+          message.last == _lastPing) {
+        meter?.latency = max(1, _clock.elapsedMilliseconds - _lastPing);
+        _lastPing = -1;
+      }
+    } on FormatException {
+      // Ignore unknown messages from other host versions.
+    }
+  }
+
   void _send(List<dynamic> event) {
     final input = _input;
     if (input?.state != RTCDataChannelState.RTCDataChannelOpen ||
@@ -60,6 +79,8 @@ class PeerStream extends DesktopStream {
     _pace();
     if (_polling || !_visible) return;
     _polling = true;
+    _lastPing = _clock.elapsedMilliseconds;
+    _send(['ping', _lastPing]);
     try {
       for (final report in await _peer!.getStats()) {
         if (report.type != 'inbound-rtp') continue;
@@ -158,6 +179,7 @@ class PeerStream extends DesktopStream {
         'input',
         RTCDataChannelInit()..ordered = true,
       );
+      channel.onMessage = _reply;
       channel.onDataChannelState = (s) {
         if (s == RTCDataChannelState.RTCDataChannelOpen) _update();
         if (s == RTCDataChannelState.RTCDataChannelClosed) close();
@@ -170,6 +192,9 @@ class PeerStream extends DesktopStream {
       if (_done.isCompleted) return;
       final answer = await _signal.request('/connect', {
         'sdp': offer,
+        'compact':
+            (Platform.isIOS || Platform.isAndroid) &&
+            meter?.mode != StreamMode.quality,
       }, token: password);
       if (_done.isCompleted) return;
       _ticket = answer['session'] as String;
@@ -224,6 +249,7 @@ class PeerStream extends DesktopStream {
   @override
   void pointer(int x, int y, int buttons) {
     if (_enabled) {
+      meter?.input();
       _send([
         'pointer',
         (x / max(1, width - 1)).clamp(0.0, 1.0),
@@ -235,7 +261,9 @@ class PeerStream extends DesktopStream {
 
   @override
   void key(int keysym, bool down) {
-    if (_enabled) _send(['key', keysym, down]);
+    if (!_enabled) return;
+    meter?.input();
+    _send(['key', keysym, down]);
   }
 
   @override

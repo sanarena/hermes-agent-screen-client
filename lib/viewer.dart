@@ -501,6 +501,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   bool _grabbing = false;
   Future<void> peerPreview(PeerStream source) async {
     if (_grabbing ||
+        session.meter.interacting &&
+            _previewAge.isRunning &&
+            _previewAge.elapsed.inSeconds < 20 ||
         leaving ||
         !appActive && mobile ||
         widget.thumbnail == null && widget.libraryPreview == null) {
@@ -953,6 +956,12 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       ),
                     ),
             ),
+            if (peer != null && mobile && session.canSend)
+              IgnorePointer(
+                child: RepaintBoundary(
+                  child: CustomPaint(painter: TouchTargetPainter(pad)),
+                ),
+              ),
             if (peer == null &&
                 session.canSend &&
                 (mobile || zoomed || foreground))
@@ -1282,7 +1291,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                             padding: const EdgeInsets.all(4),
                             child: Text(
                               '${s.meter.paintedFps} fps · ${s.meter.fps} in · ${s.meter.kbps} kb/s'
-                              '${s.meter.latency > 0 ? " · ${s.meter.latency} ms" : ""} · $format'
+                              '${s.meter.latency > 0 ? " · ${s.meter.latency} ms${s.rfb is PeerStream ? " RTT" : ""}" : ""} · $format'
                               '${s.meter.cpuLimit < s.meter.requested ? " · CPU cap ${s.meter.limit} fps" : ""}',
                               style: const TextStyle(
                                 color: Colors.white,
