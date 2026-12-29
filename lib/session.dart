@@ -252,6 +252,12 @@ class Session {
 
   void foreground(bool value) {
     focus.focus(value);
+    if (device?.peer == true && _peerPending) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      if (value) _retryPeer();
+      return;
+    }
     if (!value) return;
     unawaited(_takeIfReady());
     if (!active && _retryTimer != null) {
@@ -306,6 +312,39 @@ class Session {
   }
 
   Timer? _retryTimer;
+  bool _peerPending = false;
+  String? _resumeId;
+
+  void _retryPeer() {
+    if (ended || !_peerPending || !_visible || !focus.focused) return;
+    _peerPending = false;
+    unawaited(_connect(automatic: false, recovering: true));
+  }
+
+  void _queuePeer() {
+    _peerPending = true;
+    failure = null;
+    state = 'Reconnecting…';
+    _changed();
+    if (!_visible || !focus.focused || ended) return;
+    const delays = [350, 800, 1600, 3200, 5000];
+    _retryTimer = Timer(Duration(milliseconds: delays[_retries]), () {
+      _retryTimer = null;
+      _retryPeer();
+    });
+  }
+
+  bool _transient(Object error) =>
+      error is SocketException ||
+      error is TimeoutException ||
+      error is WebSocketException ||
+      error is HttpException ||
+      error is Problem && [409, 502, 504].contains(error.code);
+
+  PeerStream createPeer(
+    void Function(Uint8List, int, int) render,
+    String? resumeId,
+  ) => PeerStream(device!, render, resumeId: resumeId);
   String state = 'Connecting…', viewer = '', display = '', profileKey = '';
   String? failure;
   bool active = false, control = false, ended = false, busy = false;
@@ -365,7 +404,7 @@ class Session {
     }
 
     final stream = rfb = device?.peer == true
-        ? PeerStream(device!, render)
+        ? createPeer(render, _resumeId)
         : device?.kind == DeviceKind.rdp
         ? RdpStream(device!, render, endpoint: _tunnel?.endpoint)
         : Rfb(
@@ -411,8 +450,20 @@ class Session {
     _retries = 0;
   }
 
-  Future<void> connect({bool start = false, bool automatic = true}) async {
+  Future<void> connect({bool start = false, bool automatic = true}) {
+    _resumeId = null;
+    if (device?.peer == true) _retries = 0;
+    _peerPending = false;
+    return _connect(start: start, automatic: automatic);
+  }
+
+  Future<void> _connect({
+    bool start = false,
+    required bool automatic,
+    bool recovering = false,
+  }) async {
     if (ended) return;
+    if (recovering) _retries++;
     _retryTimer?.cancel();
     _retryTimer = null;
     final serial = ++_serial;
@@ -421,7 +472,11 @@ class Session {
     if (automatic && !_manualRelease) _wantsControl = true;
     active = false;
     control = false;
-    state = start && device == null ? 'Starting screen…' : 'Connecting…';
+    state = recovering
+        ? 'Reconnecting…'
+        : start && device == null
+        ? 'Starting screen…'
+        : 'Connecting…';
     _changed();
     try {
       final direct = device;
@@ -540,8 +595,23 @@ class Session {
       });
     } catch (e) {
       if (!valid()) return;
+      final stream = rfb;
+      final interrupted = stream is PeerStream && stream.recoverable;
+      if (stream is PeerStream) {
+        _resumeId = stream.resumeId ?? _resumeId;
+        if (recovering && e is TimeoutException) stream.interrupt();
+      }
+      if (device != null) ++_serial;
       _disconnect();
       if (device != null) {
+        if (device!.peer &&
+            (recovering || interrupted) &&
+            _retries < 5 &&
+            _transient(e) &&
+            _resumeId != '') {
+          _queuePeer();
+          return;
+        }
         failure = e is TimeoutException
             ? 'The device took too long to respond.'
             : explain(e);
@@ -575,9 +645,15 @@ class Session {
       // Only a plugin-verified return may survive a display stream reconnect.
       _interruptedReturn = (viewer, profileKey, display, focus.pendingEpoch!);
     }
+    final previous = rfb;
     _disconnect();
     active = false;
     control = false;
+    if (previous is PeerStream && previous.recoverable) {
+      _resumeId = previous.resumeId;
+      _queuePeer();
+      return;
+    }
     if (device?.peer == true) {
       failure = 'The host ended the session. Check that hosting is still on.';
       _changed();

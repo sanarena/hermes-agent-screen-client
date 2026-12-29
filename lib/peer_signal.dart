@@ -150,6 +150,7 @@ class PeerSignal {
               : 'This pairing is no longer valid. Edit the card to pair again.',
         403 => 'The host did not allow this action.',
         409 => 'The host is busy or the destination already exists.',
+        410 => 'The host ended this session.',
         429 => 'Generate a new code on the host.',
         503 => 'Screen capture is unavailable. Check the display and capture permission on the host.',
         _ => 'The host could not complete this request.',
@@ -216,7 +217,7 @@ Future<String> localDescription(
   await gathered.future.timeout(const Duration(seconds: 3), onTimeout: () {});
   final sdp = (await peer.getLocalDescription())?.sdp;
   if (sdp == null || !sdp.contains('a=candidate:')) {
-    throw const Problem('No local WebRTC route. Check the LAN or VPN.');
+    throw const Problem('No local WebRTC route. Check the LAN or VPN.', 502);
   }
   return sdp;
 }

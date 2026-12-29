@@ -10,6 +10,7 @@ import 'clipboard_sync.dart';
 import 'direct.dart';
 import 'hermes.dart';
 import 'peer_signal.dart';
+import 'peer_recovery.dart';
 import 'relay.dart';
 import 'peer_desktop.dart';
 import 'rfb.dart';
@@ -35,7 +36,12 @@ class PeerCapabilities {
 }
 
 class PeerStream extends DesktopStream {
-  PeerStream(this.device, super.frame);
+  PeerStream(this.device, super.frame, {this.resumeId});
+  String? resumeId;
+  bool _interrupted = false, _hostEnded = false, _returning = false;
+  bool get recoverable =>
+      !_hostEnded && _interrupted && (resumeId?.isNotEmpty ?? _returning);
+  late final _health = PeerLiveness((id) => _send(['ping', id]), interrupt);
   final DirectDevice device;
   final renderer = RTCVideoRenderer();
   late final _signal = PeerSignal(device.address, device.fingerprint);
@@ -95,8 +101,6 @@ class PeerStream extends DesktopStream {
   Timer? _timer;
   int _lastRate = 0, _bytes = 0, _frames = 0;
   bool _polling = false;
-  final _clock = Stopwatch()..start();
-  int _lastPing = -1;
   void _reply(RTCDataChannelMessage m) {
     if (m.isBinary || m.text.length > 80) return;
     try {
@@ -108,13 +112,14 @@ class PeerStream extends DesktopStream {
           supportsSync &&
           _enabled) {
         onClipboardChange?.call(null);
-      } else if (message is List &&
-          message.length == 2 &&
-          _lastPing >= 0 &&
-          message.first == 'pong' &&
-          message.last == _lastPing) {
-        meter?.latency = max(1, _clock.elapsedMilliseconds - _lastPing);
-        _lastPing = -1;
+      } else if (message case ['pong', final id]) {
+        final ms = _health.pong(id);
+        if (ms != null) meter?.latency = max(1, ms);
+      } else if (message case ['ready']) {
+        _update();
+      } else if (message case ['ended']) {
+        _hostEnded = true;
+        close();
       }
     } on FormatException {
       // Ignore unknown messages from other host versions.
@@ -129,7 +134,7 @@ class PeerStream extends DesktopStream {
     }
     unawaited(
       input!.send(RTCDataChannelMessage(jsonEncode(event))).catchError((_) {
-        close();
+        interrupt();
       }),
     );
   }
@@ -150,10 +155,12 @@ class PeerStream extends DesktopStream {
 
   Future<void> _stats() async {
     _pace();
-    if (_polling || !_visible) return;
+    if (!_visible || _done.isCompleted) return;
+    if (_input?.state == RTCDataChannelState.RTCDataChannelOpen) {
+      _health.probe();
+    }
+    if (_polling) return;
     _polling = true;
-    _lastPing = _clock.elapsedMilliseconds;
-    _send(['ping', _lastPing]);
     try {
       for (final report in await _peer!.getStats()) {
         if (report.type != 'inbound-rtp') continue;
@@ -177,8 +184,13 @@ class PeerStream extends DesktopStream {
 
   @override
   set visible(bool value) {
+    if (_visible == value) return;
     _visible = value;
     _update();
+    _health.visibility(
+      value,
+      ready: _input?.state == RTCDataChannelState.RTCDataChannelOpen,
+    );
   }
 
   @override
@@ -187,12 +199,20 @@ class PeerStream extends DesktopStream {
     _update();
   }
 
+  void interrupt() {
+    if (_done.isCompleted) return;
+    _returning = _health.returning;
+    _interrupted = true;
+    close();
+  }
+
   @override
   void close() {
     if (_done.isCompleted) return;
-    _send(['close']);
-    _media?.close();
+    _send([_interrupted && resumeId != null ? 'interrupted' : 'close']);
+    _health.close();
     _done.complete();
+    _media?.close();
     _timer?.cancel();
     _signal.close();
   }
@@ -218,10 +238,15 @@ class PeerStream extends DesktopStream {
       final peer = _peer = await newPeer();
       if (_done.isCompleted) return;
       peer.onConnectionState = (s) {
-        if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-            s == RTCPeerConnectionState.RTCPeerConnectionStateClosed ||
-            s == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
-          close();
+        if (_done.isCompleted) return;
+        if (s == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+          _health.disconnected();
+        } else if (s ==
+            RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+          _update();
+        } else if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+            s == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+          interrupt();
         }
       };
       peer.onTrack = (event) {
@@ -255,8 +280,11 @@ class PeerStream extends DesktopStream {
       );
       channel.onMessage = _reply;
       channel.onDataChannelState = (s) {
-        if (s == RTCDataChannelState.RTCDataChannelOpen) _update();
-        if (s == RTCDataChannelState.RTCDataChannelClosed) close();
+        if (s == RTCDataChannelState.RTCDataChannelOpen) {
+          _update();
+          _health.probe();
+        }
+        if (s == RTCDataChannelState.RTCDataChannelClosed) interrupt();
       };
       // The plugin defaults to asking for audio even for a video-only session.
       final offer = await localDescription(
@@ -274,6 +302,7 @@ class PeerStream extends DesktopStream {
         }
       }
       final answer = await _signal.request('/connect', {
+        'resume': ?resumeId,
         'sdp': route == null ? offer : RelayMedia.withoutCandidates(offer),
         'compact':
             (Platform.isIOS || Platform.isAndroid) &&
@@ -281,10 +310,12 @@ class PeerStream extends DesktopStream {
       }, token: password);
       if (_done.isCompleted) return;
       _ticket = answer['session'] as String;
+      resumeId = answer['resume'] as String?;
+      _health.visibility(_visible);
       _host = PeerCapabilities(answer);
       var remote = answer['sdp'] as String;
       if (route != null) {
-        await _media!.join(route, answer['media'] as String, close);
+        await _media!.join(route, answer['media'] as String, interrupt);
         remote = _media!.remote(remote);
       }
       await peer.setRemoteDescription(RTCSessionDescription(remote, 'answer'));
@@ -295,6 +326,7 @@ class PeerStream extends DesktopStream {
       if (width == 0) {
         throw const Problem(
           'WebRTC disconnected before the first frame. Check your LAN or VPN.',
+          502,
         );
       }
     } finally {

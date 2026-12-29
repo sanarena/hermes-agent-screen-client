@@ -82,6 +82,12 @@ void main() {
     for (final path in ['/copy', '/paste', '/receive', '/send']) {
       await expectLater(signal.post(path, token: key), throwsA(isA<Problem>()));
     }
+    // The permanent pairing alone must not turn a stale return into a new call.
+    await expectLater(
+      signal.request('/connect', {'resume': 'expired'}, token: key),
+      throwsA(isA<Problem>().having((e) => e.code, 'status', 410)),
+    );
+    expect(host.connected, isNull);
     await host.revoke(host.devices.keys.single);
     expect(host.devices, isEmpty);
     await expectLater(

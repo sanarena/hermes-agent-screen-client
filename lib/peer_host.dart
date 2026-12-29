@@ -13,6 +13,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'hermes.dart';
 import 'library.dart';
 import 'peer_signal.dart';
+import 'peer_recovery.dart';
 import 'peer_desktop.dart';
 import 'processor.dart';
 import 'transfers.dart' show fileBridge, validRelativeName;
@@ -107,6 +108,7 @@ class PeerHost extends ChangeNotifier {
   }
 
   _HostCall? _call;
+  final _return = PeerReturn();
   String? code, notice;
   int _failures = 0;
   Timer? _expiry;
@@ -390,9 +392,14 @@ class PeerHost extends ChangeNotifier {
   }
 
   void disconnect([String? reason]) {
+    _return.clear();
+    _detach(reason, notify: true);
+  }
+
+  void _detach(String? reason, {bool notify = false}) {
     final call = _call;
     _call = null;
-    if (call != null) unawaited(call.close());
+    if (call != null) unawaited(call.close(notify: notify));
     notice = reason;
     _update();
   }
@@ -509,6 +516,13 @@ class PeerHost extends ChangeNotifier {
             jsonDecode(utf8.decode(await bounded(r, maxSignal))) as Json;
         if (!current() || !devices.containsKey(id)) return deny(401);
         if (_call != null) return deny(409);
+        final resume = data['resume'];
+        if (resume != null &&
+            (resume is! String ||
+                !_trusted.containsKey(id) ||
+                !_return.accepts(id, resume))) {
+          return deny(410);
+        }
         final sdp = data['sdp'] as String;
         if (!sdp.contains('m=video ') ||
             sdp.contains('m=audio ') ||
@@ -516,10 +530,23 @@ class PeerHost extends ChangeNotifier {
             !sdp.contains('m=application ')) {
           return deny(400);
         }
+        final marker = _trusted.containsKey(id)
+            ? (resume as String? ?? peerSecret())
+            : '';
+        _return.remember(id, marker);
         late final _HostCall call;
-        call = _HostCall(id, devices[id]!, _control, () {
-          if (_call == call) disconnect('Viewer disconnected.');
-        }, _update);
+        call = _HostCall(
+          id,
+          devices[id]!,
+          _control,
+          () {
+            if (_call == call) _detach('Viewer disconnected.');
+          },
+          () {
+            if (_call == call) disconnect('Viewer disconnected.');
+          },
+          _update,
+        );
         _once.remove(id);
         _call = call;
         notice = null;
@@ -541,6 +568,7 @@ class PeerHost extends ChangeNotifier {
               'sdp': relayed ? RelayMedia.withoutCandidates(answer) : answer,
               if (call.media != null) 'media': call.media!.key,
               'session': call.ticket,
+              'resume': marker,
               'control': call.control,
               'platform': Platform.operatingSystem,
               if (Platform.isAndroid) 'typing': _androidTyping,
@@ -590,9 +618,16 @@ class PeerHost extends ChangeNotifier {
 class _HostCall {
   final String id, name, ticket = peerSecret();
   final bool control;
-  final VoidCallback end, changed;
+  final VoidCallback end, finish, changed;
   bool streaming = false;
-  _HostCall(this.id, this.name, this.control, this.end, this.changed);
+  _HostCall(
+    this.id,
+    this.name,
+    this.control,
+    this.end,
+    this.finish,
+    this.changed,
+  );
   RelayMedia? media;
   RTCPeerConnection? _peer;
   RTCDataChannel? _input;
@@ -623,12 +658,20 @@ class _HostCall {
       throw StateError('closed');
     }
     _peer = peer;
+    bool interrupted = false;
     peer.onConnectionState = (state) {
       if (closed) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _deadline?.cancel();
+        if (interrupted) {
+          interrupted = false;
+          unawaited(
+            _input?.send(RTCDataChannelMessage('["ready"]')).catchError((_) {}),
+          );
+        }
       } else if (state ==
           RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        interrupted = true;
         _release();
         _deadline?.cancel();
         _deadline = Timer(const Duration(seconds: 6), end);
@@ -649,6 +692,8 @@ class _HostCall {
           final data = jsonDecode(m.text) as List;
           switch (data.first) {
             case 'close':
+              finish();
+            case 'interrupted':
               end();
             case 'ping':
               // Updating the visible sharing indicator also gives a static
@@ -748,7 +793,7 @@ class _HostCall {
     }
     if (phone == null) _capture = stream;
     final track = stream.getVideoTracks().single;
-    if (phone == null) track.onEnded = end;
+    if (phone == null) track.onEnded = finish;
     _sender = await peer.addTrack(track, stream);
     if (closed) throw StateError('closed');
     final answer = await localDescription(
@@ -847,9 +892,14 @@ class _HostCall {
     await stream.dispose();
   }
 
-  Future<void> close() async {
+  Future<void> close({bool notify = false}) async {
     if (closed) return;
     closed = true;
+    if (notify) {
+      unawaited(
+        _input?.send(RTCDataChannelMessage('["ended"]')).catchError((_) {}),
+      );
+    }
     media?.close();
     _deadline?.cancel();
     _throttle?.cancel();
