@@ -7,7 +7,7 @@ import re
 import sys
 
 # No client-provided command, container, display number, or listening port.
-if sys.argv[1:] not in ([], ["--clipboard"]) or sys.stdin.isatty():
+if sys.argv[1:] not in ([], ["--clipboard"], ["--control"]) or sys.stdin.isatty():
     sys.exit("Run this helper from ScreenRobin over SSH.")
 config = Path.home() / ".config/screenrobin/agent-zero"
 container = config.read_text().strip() if config.exists() else "agent-zero"
@@ -27,12 +27,56 @@ def active_display():
     args = Path('/proc', str(int(data['pids']['xvfb'])), 'cmdline').read_bytes().split(b'\0')
     if Path(os.fsdecode(args[0])).name != 'Xvfb' or display.encode() not in args:
         raise ValueError()
-    return display
+    return display, int(data['pids']['xvfb'])
 
 try:
-    desktop = active_display()
+    desktop, pid = active_display()
 except (OSError, KeyError, ValueError, TypeError):
     sys.exit('Open Desktop in Agent Zero first.')
+if sys.argv[1:] == ["--control"]:
+    import fcntl, secrets, select
+    # A separate SSH channel owns the lock, so Watch keeps the video stream.
+    # A crashed or suspended viewer cannot keep the agent waiting indefinitely.
+    def command():
+        line = bytearray()
+        while len(line) < 64 and select.select([0], [], [], 15)[0]:
+            byte = os.read(0, 1)
+            if not byte:
+                break
+            line.extend(byte)
+            if byte == b"\n":
+                return bytes(line)
+        return b""
+
+    request = command()
+    if not re.fullmatch(rb"(take|resume [a-f0-9]{32})\n", request):
+        sys.exit(1)
+    directory = Path("/a0/usr/plugins/_desktop/sessions")
+    fd = os.open(directory / ".screenrobin.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("busy", flush=True)
+        sys.exit(0)
+    identity = f"{desktop}/{pid}/".encode()
+    if request.startswith(b"resume ") and identity + request[7:-1] != os.read(fd, 128):
+        print("changed", flush=True)
+        sys.exit(0)
+    epoch = secrets.token_hex(16)
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.ftruncate(fd, 0)
+    os.write(fd, identity + epoch.encode())
+    hook = Path("/a0/usr/extensions/python/tool_execute_before/_95_screenrobin.py")
+    print("held" if hook.is_file() else "local", epoch, flush=True)
+    while (action := command()) == b"ping\n":
+        if active_display() != (desktop, pid):
+            sys.exit(1)
+        print("pong", flush=True)
+    os.close(fd)
+    if action == b"release\n":
+        print("released", flush=True)
+    sys.exit(0)
+
 if sys.argv[1:] == ["--clipboard"]:
     # x11vnc delays remote selection events at startup. Bridge changes only
     # during this period, without polling or reading the initial selection.

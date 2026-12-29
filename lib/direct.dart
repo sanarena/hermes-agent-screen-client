@@ -45,7 +45,7 @@ enum DeviceKind {
   ),
   agentZero(
     'Agent Zero',
-    'Open Desktop in Agent Zero. Connect to its Docker host over SSH. Install the ScreenRobin helper on that host and x11vnc in the container. See the Agent Zero setup guide in the README.',
+    'Open Desktop in Agent Zero. Connect to its Docker host over SSH. Install the ScreenRobin helper on that host and x11vnc in the container. Add the hand-back extension to pause desktop commands. See the Agent Zero setup guide in the README.',
   );
 
   const DeviceKind(this.label, this.guide);

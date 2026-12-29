@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'agent_zero_control.dart';
 import 'desktop_socket.dart';
 import 'openclaw.dart';
 import 'direct.dart';
@@ -100,21 +101,28 @@ class VncConnection {
   final void Function(List<int>) add;
   final void Function() destroy;
   final String? observerPassword;
+  final int? Function()? closeCode;
+  final AgentZeroControl? agentZero;
+  final OpenClaw? claw;
   final Future<void> Function(void Function(String))? earlyClipboard;
   VncConnection._(
     this.stream,
     this.add,
     this.destroy, {
     this.observerPassword,
+    this.closeCode,
+    this.agentZero,
+    this.claw,
     this.earlyClipboard,
   });
 
   static Future<VncConnection> open(
     DirectDevice device, {
     bool control = false,
+    OpenClaw? existingGateway,
   }) async {
     if (device.openclaw) {
-      final client = await OpenClaw.open(device);
+      final client = existingGateway ?? await OpenClaw.open(device);
       try {
         final observer = await client.observe(
           device.username,
@@ -132,6 +140,8 @@ class VncConnection {
           (data) => socket.add(Uint8List.fromList(data)),
           client.close,
           observerPassword: observer.password,
+          closeCode: () => socket.closeCode,
+          claw: client,
         );
       } catch (_) {
         client.close();
@@ -145,6 +155,7 @@ class VncConnection {
             .execute(r'$HOME/.local/bin/screenrobin-agent-zero')
             .timeout(_timeout);
         unawaited(session.stderr.drain<void>().catchError((_) {}));
+        final control = AgentZeroControl(client);
         final age = Stopwatch()..start();
         bool startedClipboard = false;
         Stream<Uint8List> frames() async* {
@@ -164,9 +175,11 @@ class VncConnection {
           frames(),
           (bytes) => session.write(Uint8List.fromList(bytes)),
           () {
+            control.close();
             session.close();
             client.close();
           },
+          agentZero: control,
           earlyClipboard: (receive) async {
             if (startedClipboard || age.elapsed.inSeconds >= 16) return;
             startedClipboard = true;

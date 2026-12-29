@@ -247,12 +247,16 @@ extension _Options on _ViewerState {
                                 '${phoneStream!.androidTyping ? "Type into an open field or use Paste to send text." : "Use the phone’s on-screen keyboard."}',
                     ),
                   ),
-                if (!widget.server.direct) ...[
+                if (session.agentHandoff) ...[
                   section(Icons.mouse_outlined, 'Session control'),
                   SwitchListTile(
                     title: const Text('Auto hand-back'),
-                    subtitle: const Text(
-                      'Return control to the agent when you switch away. Resume on focus if nobody else took over.',
+                    subtitle: Text(
+                      session.device?.openclaw == true
+                          ? 'Switch to Watch when away. Returning requests control from OpenClaw and can replace another viewer.'
+                          : session.localHandoff
+                          ? 'Switch to Watch when away and resume on return. Install the Agent Zero helper and extension to pause desktop commands.'
+                          : 'Return control to the agent when you switch away. Resume on focus if nobody else took over.',
                     ),
                     value: seconds > 0,
                     onChanged: (v) => delay(v ? 20 : 0),

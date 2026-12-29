@@ -156,7 +156,9 @@ The app connects to a saved direct device only when requested. Watch disables lo
 
 **Remember pairing** saves a device key and device token in secure storage. The original Gateway token stays out of the saved profile. To revoke access, remove the device in OpenClaw. To pair again, edit the card and enter a new Gateway token.
 
-Tested with OpenClaw 2026.12.23, Gateway protocol 4 and a managed Linux desktop. The picker also recognizes available node and worker desktops advertised by the Gateway. Use a managed or preauthenticated desktop, or configure the desktop password file in OpenClaw. Separate interactive desktop login prompts, desktop audio and browser-only sandboxes are outside this integration. Watch requests a read-only stream. Changing modes obtains a fresh stream from the Gateway.
+Tested with OpenClaw 2026.12.23, Gateway protocol 4 and a managed Linux desktop. The picker also recognizes available node and worker desktops advertised by the Gateway. Use a managed or preauthenticated desktop, or configure the desktop password file in OpenClaw. Separate interactive desktop login prompts, desktop audio and browser-only sandboxes are outside this integration. **Hand back** closes the control stream and opens a read-only observer on the same Gateway connection. **Take over** requests a fresh control stream. On a managed host, OpenClaw pauses agent computer input while an operator has control. Hand-back lets the agent send input again. It does not restart a task that already ended.
+
+**Shared OpenClaw desktops** — If the agent or another operator takes control from you, ScreenRobin reopens in Watch. The [Gateway observer API](https://github.com/openclaw/openclaw/blob/main/packages/gateway-protocol/src/schema/desktop.ts) has no conditional takeover when returning from Watch. Automatic return can displace an operator who connected while you were away. Turn off **Auto hand-back** on shared screens and use **Hand back** and **Take over** manually to avoid this.
 
 ## Connect with Agent Zero
 
@@ -171,9 +173,20 @@ ScreenRobin connects to the existing [Agent Zero Desktop](https://github.com/age
    ```
 
 2. Install `x11vnc` inside the Agent Zero container. For a Debian or Kali based image, run `docker exec -u root agent-zero sh -c 'apt-get update && apt-get install -y --no-install-recommends x11vnc'` or add that package to a derived image so it survives container replacement. The helper uses Python 3 on the host and in the container. The standard desktop image includes GTK 3 Python bindings for immediate text clipboard updates. Without these, remote clipboard changes can take about 15 seconds to start.
-3. Open **Desktop** in Agent Zero. In ScreenRobin choose **Add server → Agent Zero · Desktop over SSH**, enter the Docker host and SSH port, verify the host key and sign in with your SSH account. Keep the desktop running while connected. The helper checks the active desktop manifest and Xvfb process on each connection. Closing the viewer stops its bridge.
+3. For coordinated hand-back, install the user extension in the same container. Existing users should also update the SSH helper in step 1. Run these commands on the Docker host, substituting your container name.
 
-Both integrations use the in-app viewer, keyboard, touchpad, session switcher and cached previews. They support standard VNC text clipboard transfers. Agent Zero Watch disables local input. Both share the desktop with other users and agents. Only the Hermes integration coordinates an agent control lease.
+   ```sh
+   docker exec agent-zero mkdir -p /a0/usr/extensions/python/tool_execute_before
+   docker cp plugin/agent-zero/_95_screenrobin.py agent-zero:/a0/usr/extensions/python/tool_execute_before/
+   ```
+
+   The extension uses Agent Zero's `tool_execute_before` hook. If the running instance has cached its extension list, restart Agent Zero when idle. Keep `/a0/usr` persistent across upgrades or reinstall the extension after replacing the container.
+
+4. Open **Desktop** in Agent Zero. In ScreenRobin choose **Add server → Agent Zero · Desktop over SSH**, enter the Docker host and SSH port, verify the host key and sign in with your SSH account. Keep the desktop running while connected. The helper checks the active desktop manifest and Xvfb process on each connection. Closing the viewer stops its bridge.
+
+Both integrations use the in-app viewer, keyboard, touchpad, session switcher and cached previews. They support standard VNC text clipboard transfers. With the updated helper, one ScreenRobin viewer at a time holds control. If another viewer took control during your absence, automatic return stays in Watch even if they have since released it. Watch keeps the video stream open. The lock ends on hand-back or disconnect and expires after 15 seconds without a heartbeat.
+
+The Agent Zero extension queues new `code_execution_tool` calls containing common Linux Desktop commands such as `desktopctl.sh`, `xdotool` or `pyautogui` until hand-back. Other chats and unrelated commands continue. This coordination is advisory. Already running actions, opaque scripts, native Xpra viewers and other input paths can still interact with the display. Without the extension, the agent can continue sending desktop commands. Older SSH helpers support local Watch only.
 
 ## Connect with Hermes
 
@@ -214,7 +227,9 @@ You can reopen the guide from **Session options → Agent Screen setup** or **Wh
 
 Tap **Zoom or fit** to toggle zoom. Hold or right-click it to set a percentage or fit the whole screen. **Screen settings** also includes zoom controls and a touchpad guide on phones. Android Back dismisses the keyboard or restores hidden controls first, then returns to the library while keeping the session open. Use **×** to disconnect.
 
-Use **Screen settings** in a viewer to change the auto hand-back delay from 5 to 120 seconds or turn it off for that server and profile. The countdown starts on loss of focus. Return during the grace period to keep control. Return later and the client immediately asks to resume if the same screen is still available and the lease has stayed with the agent. Selecting a thumbnail respects a manual hand-back. Choosing Connect or Return in the library explicitly asks for control, even if a Watch window is already open. Another viewer taking control cancels automatic return. When the plugin is unavailable, the client checks the screen and ownership again before asking the gateway to resume. On iPhone, switching apps requests background time. iOS can shorten the delay or suspend the app. Check the indicator when you return.
+For Hermes, OpenClaw and Agent Zero, **Screen settings → Auto hand-back** is enabled by default. Change the 20-second delay to 5–120 seconds or turn it off per screen. Switching windows, tabs or apps starts the countdown. Return during the grace period to keep control. Return later and ScreenRobin immediately requests control again. Starting in Watch or manually handing back cancels automatic return. Choosing Connect or Return in the library explicitly asks for control, even if a Watch window is already open.
+
+Hermes checks that the same agent still holds the lease. Without the plugin, ScreenRobin checks ownership again before asking the gateway to resume. See the [OpenClaw](#connect-with-openclaw) and [Agent Zero](#connect-with-agent-zero) sections for their ownership rules. On iPhone, switching apps requests background time. iOS can shorten the delay or suspend the app. Check the indicator when you return.
 
 - The switcher marks control in green, away in amber, another human in orange and offline in red. Use **Hand back all screens** in Session options or Screen settings to stop controlling every window and cancel pending returns.
 - On launch, **Reopen screens in Watch** restores connections for previously open, running screens after sign-in. Mac remembers window positions. Disable restoration in the library’s **Session options** menu. A dropped connection retries with a bounded delay. An interrupted display stream can keep a pending plugin return when the same gateway, viewer, display and ownership epoch are confirmed. A new gateway session cancels the return.

@@ -44,6 +44,9 @@ class Session {
   bool get viewOnly => active && rfb is PeerStream
       ? !(rfb as PeerStream).allowControl
       : device?.kind.viewOnly ?? false;
+  bool get agentHandoff => device == null || device!.agentDesktop;
+  bool get switchingObserver => !active && _directSocket?.claw != null;
+  bool get localHandoff => _directSocket?.agentZero?.coordinated == false;
   bool _directControl = false;
   bool _observerControl = false;
 
@@ -126,6 +129,10 @@ class Session {
   (String, String, String, int)? _interruptedReturn;
   Future<int?> _away() async {
     if (!canSend) return null;
+    if (device?.agentDesktop == true) {
+      await _setDirect(false);
+      return active && !ended && !control && !other ? _serial : null;
+    }
     final serial = _serial;
     final previous = _epoch;
     bool valid() => serial == _serial && !ended;
@@ -170,6 +177,20 @@ class Session {
   Future<void>? _resuming;
   Future<void> _resume(int epoch) => _resuming = _reclaim(epoch);
   Future<void> _reclaim(int epoch) async {
+    if (device?.agentDesktop == true) {
+      if (epoch == _serial &&
+          active &&
+          !ended &&
+          !control &&
+          !other &&
+          !busy &&
+          !_manualRelease &&
+          focus.focused &&
+          focus.seconds > 0) {
+        await _setDirect(true, resume: true);
+      }
+      return;
+    }
     final serial = _serial;
     bool valid() => serial == _serial && !ended && active;
     bool eligible() =>
@@ -444,7 +465,14 @@ class Session {
           })
           .whenComplete(() {
             if (valid() && active) {
-              unawaited(_lost(serial, evicted: _ws?.closeCode == 4000));
+              unawaited(
+                _lost(
+                  serial,
+                  evicted:
+                      _ws?.closeCode == 4000 ||
+                      _directSocket?.closeCode?.call() == 4000,
+                ),
+              );
             }
           }),
     );
@@ -466,6 +494,7 @@ class Session {
     bool start = false,
     required bool automatic,
     bool recovering = false,
+    bool returningControl = false,
   }) async {
     if (ended) return;
     if (recovering) _retries++;
@@ -502,7 +531,11 @@ class Session {
           await _receive(serial);
         } else {
           final take = !_manualRelease && (_wantsControl || _directControl);
-          final socket = await VncConnection.open(direct, control: take);
+          final socket = await VncConnection.open(
+            direct,
+            control: take,
+            existingGateway: _directSocket?.claw,
+          );
           if (!valid()) {
             socket.destroy();
             return;
@@ -513,9 +546,21 @@ class Session {
           await _receive(serial, socket.stream, socket.add);
         }
         if (!valid()) return;
-        await setControl(
-          !viewOnly && !_manualRelease && (_wantsControl || _directControl),
-        );
+        if (returningControl &&
+            !_manualRelease &&
+            !_wantsControl &&
+            (!focus.focused || focus.seconds == 0)) {
+          // A quick switch away or a settings change overtook the response.
+          await _setDirect(false);
+          if (!ended && active && !control && !_manualRelease) {
+            focus.deferReturn(_serial);
+          }
+          return;
+        }
+        final take =
+            !viewOnly && !_manualRelease && (_wantsControl || _directControl);
+        _wantsControl = false;
+        await _setDirect(take);
         return;
       }
       final rpc = await gateway();
@@ -645,7 +690,9 @@ class Session {
   Future<void> _lost(int serial, {bool evicted = false}) async {
     if (ended || serial != _serial) return;
     final next = ++_serial;
-    if (evicted) {
+    if (evicted || device?.agentDesktop == true) {
+      // A new connection cannot prove who has had control in the meantime.
+      _directControl = false;
       _wantsControl = false;
       _interruptedReturn = null;
     } else if (active && focus.waiting && !_gatewayReturn) {
@@ -690,18 +737,22 @@ class Session {
     );
   }
 
-  void _disconnect() {
+  void _disconnect({bool switchingObserver = false}) {
     _retryTimer?.cancel();
     _retryTimer = null;
-    focus.cancel();
+    if (!switchingObserver) focus.cancel();
     focus.ownership(false);
     _checking = false;
     busy = false;
     _timer?.cancel();
     _rpc?.losses.remove(this);
     _rpc?.events.remove(this);
-    _directSocket?.destroy();
-    _directSocket = null;
+    if (switchingObserver) {
+      _directSocket!.claw!.stopObserving();
+    } else {
+      _directSocket?.destroy();
+      _directSocket = null;
+    }
     unawaited(_tunnel?.close());
     _tunnel = null;
     _ws?.close();
@@ -710,35 +761,83 @@ class Session {
     onCursor?.call(null);
   }
 
+  // Automatic mode changes must preserve FocusPolicy's pending return.
+  // Manual changes always invalidate it via setControl.
+  Future<void> _setDirect(bool take, {bool resume = false}) async {
+    if (device!.openclaw && take != _observerControl) {
+      // Only a new Gateway observer can change the server-side input grant.
+      _directControl = take;
+      ++_serial;
+      _disconnect(switchingObserver: true);
+      await _connect(automatic: false, returningControl: resume);
+      return;
+    }
+    final lease = _directSocket?.agentZero;
+    if (lease != null && take != control) {
+      final serial = _serial;
+      bool valid() => !ended && serial == _serial;
+      busy = true;
+      _changed();
+      lease.onLost = () {
+        if (!valid()) return;
+        _wantsControl = false;
+        focus.cancel();
+        notice = 'Agent Zero control ended. Take over to reconnect.';
+        _applyDirect(false);
+      };
+      try {
+        if (take) {
+          final granted = await lease.take(resume: resume);
+          if (!valid()) return;
+          if (!granted) {
+            notice = 'Another viewer took control. Staying in Watch.';
+            take = false;
+          } else if (_manualRelease ||
+              (resume && (!focus.focused || focus.seconds == 0))) {
+            await lease.release();
+            take = false;
+            if (valid() && !_manualRelease && resume) focus.deferReturn(serial);
+          } else if (lease.coordinated == false && !resume) {
+            notice = 'Local control only. Install the Agent Zero hand-back extension to pause desktop commands.';
+          }
+        } else {
+          await lease.release();
+        }
+      } catch (_) {
+        if (!valid()) return;
+        take = false;
+        focus.cancel();
+        notice = 'Could not confirm Agent Zero control. Check the SSH helper.';
+      }
+      if (!valid()) return;
+      busy = false;
+    }
+    _applyDirect(take);
+    if (_wantsControl) unawaited(_takeIfReady());
+  }
+
+  void _applyDirect(bool take) {
+    control = _directControl = take && !viewOnly;
+    if (device!.agentDesktop) focus.ownership(control);
+    rfb?.localPointer(control);
+    final stream = rfb;
+    if (control && stream != null) {
+      unawaited(
+        _directSocket?.earlyClipboard?.call((text) {
+          if (!canSend || !identical(stream, rfb)) return;
+          (stream.onClipboard ?? stream.onClipboardChange)?.call(text);
+        }),
+      );
+    }
+    _changed();
+  }
+
   Future<void> setControl(bool take) async {
     _manualRelease = false;
     focus.cancel();
     _wantsControl = false;
     if (busy || ended || !active) return;
-    if (device != null) {
-      // OpenClaw enforces Watch on the Gateway. A local toggle cannot
-      // upgrade a read-only observer, or revoke a control ticket.
-      if (device!.openclaw && take != _observerControl) {
-        _directControl = take;
-        ++_serial;
-        _disconnect();
-        await connect(automatic: take);
-        return;
-      }
-      control = _directControl = take && !viewOnly;
-      rfb?.localPointer(control);
-      final stream = rfb;
-      if (control && stream != null) {
-        unawaited(
-          _directSocket?.earlyClipboard?.call((text) {
-            if (!canSend || !identical(stream, rfb)) return;
-            (stream.onClipboard ?? stream.onClipboardChange)?.call(text);
-          }),
-        );
-      }
-      _changed();
-      return;
-    }
+    if (device != null) return _setDirect(take);
     busy = true;
     _changed();
     final serial = _serial;

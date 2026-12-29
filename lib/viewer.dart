@@ -313,7 +313,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   Future<void> backgroundGrace() async {
     if (!Platform.isIOS ||
-        widget.server.direct ||
+        !session.agentHandoff ||
         !session.control ||
         session.focus.seconds == 0) {
       return;
@@ -1101,7 +1101,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     final leaseIcon = s.control
         ? Icons.mouse_outlined
         : Icons.visibility_outlined;
-    final leaseLabel = widget.server.direct
+    final leaseLabel = !s.agentHandoff
         ? (s.control ? 'Watch only' : 'Control')
         : s.control
         ? 'Hand back'
@@ -1279,7 +1279,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                         ),
                       ),
                     Expanded(
-                      child: !s.active || leaving
+                      child: (!s.active && !s.switchingObserver) || leaving
                           ? Center(
                               child: SingleChildScrollView(
                                 padding: const EdgeInsets.all(24),
@@ -1374,7 +1374,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                               child: ValueListenableBuilder(
                                 valueListenable: image,
                                 builder: (_, img, child) =>
-                                    img == null || img.owner != s.rfb
+                                    img == null ||
+                                        (img.owner != s.rfb && s.device?.openclaw != true)
                                     ? const SizedBox()
                                     : surface(img),
                               ),

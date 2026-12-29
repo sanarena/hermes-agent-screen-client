@@ -50,7 +50,7 @@ class ClawIdentity {
       'client': {
         'id': 'gateway-client',
         'displayName': 'ScreenRobin',
-        'version': '2.1.0',
+        'version': '2.1.1',
         'platform': platform,
         'mode': 'ui',
       },
@@ -354,6 +354,13 @@ class OpenClaw {
     }
   }
 
+  // A mode change needs a fresh observer, but the paired RPC connection
+  // and any SSH tunnel can stay warm for the lifetime of the viewer.
+  void stopObserving() {
+    unawaited(_stream?.close());
+    _stream = null;
+  }
+
   void close() {
     if (_closed) return;
     _closed = true;
@@ -365,7 +372,7 @@ class OpenClaw {
       if (!p.isCompleted) p.completeError(failure);
     }
     unawaited(_rpc.close());
-    unawaited(_stream?.close());
+    stopObserving();
     unawaited(_tunnel?.close());
   }
 }
