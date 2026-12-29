@@ -24,16 +24,18 @@ enum AndroidNavigation { back, home, recent }
 /// The original Mac host omitted the platform field.
 class PeerCapabilities {
   final bool mac, android, ios, control;
-  final bool _typing, _sync, _cursor;
+  final bool _typing, _sync, _cursor, _touchDrag;
   PeerCapabilities(Json answer)
     : mac = answer['platform'] == null || answer['platform'] == 'macos',
       android = answer['platform'] == 'android',
       ios = answer['platform'] == 'ios',
       control = answer['platform'] != 'ios' && answer['control'] == true,
       _cursor = answer['cursorShape'] == 1,
+      _touchDrag = answer['touchDrag'] == true,
       _sync = answer['clipboardSync'] == true,
       _typing = answer['typing'] == true;
   bool get separateCursor => mac && control && _cursor;
+  bool get touchDrag => mac && control && _touchDrag;
   bool get clipboardSync => control && !ios && !android && _sync;
   bool get androidTyping => android && control && _typing;
 }
@@ -376,11 +378,11 @@ class PeerStream extends DesktopStream {
   }
 
   @override
-  void pointer(int x, int y, int buttons) {
+  void pointer(int x, int y, int buttons, {bool dragging = false}) {
     if (_enabled) {
       meter?.input();
       _send([
-        'pointer',
+        dragging && _host.touchDrag ? 'drag' : 'pointer',
         (x / max(1, width - 1)).clamp(0.0, 1.0),
         (y / max(1, height - 1)).clamp(0.0, 1.0),
         buttons,

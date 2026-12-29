@@ -871,7 +871,7 @@ final class MacScreenHost {
       switch call.method {
       case "input":
         if let a = call.arguments as? [Any], let op = a.first as? String {
-          if op == "pointer", a.count == 4, let x = a[1] as? Double, let y = a[2] as? Double,
+          if (op == "pointer" || op == "drag"), a.count == 4, let x = a[1] as? Double, let y = a[2] as? Double,
             let b = a[3] as? Int, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y),
             (0...127).contains(b)
           {
@@ -879,7 +879,8 @@ final class MacScreenHost {
             let frame = CGDisplayBounds(CGMainDisplayID())
             pointer(
               CGPoint(
-                x: frame.minX + x * (frame.width - 1), y: frame.minY + y * (frame.height - 1)), b)
+                x: frame.minX + x * (frame.width - 1), y: frame.minY + y * (frame.height - 1)), b,
+              dragging: op == "drag")
           } else if op == "key", a.count == 3, let code = a[1] as? Int, let down = a[2] as? Bool {
             key(code, down)
           }
@@ -962,7 +963,7 @@ final class MacScreenHost {
     }
     return f
   }
-  private func pointer(_ position: CGPoint, _ mask: Int) {
+  private func pointer(_ position: CGPoint, _ mask: Int, dragging: Bool = false) {
     let specs: [(Int, CGMouseButton, CGEventType, CGEventType, CGEventType)] = [
       (1, .left, .leftMouseDown, .leftMouseUp, .leftMouseDragged),
       (4, .right, .rightMouseDown, .rightMouseUp, .rightMouseDragged),
@@ -973,6 +974,10 @@ final class MacScreenHost {
         mouseEventSource: nil, mouseType: type, mouseCursorPosition: position, mouseButton: button)
       e?.flags = flags
       if count > 0 { e?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
+      if type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged {
+        e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(position.x.rounded() - last.x.rounded()))
+        e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(position.y.rounded() - last.y.rounded()))
+      }
       e?.post(tap: .cghidEventTap)
     }
     if position != last {
@@ -987,12 +992,14 @@ final class MacScreenHost {
       if mask & bit != 0 {
         let now = ProcessInfo.processInfo.systemUptime
         var n = 1
-        if let prior = previousClick, prior.0 == bit, now - prior.2 < NSEvent.doubleClickInterval,
+        // AppKit treats a second title-bar click as zoom/minimize, even if
+        // a drag follows it. A trackpad drag starts its own press instead.
+        if !dragging, let prior = previousClick, prior.0 == bit, now - prior.2 < NSEvent.doubleClickInterval,
           hypot(position.x - prior.1.x, position.y - prior.1.y) < 5
         {
           n = min(3, prior.3 + 1)
         }
-        previousClick = (bit, position, now, n)
+        previousClick = dragging ? nil : (bit, position, now, n)
         post(down, button, n)
       } else {
         post(up, button, previousClick?.3 ?? 1)

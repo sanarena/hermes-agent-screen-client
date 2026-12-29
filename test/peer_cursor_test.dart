@@ -30,7 +30,12 @@ class PhoneProbe extends PeerStream {
   }
   final moves = <(int, int, int)>[];
   @override
-  void pointer(int x, int y, int buttons) => moves.add((x, y, buttons));
+  void pointer(int x, int y, int buttons, {bool dragging = false}) {
+    moves.add((x, y, buttons));
+    if (dragging) drags.add((x, y, buttons));
+  }
+
+  final drags = <(int, int, int)>[];
 }
 
 void main() {
@@ -86,6 +91,18 @@ void main() {
       }
     },
   );
+  test('Touch drag events are opt-in for Mac hosts with control', () {
+    final mac = {'platform': 'macos', 'control': true, 'touchDrag': true};
+    expect(PeerCapabilities(mac).touchDrag, isTrue);
+    for (final flags in [
+      {'control': false},
+      {'touchDrag': null},
+      {'platform': 'linux'},
+      {'platform': 'android'},
+    ]) {
+      expect(PeerCapabilities({...mac, ...flags}).touchDrag, isFalse);
+    }
+  });
   for (final separate in [false, true]) {
     testWidgets(
       'Simulated iPhone viewer WebRTC movement, separate cursor = $separate',
@@ -161,6 +178,36 @@ void main() {
           expect(pixels, 0);
         }
         await gesture.up();
+        // An ordinary double tap remains two clicks. With movement on
+        // the second contact, the held button is explicitly a drag.
+        const touch = Offset(145, 410);
+        Future<void> tapAt(int ms) async {
+          final g = await t.createGesture();
+          await g.down(touch, timeStamp: Duration(milliseconds: ms));
+          await g.up(timeStamp: Duration(milliseconds: ms + 40));
+        }
+
+        peer.moves.clear();
+        await tapAt(1000);
+        await tapAt(1160);
+        expect(peer.drags, isEmpty);
+        expect(peer.moves.where((e) => e.$3 == 1), hasLength(2));
+        await tapAt(1850);
+        final second = await t.createGesture();
+        await second.down(touch, timeStamp: const Duration(milliseconds: 2010));
+        await second.moveBy(
+          const Offset(15, 9),
+          timeStamp: const Duration(milliseconds: 2040),
+        );
+        await second.moveBy(
+          const Offset(9, 8),
+          timeStamp: const Duration(milliseconds: 2045),
+        );
+        await second.up(timeStamp: const Duration(milliseconds: 2050));
+        expect(peer.drags.length, greaterThanOrEqualTo(2));
+        expect(peer.drags.every((event) => event.$3 == 1), isTrue);
+        expect(peer.drags.first.$1, lessThan(peer.drags.last.$1));
+        expect(peer.moves.last, (peer.drags.last.$1, peer.drags.last.$2, 0));
         await t.pumpWidget(const SizedBox());
         await t.pumpAndSettle();
         debugDefaultTargetPlatformOverride = null;

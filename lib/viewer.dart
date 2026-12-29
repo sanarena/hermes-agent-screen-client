@@ -383,7 +383,13 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     pad =
         Trackpad(
             (x, y, mask) {
-              if (session.canSend) session.rfb!.pointer(x, y, mask);
+              if (!session.canSend) return;
+              final stream = session.rfb!;
+              if (stream is PeerStream && pad.dragging) {
+                stream.pointer(x, y, mask, dragging: true);
+              } else {
+                stream.pointer(x, y, mask);
+              }
             },
             () {
               if (!ticker.isActive) ticker.start();

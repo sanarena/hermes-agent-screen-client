@@ -51,10 +51,10 @@ class Trackpad extends ChangeNotifier {
   bool paintMouse = false;
   bool _sentAhead = false;
   void _leadMotion() {
-    if (!eagerMotion || !_queued || _sentAhead || buttons != 0) return;
+    if (!eagerMotion || !_queued || _sentAhead) return;
     if (pointer.dx.round() == _lastX && pointer.dy.round() == _lastY) return;
     _sentAhead = true;
-    _emit(0);
+    _emit(buttons);
   }
 
   bool enabled = false, showPointer = false, dragLock = false;
@@ -62,6 +62,7 @@ class Trackpad extends ChangeNotifier {
   int _lastX = -1, _lastY = -1;
   final _fingers = <int, Offset>{};
   final _moved = <int>{};
+  bool get dragging => _mode == _Mode.drag && buttons != 0;
   bool get touching => _fingers.isNotEmpty && showPointer;
   _Mode _mode = _Mode.tap;
   Timer? _hold;
@@ -304,6 +305,12 @@ class Trackpad extends ChangeNotifier {
       _button(0);
       if (_peak == 1) _lastTap = time;
     } else if (_mode == _Mode.drag) {
+      // A quick lift may precede the next display tick. Send the final
+      // position with the button still down before dropping the item.
+      if (_queued &&
+          (pointer.dx.round() != _lastX || pointer.dy.round() != _lastY)) {
+        _emit(buttons);
+      }
       _button(0);
     } else if (_mode == _Mode.scroll &&
         (time - _lastTime).inMilliseconds < 155 &&

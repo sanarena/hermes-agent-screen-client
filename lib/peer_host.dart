@@ -578,6 +578,7 @@ class PeerHost extends ChangeNotifier {
               'resume': marker,
               'control': call.control,
               if (call.pointerStream != null) 'cursorShape': 1,
+              if (Platform.isMacOS && call.control) 'touchDrag': true,
               'platform': Platform.operatingSystem,
               if (Platform.isAndroid) 'typing': _androidTyping,
               if (!phoneHost && call.control) 'clipboardSync': true,
@@ -751,6 +752,7 @@ class _HostCall {
                 _release();
               }
             case 'navigate' || 'text' when Platform.isAndroid:
+            case 'drag' when Platform.isMacOS:
             case 'pointer' || 'key':
               if (active && !_choosing) {
                 unawaited(

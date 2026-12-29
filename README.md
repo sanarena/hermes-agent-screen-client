@@ -212,7 +212,7 @@ The library shows a time-stamped snapshot for each visible running screen. Selec
 | Left click or double click | Tap once or twice. |
 | Right click | Tap with two fingers at once. |
 | Scroll vertically or horizontally | Slide two fingers together. Touch again to stop momentum. |
-| Select or drag | Hold and move, or tap then drag. The hand button also turns on drag mode. |
+| Select or drag | Place the pointer over the item or title bar. Tap once, then keep your finger down on the second tap and slide. Lift to drop. You can also hold and move, or turn on drag mode with the hand button. |
 | Zoom | Pinch or spread. The view tracks the cursor and stops at the desktop edges. Tap the zoom button to fit again. |
 | Type | Tap Keyboard to type directly. Composing text stays local until committed. Tap the grid above the keyboard for more keys. Use Send text for a longer passage. |
 | Full screen | Tap the expand icon. Use the floating button to restore controls. |
