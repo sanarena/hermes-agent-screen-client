@@ -90,29 +90,82 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
   private var acceptsSftp = false
   private var latestDrag: NSEvent?
 
+  private struct Export {
+    let id: Int
+    let items: [[String: Any]]
+  }
+  private var pendingExport: Export?
+  private var exporting: Int?
+
   override func sendEvent(_ event: NSEvent) {
     if acceptsSftp {
-      if event.type == .leftMouseDragged { latestDrag = event }
-      if event.type == .leftMouseUp || event.type == .leftMouseDown { latestDrag = nil }
+      if event.type == .leftMouseDown || event.type == .leftMouseUp {
+        latestDrag = nil
+        discardPendingExport()
+      } else if event.type == .leftMouseDragged {
+        latestDrag = event
+      }
     }
     super.sendEvent(event)
+    if event.type == .leftMouseDragged { exportIfOutside() }
+  }
+
+  private func discardPendingExport() {
+    if let batch = pendingExport {
+      sftpDrops.invokeMethod("cancelPromise", arguments: batch.id)
+      pendingExport = nil
+    }
   }
 
   private func promise(_ value: Any?) -> Bool {
-    guard acceptsSftp, let view = contentView, let event = latestDrag,
-      let args = value as? [String: Any], let name = args["name"] as? String,
-      !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":"),
-      let id = args["id"] as? Int, let folder = args["directory"] as? Bool
+    guard acceptsSftp, latestDrag != nil, let args = value as? [String: Any],
+      let id = args["id"] as? Int, let items = args["items"] as? [[String: Any]],
+      !items.isEmpty, items.allSatisfy({ item in
+        guard let name = item["name"] as? String, item["directory"] is Bool else { return false }
+        return !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
+      })
     else { return false }
-    latestDrag = nil
-    let promise = NSFilePromiseProvider(fileType: folder ? "public.folder" : "public.data", delegate: self)
-    promise.userInfo = ["name": name, "id": id]
-    let item = NSDraggingItem(pasteboardWriter: promise)
-    let icon = NSImage(named: folder ? NSImage.folderName : NSImage.multipleDocumentsName)
-    let pos = view.convert(event.locationInWindow, from: nil)
-    item.setDraggingFrame(NSRect(x: pos.x-18, y: pos.y-18, width: 36, height: 36), contents: icon)
-    view.beginDraggingSession(with: [item], event: event, source: self)
+    pendingExport = Export(id: id, items: items)
+    // The first drag event may already have crossed the window edge.
+    exportIfOutside()
     return true
+  }
+
+  private func exportIfOutside() {
+    guard let batch = pendingExport, let event = latestDrag, let view = contentView else { return }
+    let pos = view.convert(event.locationInWindow, from: nil)
+    guard !view.bounds.contains(pos) else { return }
+    pendingExport = nil
+    latestDrag = nil
+    exporting = batch.id
+    // AppKit takes over tracking, so Flutter won't get the real mouse-up.
+    // End the internal drag outside all Flutter targets before handing it off.
+    if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: event.locationInWindow,
+      modifierFlags: event.modifierFlags, timestamp: event.timestamp, windowNumber: windowNumber,
+      context: nil, eventNumber: event.eventNumber, clickCount: 1, pressure: 0) {
+      super.sendEvent(up)
+    }
+    let items = batch.items.enumerated().map { index, info -> NSDraggingItem in
+      let folder = info["directory"] as? Bool == true
+      let provider = NSFilePromiseProvider(fileType: folder ? "public.folder" : "public.data", delegate: self)
+      provider.userInfo = ["name": info["name"]!, "id": batch.id, "index": index, "folder": folder]
+      let item = NSDraggingItem(pasteboardWriter: provider)
+      let icon = NSImage(named: folder ? NSImage.folderName : NSImage.multipleDocumentsName)
+      let offset = CGFloat(min(index, 3)) * 4
+      item.setDraggingFrame(NSRect(x: pos.x - 18 + offset, y: pos.y - 18 + offset,
+                                   width: 36, height: 36), contents: icon)
+      return item
+    }
+    let session = view.beginDraggingSession(with: items, event: event, source: self)
+    session.draggingFormation = .pile
+  }
+
+  func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint,
+                       operation: NSDragOperation) {
+    if let id = exporting, operation.isEmpty {
+      sftpDrops.invokeMethod("cancelPromise", arguments: id)
+    }
+    exporting = nil
   }
 
   func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -127,11 +180,43 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
                            completionHandler: @escaping (Error?) -> Void) {
     // AppKit supplies the destination only after a drop, including any
     // conflict-free filename Finder has chosen. Never download on hover.
-    guard let id = (provider.userInfo as? [String: Any])?["id"] as? Int, url.isFileURL else {
+    guard let info = provider.userInfo as? [String: Any], let id = info["id"] as? Int,
+      let index = info["index"] as? Int, url.isFileURL else {
       completionHandler(CocoaError(.fileWriteUnknown)); return
     }
-    sftpDrops.invokeMethod("writePromise", arguments: ["id": id, "path": url.path]) { value in
-      completionHandler((value as? Bool) == true ? nil : CocoaError(.fileWriteUnknown))
+    // Finder grants sandbox access to the promised URL, not its siblings.
+    // Stage directories privately so recursive downloads can use a temporary
+    // sibling and commit without replacing an existing Finder item.
+    let files = FileManager.default
+    let stage: URL?
+    let output: URL
+    if info["folder"] as? Bool == true {
+      let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+      do {
+        try files.createDirectory(at: temp, withIntermediateDirectories: false)
+      } catch {
+        completionHandler(error)
+        return
+      }
+      stage = temp
+      output = temp.appendingPathComponent(url.lastPathComponent, isDirectory: false)
+    } else {
+      stage = nil
+      output = url
+    }
+    sftpDrops.invokeMethod("writePromise", arguments: ["id": id, "index": index, "path": output.path]) { value in
+      defer { if let stage { try? files.removeItem(at: stage) } }
+      guard value as? Bool == true else {
+        completionHandler(CocoaError(.fileWriteUnknown))
+        return
+      }
+      do {
+        if stage != nil { try files.moveItem(at: output, to: url) }
+        completionHandler(nil)
+      } catch {
+        self.sftpDrops.invokeMethod("exportFailed", arguments: id)
+        completionHandler(error)
+      }
     }
   }
 
@@ -298,6 +383,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
       case "enabled":
         self.acceptsSftp = call.arguments as? Bool ?? false
         self.latestDrag = nil
+        self.discardPendingExport()
         result(nil)
       case "promise": result(self.promise(call.arguments))
       default: result(FlutterMethodNotImplemented)

@@ -106,8 +106,8 @@ extension _Finder on _SftpBrowserState {
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onSecondaryTapUp: (d) => menu(null, d.globalPosition),
-                    onLongPress: () => menu(null, null),
-                    child: files(width, compact),
+                    onLongPress: stagedFiles ? () => menu(null, null) : null,
+                    child: selectionArea(files(width, compact)),
                   ),
                 ),
                 if (draggingItems && bounds.maxHeight > 170)
@@ -704,8 +704,15 @@ extension _Finder on _SftpBrowserState {
                 ),
               ),
             ),
+          ],
+          if (note.isEmpty || (selected.isNotEmpty && !selecting)) ...[
             const SizedBox(width: 12),
-            Text('$count ${count == 1 ? 'item' : 'items'}', style: _subtle),
+            Text(
+              selected.isNotEmpty && !selecting
+                  ? '${selected.length} selected'
+                  : '$count ${count == 1 ? 'item' : 'items'}',
+              style: _subtle,
+            ),
           ],
         ],
       ),
@@ -763,6 +770,11 @@ extension _Finder on _SftpBrowserState {
       order,
       ascending,
     ));
+    // Share one immutable snapshot across all selected desktop rows.
+    late final group = _Selection(
+      path,
+      selected.values.toList(growable: false),
+    );
     Widget buildEntry(BuildContext context, int index) {
       final e = visible[index], kind = FileKind.of(e);
       final checked = selected.containsKey(e.filename);
@@ -773,7 +785,9 @@ extension _Finder on _SftpBrowserState {
       Widget tile = GestureDetector(
         key: ValueKey(e.filename),
         onSecondaryTapUp: (d) => menu(e, d.globalPosition),
-        onLongPress: () => menu(e, null),
+        onLongPress: () {
+          if (itemDown?.kind != PointerDeviceKind.mouse) menu(e, null);
+        },
         child: Material(
           borderRadius: radius,
           color: checked
@@ -783,7 +797,7 @@ extension _Finder on _SftpBrowserState {
               : Colors.transparent,
           child: InkWell(
             borderRadius: radius,
-            onTap: enabled ? () => openItem(e) : null,
+            onTap: enabled ? () => clickItem(e) : null,
             hoverColor: const Color(0x14b8d7ff),
             child: Opacity(
               opacity: moving
@@ -798,16 +812,27 @@ extension _Finder on _SftpBrowserState {
           ),
         ),
       );
-      if (enabled && !stagedFiles) tile = dragSource(e, tile);
+      if (enabled && !stagedFiles) {
+        tile = dragSource(e, tile, group: checked ? group : null);
+      }
       if (enabled && e.attr.isDirectory) {
         tile = dropTarget(remoteChild(path, e.filename), tile);
       }
-      return tile;
+      if (stagedFiles) return tile;
+      return MetaData(
+        metaData: e,
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) => itemDown = event,
+          child: tile,
+        ),
+      );
     }
 
     return grid
         ? GridView.builder(
             key: key,
+            controller: stagedFiles ? null : fileScroll,
             primary: false,
             padding: const EdgeInsets.all(12),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -826,6 +851,7 @@ extension _Finder on _SftpBrowserState {
           )
         : ListView.builder(
             key: key,
+            controller: stagedFiles ? null : fileScroll,
             primary: false,
             padding: EdgeInsets.symmetric(
               horizontal: compact ? 8 : 10,

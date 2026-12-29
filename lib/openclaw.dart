@@ -50,7 +50,7 @@ class ClawIdentity {
       'client': {
         'id': 'gateway-client',
         'displayName': 'ScreenRobin',
-        'version': '2.4.2',
+        'version': '2.4.3',
         'platform': platform,
         'mode': 'ui',
       },

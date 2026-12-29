@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/gestures.dart';
@@ -83,6 +84,12 @@ class _Client implements SftpClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Future<void> doubleClick(WidgetTester t, Finder item) async {
+  await t.tap(item);
+  await t.pump(const Duration(milliseconds: 80));
+  await t.tap(item);
+}
+
 void main() {
   late _Client client;
   int updates = 0;
@@ -105,6 +112,139 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets(
+    'Desktop click selects immediately, double click opens, blank click clears',
+    (t) async {
+      await client.mkdir('/home/First');
+      await client.mkdir('/home/Last');
+      await show(t);
+      final docs = find.text('Docs');
+      final start = t.getCenter(docs);
+      await t.tap(docs);
+      await t.pump();
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(t.getCenter(docs), start);
+      expect(client.reads, ['/home']);
+
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.tap(find.text('Last'));
+      await t.pump();
+      expect(find.text('3 selected'), findsOneWidget);
+      await t.tap(find.text('First'));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pump();
+      expect(find.text('2 selected'), findsOneWidget);
+      for (final modifier in [
+        LogicalKeyboardKey.controlLeft,
+        LogicalKeyboardKey.metaLeft,
+      ]) {
+        await t.sendKeyDownEvent(modifier);
+        await t.tap(find.text('Last'));
+        await t.pump();
+        expect(find.text('3 selected'), findsOneWidget);
+        await t.tap(find.text('First'));
+        await t.sendKeyUpEvent(modifier);
+        await t.pump();
+        expect(find.text('2 selected'), findsOneWidget);
+        await t.tap(docs);
+        await t.pump();
+        expect(find.text('1 selected'), findsOneWidget);
+        await t.sendKeyDownEvent(modifier);
+        await t.tap(find.text('First'));
+        await t.sendKeyUpEvent(modifier);
+        await t.pump();
+      }
+      await t.tapAt(
+        t.getRect(find.byType(ListView)).bottomCenter - const Offset(0, 30),
+      );
+      await t.pump();
+      expect(find.text('3 items'), findsOneWidget);
+      await doubleClick(t, docs);
+      await t.pumpAndSettle();
+      expect(client.reads, ['/home', '/home/Docs']);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final icons in [false, true]) {
+    testWidgets(
+      'Rectangle selects and shrinks in ${icons ? "icons" : "list"} view',
+      (t) async {
+        await client.mkdir('/home/First');
+        await client.mkdir('/home/Last');
+        await show(t);
+        if (icons) {
+          await t.tap(find.byTooltip('Icon view'));
+          await t.pumpAndSettle();
+        }
+        final first = t.getCenter(find.text('Docs'));
+        final second = t.getCenter(find.text('First'));
+        final view = find.byType(icons ? GridView : ListView);
+        final blank = t.getTopLeft(view) + const Offset(4, 4);
+        final gesture = await t.startGesture(
+          blank,
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.moveTo(second);
+        await t.pump();
+        expect(find.byKey(const ValueKey('sftp-marquee')), findsOneWidget);
+        expect(find.text('2 selected'), findsOneWidget);
+        expect(find.text('Download'), findsNothing);
+        await gesture.moveTo(first);
+        await t.pump();
+        expect(find.text('1 selected'), findsOneWidget);
+        await gesture.up();
+        await t.pump();
+        expect(find.byKey(const ValueKey('sftp-marquee')), findsNothing);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        final reverse = await t.startGesture(
+          blank,
+          kind: PointerDeviceKind.mouse,
+        );
+        await reverse.moveTo(second);
+        await t.pump();
+        await reverse.up();
+        await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await t.pumpAndSettle();
+        expect(find.text('1 selected'), findsOneWidget);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(client.reads.last, '/home/First');
+        await t.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets('Rectangle follows the scroll edge and releases on cancel', (
+    t,
+  ) async {
+    for (var i = 0; i < 60; i++) {
+      await client.mkdir('/home/Folder $i');
+    }
+    await show(t);
+    final list = find.byType(ListView);
+    final gesture = await t.startGesture(
+      t.getTopLeft(list) + const Offset(4, 4),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.moveTo(t.getRect(list).bottomCenter - const Offset(0, 3));
+    await t.pump();
+    for (var i = 0; i < 24; i++) {
+      await t.pump(const Duration(milliseconds: 25));
+    }
+    await gesture.cancel();
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('sftp-marquee')), findsNothing);
+    final label = t.widget<Text>(find.textContaining(' selected')).data!;
+    expect(
+      int.parse(label.split(' ').first),
+      greaterThan(t.getSize(list).height / 36),
+    );
+    await t.pump(const Duration(seconds: 11));
+    expect(client.reads.length, 2);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Creates only a single valid folder in the displayed directory', (
     t,
   ) async {
@@ -125,7 +265,7 @@ void main() {
     await t.pumpAndSettle();
     expect(client.created, ['/home/New 📁']);
     expect(find.text('New 📁'), findsOneWidget);
-    await t.tap(find.text('New 📁'));
+    await doubleClick(t, find.text('New 📁'));
     await t.pumpAndSettle();
     expect(find.text('This folder is empty.'), findsOneWidget);
     await t.tap(find.byTooltip('New folder'));
@@ -194,7 +334,7 @@ void main() {
     await t.pump(const Duration(seconds: 30));
     expect(client.reads.length, 2);
     expect(find.byType(LinearProgressIndicator), findsNothing);
-    await t.tap(find.text('Docs'));
+    await doubleClick(t, find.text('Docs'));
     await t.pumpAndSettle();
     expect(find.text('/home/Docs'), findsOneWidget);
     gate.complete([]);
@@ -292,7 +432,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('Copy'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Docs'));
+      await doubleClick(t, find.text('Docs'));
       await t.pumpAndSettle();
       await t.tap(find.text('Paste'));
       await t.pumpAndSettle();
@@ -343,7 +483,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('Cut'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Target'));
+      await doubleClick(t, find.text('Target'));
       await t.pumpAndSettle();
       await t.tap(find.text('Paste'));
       await t.pumpAndSettle();
@@ -405,7 +545,7 @@ void main() {
       t.view.physicalSize = const Size(1160, 670);
       addTearDown(t.view.reset);
       await show(t);
-      await t.tap(find.text('Docs'));
+      await doubleClick(t, find.text('Docs'));
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('Pin folder'));
       await t.pumpAndSettle();
@@ -507,6 +647,77 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('A Mac drag exports the original group once per promised item', (
+    t,
+  ) async {
+    const channel = MethodChannel('dev.hermesscreens/sftp-drag');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    Map? request;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'promise') request = call.arguments as Map;
+      return true;
+    });
+    final folder = await t.runAsync(
+      () => Directory.systemTemp.createTemp('finder-test-'),
+    );
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      await folder!.delete(recursive: true);
+    });
+    await client.mkdir('/home/First');
+    await show(t);
+    await t.tap(find.text('Docs'));
+    await t.pump();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await t.tap(find.text('First'));
+    await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await t.pumpAndSettle();
+    final drag = await t.startGesture(
+      t.getCenter(find.text('Docs')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await drag.moveBy(const Offset(40, 0));
+    await t.pump();
+    expect((request!['items'] as List).map((item) => item['name']), [
+      'Docs',
+      'First',
+    ]);
+    await drag.moveTo(const Offset(-40, 80));
+    await drag.up();
+    await t.pumpAndSettle();
+    Future<bool> write(int index, String name) async {
+      final result = Completer<bool>();
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(
+          MethodCall('writePromise', {
+            'id': request!['id'],
+            'index': index,
+            'path': '${folder!.path}/$name',
+          }),
+        ),
+        (bytes) =>
+            result.complete(channel.codec.decodeEnvelope(bytes!) as bool),
+      );
+      return result.future;
+    }
+
+    await t.runAsync(() async {
+      expect(await Future.wait([write(1, 'First 2'), write(0, 'Docs')]), [
+        true,
+        true,
+      ]);
+      expect(await write(0, 'Again'), isFalse);
+      expect(
+        folder!.listSync().map((entry) => entry.path.split('/').last),
+        unorderedEquals(['Docs', 'First 2']),
+      );
+    });
+    await t.pumpAndSettle();
+    await t.pumpWidget(const SizedBox());
+  }, skip: !Platform.isMacOS);
 
   testWidgets(
     'Desktop file drops require confirmation and ignore inactive tabs',

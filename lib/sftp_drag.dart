@@ -9,6 +9,21 @@ class _Selection {
   const _Selection(this.from, this.items);
 }
 
+// Unique across tabs in an engine. A delayed Finder request must never
+// resolve against a newer drag from a different SSH connection.
+int _nextExport = 0;
+
+class _Export {
+  final String from;
+  final Map<int, SftpName> remaining;
+  final idle = Stopwatch()..start();
+  String? failure;
+
+  _Export(_Selection group)
+    : from = group.from,
+      remaining = Map.of(group.items.asMap());
+}
+
 extension _Drag on _SftpBrowserState {
   // Desktop engines may keep multiple SSH tabs mounted. Only the visible
   // file browser owns native drops. A hidden tab cannot unregister its successor.
@@ -35,26 +50,48 @@ extension _Drag on _SftpBrowserState {
       ModalRoute.of(context)?.isCurrent == true;
 
   Future<Object?> receiveDrop(MethodCall call) async {
-    if (!canDrop || _receiver != this) return false;
+    if (call.method == 'exportFailed') {
+      if (mounted) {
+        viewChanged(
+          () => message =
+              'Could not save the folder. Check the destination in Finder.',
+        );
+      }
+      return true;
+    }
+    if (call.method == 'cancelPromise') {
+      exports.remove(call.arguments);
+      return true;
+    }
     if (call.method == 'writePromise') {
       final args = call.arguments as Map;
-      final item = promised;
-      if (item == null || args['id'] != promiseId) return false;
-      promised = null;
+      final batch = exports[args['id']];
+      final item = batch?.remaining.remove(args['index']);
+      if (batch == null || item == null) return false;
+      batch.idle.reset();
+      if (batch.remaining.isEmpty) exports.remove(args['id']);
       final output = File(args['path'] as String);
+      // Finder can request all names concurrently, while the transfer
+      // progress and cancel button belong to a single operation at a time.
       var ok = false;
-      await run(() async {
-        await start(indeterminate: true).downloadItem(
-          item.from,
-          item.items.single,
-          output.parent,
-          asName: output.uri.pathSegments.last,
-        );
-        message = 'Download complete.';
-        ok = true;
+      writing = writing.then((_) async {
+        if (!mounted || busy || prompting) return;
+        await run(() async {
+          await start(indeterminate: true).downloadItem(
+            batch.from,
+            item,
+            output.parent,
+            asName: output.uri.pathSegments.last,
+          );
+          message = batch.failure ?? 'Download complete.';
+          ok = true;
+        });
+        if (!ok) batch.failure = message;
       });
+      await writing;
       return ok;
     }
+    if (!canDrop || _receiver != this) return false;
     if (call.method != 'drop') return false;
     final paths = List<String>.from(call.arguments as List);
     if (paths.isEmpty) return false;
@@ -137,24 +174,25 @@ extension _Drag on _SftpBrowserState {
     return completed == paths.length;
   }
 
-  Future<void> startFinderDrag(SftpName item) async {
-    if (!canDrop) return;
-    promised = _Selection(path, [item]);
-    final id = ++promiseId;
+  Future<void> startFinderDrag(_Selection group) async {
+    // A receiver can accept a drag but request only part of the selection.
+    // Already queued writes own their snapshots independently.
+    exports.removeWhere(
+      (_, batch) => batch.idle.elapsed > const Duration(minutes: 10),
+    );
+    final id = ++_nextExport;
+    exports[id] = _Export(group);
     try {
       final accepted = await _drops.invokeMethod<bool>('promise', {
         'id': id,
-        'name': item.filename,
-        'directory': item.attr.isDirectory,
+        'items': [
+          for (final item in group.items)
+            {'name': item.filename, 'directory': item.attr.isDirectory},
+        ],
       });
       if (accepted == true) return;
     } catch (_) {}
-    if (mounted && promiseId == id) {
-      promised = null;
-      viewChanged(
-        () => message = 'Drag the item to Download to choose a folder.',
-      );
-    }
+    exports.remove(id);
   }
 
   void dragging(bool value) {
@@ -165,14 +203,20 @@ extension _Drag on _SftpBrowserState {
     if (!value) schedule();
   }
 
-  Widget dragSource(SftpName e, Widget child) {
+  Widget dragSource(SftpName e, Widget child, {_Selection? group}) {
     final checked = selected.containsKey(e.filename);
-    final data = _Selection(path, checked ? selected.values.toList() : [e]);
+    final data =
+        group ?? _Selection(path, checked ? selected.values.toList() : [e]);
     return Draggable<_Selection>(
       data: data,
       maxSimultaneousDrags: busy ? 0 : 1,
       allowedButtonsFilter: (buttons) => buttons == kPrimaryButton,
-      onDragStarted: () => dragging(true),
+      onDragStarted: () {
+        lastClick = null;
+        if (!stagedFiles && !checked && !selecting) selectOnly(e);
+        dragging(true);
+        if (Platform.isMacOS && canDrop) unawaited(startFinderDrag(data));
+      },
       onDragEnd: (_) => dragging(false),
       dragAnchorStrategy: pointerDragAnchorStrategy,
       feedback: Material(
@@ -309,15 +353,7 @@ extension _Drag on _SftpBrowserState {
         ),
       );
     }
-    if (!Platform.isMacOS || selecting) return child;
-    return Tooltip(
-      message: 'Drag to Finder',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onPanStart: (_) => startFinderDrag(e),
-        child: child,
-      ),
-    );
+    return child;
   }
 }
 

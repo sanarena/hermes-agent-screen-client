@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
-import 'package:flutter/gestures.dart' show kPrimaryButton;
+import 'package:flutter/gestures.dart'
+    show kPrimaryButton, kDoubleTapTimeout, PointerDeviceKind;
+import 'package:flutter/rendering.dart' show RenderMetaData;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -17,6 +19,7 @@ import 'transfers.dart' show validRelativeName, localName;
 
 part 'sftp_finder.dart';
 part 'sftp_drag.dart';
+part 'sftp_selection.dart';
 
 class SftpBrowser extends StatefulWidget {
   final Future<SftpClient> Function() open;
@@ -45,10 +48,15 @@ class _SftpBrowserState extends State<SftpBrowser> {
   int revision = 0;
   final focus = FocusNode();
   bool selecting = false, cut = false, draggingItems = false;
-  _Selection? promised;
-  int promiseId = 0;
+  final exports = <int, _Export>{};
+  Future<void> writing = Future.value();
   final selected = <String, SftpName>{};
-  String? anchor;
+  String? anchor, lastClick;
+  Timer? clickTimeout;
+  Offset? clickPoint;
+  PointerDownEvent? itemDown;
+  final fileScroll = ScrollController();
+  _Marquee? marquee;
   String sourceDir = '';
   final clipboard = <String, SftpName>{};
 
@@ -96,7 +104,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
         return ascending ? result : -result;
       });
     }
-    if (selecting) {
+    if (selected.isNotEmpty || anchor != null) {
       final current = {for (final e in visible) e.filename: e.attr};
       selected.removeWhere(
         (name, e) =>
@@ -223,6 +231,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
   }
 
   void clearSelection() {
+    lastClick = null;
     selecting = false;
     selected.clear();
     anchor = null;
@@ -247,6 +256,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
   void didUpdateWidget(SftpBrowser oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.active != oldWidget.active) {
+      if (!widget.active) endBox();
       registerDrops(widget.active);
       if (widget.active && !prompting) focus.requestFocus();
       revision++;
@@ -257,6 +267,10 @@ class _SftpBrowserState extends State<SftpBrowser> {
   @override
   void dispose() {
     registerDrops(false);
+    exports.clear();
+    clickTimeout?.cancel();
+    marquee?.scrollTimer?.cancel();
+    fileScroll.dispose();
     poll?.cancel();
     transfer?.canceled = true;
     unawaited(sftp?.close().catchError((_) {}));
@@ -275,6 +289,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
         busy ||
         polling ||
         draggingItems ||
+        marquee != null ||
         path == '.') {
       return;
     }
@@ -548,26 +563,9 @@ class _SftpBrowserState extends State<SftpBrowser> {
   bool selectable(SftpName e) =>
       (e.attr.isFile || e.attr.isDirectory) && validRemoteName(e.filename);
 
-  void toggle(SftpName e) => setState(() {
-    focus.requestFocus();
-    selecting = true;
-    final start = visible.indexWhere((v) => v.filename == anchor);
-    if (start >= 0 && HardwareKeyboard.instance.isShiftPressed) {
-      final end = visible.indexOf(e);
-      final range = start < end
-          ? visible.getRange(start, end + 1)
-          : visible.getRange(end, start + 1);
-      for (final item in range.where(selectable)) {
-        selected[item.filename] = item;
-      }
-    } else {
-      anchor = e.filename;
-      if (selected.remove(e.filename) == null) selected[e.filename] = e;
-    }
-  });
-
   void selectAll({bool clear = false}) => setState(() {
-    selecting = true;
+    lastClick = null;
+    if (stagedFiles) selecting = true;
     anchor = null;
     selected.clear();
     if (!clear) {
@@ -616,7 +614,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
       case FileAction.create:
         await createFolder();
       case FileAction.select:
-        toggle(items.single);
+        toggle(items.single, explicit: true);
       case FileAction.copy:
       case FileAction.cut:
         setState(() {
@@ -748,6 +746,8 @@ class _SftpBrowserState extends State<SftpBrowser> {
     if (!widget.active ||
         busy ||
         prompting ||
+        marquee != null ||
+        draggingItems ||
         event is! KeyDownEvent ||
         ModalRoute.of(context)?.isCurrent != true) {
       return KeyEventResult.ignored;
@@ -805,8 +805,15 @@ class _SftpBrowserState extends State<SftpBrowser> {
         clipboard.isNotEmpty) {
       perform(FileAction.paste, []);
     } else if (key == LogicalKeyboardKey.escape &&
-        (selecting || clipboard.isNotEmpty)) {
-      setState(selecting ? clearSelection : clipboard.clear);
+        (selecting || items.isNotEmpty || clipboard.isNotEmpty)) {
+      setState(
+        selecting || items.isNotEmpty ? clearSelection : clipboard.clear,
+      );
+    } else if (items.length == 1 &&
+        (key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter ||
+            (command && key == LogicalKeyboardKey.arrowDown))) {
+      openItem(items.single);
     } else if (items.isNotEmpty &&
         command &&
         (key == LogicalKeyboardKey.keyC || key == LogicalKeyboardKey.keyX)) {
@@ -900,13 +907,8 @@ class _SftpBrowserState extends State<SftpBrowser> {
   );
 
   void openItem(SftpName e) {
-    final keys = HardwareKeyboard.instance;
-    if (selecting ||
-        keys.isControlPressed ||
-        keys.isMetaPressed ||
-        keys.isShiftPressed) {
-      toggle(e);
-    } else if (e.attr.isDirectory) {
+    lastClick = null;
+    if (e.attr.isDirectory) {
       navigate(remoteChild(path, e.filename));
     } else {
       run(() => download(e.filename));
