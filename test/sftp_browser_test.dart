@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/sftp_browser.dart';
 
@@ -43,6 +45,35 @@ class _Client implements SftpClient {
       path.split('/').last,
     );
     folders[path] = [];
+  }
+
+  final extensions = {'posix-rename@openssh.com': '1'};
+  @override
+  Future<SftpHandsake> get handshake async => SftpHandsake(3, extensions);
+
+  @override
+  Future<SftpFileAttrs> stat(String path, {bool followLink = true}) async {
+    if (!folders.containsKey(path)) {
+      throw SftpStatusError(SftpStatusCode.noSuchFile, 'Missing');
+    }
+    return SftpFileAttrs(mode: const SftpFileMode.value(0x4000));
+  }
+
+  @override
+  Future<void> rmdir(String path) async {
+    expect(folders[path], isEmpty);
+    folders.remove(path);
+    folders[path.substring(0, path.lastIndexOf('/'))]!.remove(
+      path.split('/').last,
+    );
+  }
+
+  @override
+  Future<void> rename(String source, String target) async {
+    expect(extensions.containsKey('posix-rename@openssh.com'), false);
+    expect(folders.containsKey(target), false);
+    await rmdir(source);
+    await mkdir(target);
   }
 
   @override
@@ -172,4 +203,155 @@ void main() {
     expect(client.reads.last, '/home/Docs');
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('Desktop right-click, rename, multi-select and cut into folder', (
+    t,
+  ) async {
+    await client.mkdir('/home/Second');
+    await client.mkdir('/home/Target');
+    await show(t);
+    Future<void> menu(String name, String action) async {
+      await t.tap(find.text(name), buttons: kSecondaryMouseButton);
+      await t.pumpAndSettle();
+      await t.tap(find.text(action));
+      await t.pumpAndSettle();
+    }
+
+    await menu('Docs', 'Rename');
+    await t.enterText(find.byType(TextFormField), 'Second');
+    await t.tap(find.text('Rename').last);
+    await t.pumpAndSettle();
+    expect(find.text('That name is already in use.'), findsOneWidget);
+    await t.enterText(find.byType(TextFormField), 'First');
+    await t.tap(find.text('Rename').last);
+    await t.pumpAndSettle();
+    await menu('First', 'Select');
+    await t.tap(find.text('Second'));
+    await t.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+    await menu('Second', 'Cut');
+    expect(find.text('2 to move'), findsOneWidget);
+    expect(client.folders['/home'], contains('First'));
+    await menu('Target', 'Paste into folder');
+    expect(client.folders['/home/Target'], ['First', 'Second']);
+    expect(client.folders['/home'], ['Target']);
+    expect(find.text('Paste'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Phone long press, copy without replacement, recursive delete with confirmation',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(360, 700);
+      addTearDown(t.view.reset);
+      await show(t);
+      await t.longPress(find.text('Docs'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      for (final name in ['Docs copy', 'Docs copy 2']) {
+        await t.tap(find.text('Paste'));
+        await t.pumpAndSettle();
+        expect(find.text(name), findsOneWidget);
+      }
+      await client.mkdir('/home/Docs/Nested');
+      await t.tap(find.byTooltip('Clear clipboard'));
+      await t.tap(find.byTooltip('Select items'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Select all'));
+      await t.pumpAndSettle();
+      expect(find.text('3 selected'), findsOneWidget);
+      await t.longPress(find.text('Docs'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Delete'));
+      await t.pumpAndSettle();
+      expect(find.text('Delete 3 items?'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(client.folders['/home']!.length, 3);
+      await t.tap(find.byTooltip('Delete'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Delete'));
+      await t.pumpAndSettle();
+      expect(client.folders, {'/home': <String>[]});
+      expect(find.text('This folder is empty.'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Paste refuses descendants and selection survives reordering by name',
+    (t) async {
+      await show(t);
+      await t.tap(find.byTooltip('Select items'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Docs'));
+      await t.pumpAndSettle();
+      await client.mkdir('/home/AAA');
+      await t.pump(const Duration(seconds: 11));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Copy'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Docs'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Paste'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('inside itself'), findsOneWidget);
+      expect(client.folders['/home/Docs'], isEmpty);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'Command-click, Shift range and keyboard actions target the selected group',
+    (t) async {
+      await client.mkdir('/home/First');
+      await client.mkdir('/home/Last');
+      await show(t);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await t.tap(find.text('Docs'));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await t.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.tap(find.text('Last'));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pumpAndSettle();
+      expect(find.text('3 selected'), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(find.text('3 to copy'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Paste'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'A cut conflict leaves the remaining item available to paste elsewhere',
+    (t) async {
+      await client.mkdir('/home/Second');
+      await client.mkdir('/home/Target');
+      await client.mkdir('/home/Target/Second');
+      await show(t);
+      await t.tap(find.byTooltip('Select items'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Docs'));
+      await t.tap(find.text('Second'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Cut'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Target'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Paste'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('already in use'), findsOneWidget);
+      expect(find.text('1 to move'), findsOneWidget);
+      expect(client.folders['/home'], ['Second', 'Target']);
+      expect(client.folders['/home/Target'], ['Second', 'Docs']);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
 }
