@@ -1,8 +1,57 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/mac_host_plan.dart';
+import 'package:hermes_screens/library.dart';
+import 'package:hermes_screens/main.dart' show Login;
+import 'package:hermes_screens/rdp.dart';
 import 'package:hermes_screens/transfers.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets(
+    'Add server exposes every connection family',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final library = Library(await SharedPreferences.getInstance());
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: Login(library, null))),
+      );
+      final dropdown = tester.widget<DropdownButton<String>>(
+        find.byType(DropdownButton<String>),
+      );
+      expect(
+        dropdown.items!.map((item) => item.value),
+        unorderedEquals([
+          'hermes',
+          'openclaw',
+          'agentZero',
+          'rtc',
+          'proxmox',
+          if (rdpAvailable ||
+              const String.fromEnvironment('RDP_TEST_LIBRARY').isNotEmpty)
+            'rdp',
+          'ssh',
+          'vnc',
+        ]),
+      );
+      await tester.tap(find.text('Hermes Agent Screens').last);
+      await tester.pumpAndSettle();
+      final ssh = find.text('SSH · Terminal & SFTP').last;
+      await tester.ensureVisible(ssh);
+      await tester.tap(ssh);
+      await tester.pumpAndSettle();
+      expect(find.text('SSH · Terminal & SFTP'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.iOS,
+      TargetPlatform.linux,
+      TargetPlatform.windows,
+      TargetPlatform.android,
+    }),
+  );
+
   test('Workspace manifests keep only the local file name', () {
     expect(
       localName(r'C:\Users\Example\document.txt', windows: true),

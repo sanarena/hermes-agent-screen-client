@@ -1,6 +1,11 @@
 package dev.hermesscreens.hermes_screens
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import android.content.Intent
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
@@ -18,16 +23,56 @@ class MainActivity : FlutterActivity() {
     private var clipboardRevision = 0L
     private val changed = ClipboardManager.OnPrimaryClipChangedListener { clipboardRevision++ }
 
+    private lateinit var documents: LocalFiles
+    private lateinit var media: LocalMedia
+    private var alertRequest: MethodChannel.Result? = null
+    private val alertChannel = "agent_attention"
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (::documents.isInitialized && documents.handle(requestCode, resultCode, data)) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun alertsAllowed(): Boolean {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(
+                alertChannel, "Agent attention", NotificationManager.IMPORTANCE_DEFAULT))
+            if (manager.getNotificationChannel(alertChannel).importance == NotificationManager.IMPORTANCE_NONE)
+                return false
+        }
+        return NotificationManagerCompat.from(this).areNotificationsEnabled()
+    }
+
+    private fun notifyAttention() {
+        if (!alertsAllowed()) return
+        val open = PendingIntent.getActivity(this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = NotificationCompat.Builder(this, alertChannel)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("ScreenRobin")
+            .setContentText("An agent needs your attention.")
+            .setContentIntent(open).setAutoCancel(true).build()
+        getSystemService(NotificationManager::class.java).notify(2930, notification)
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2930) {
+            alertRequest?.success(alertsAllowed())
+            alertRequest = null
+        }
         if (requestCode == 2929 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             ScreenShareService.onNotificationsAllowed?.invoke()
         }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        documents.close()
+        media.close()
         clipboard.removePrimaryClipChangedListener(changed)
         ScreenShareService.clearControl()
         stopService(Intent(this, ScreenShareService::class.java))
@@ -41,21 +86,26 @@ class MainActivity : FlutterActivity() {
             android.system.Os.setenv("HOME", filesDir.absolutePath, true)
         }
         super.configureFlutterEngine(flutterEngine)
+        documents = LocalFiles(this, flutterEngine.dartExecutor.binaryMessenger)
+        media = LocalMedia(this, flutterEngine.dartExecutor.binaryMessenger, clipboard) { clipboardRevision }
         clipboard.addPrimaryClipChangedListener(changed)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/host")
             .setMethodCallHandler { call, result ->
                 val input = PhoneInputService.current
                 when (call.method) {
-                    "count" -> {
-                        val desc = if (hasWindowFocus()) clipboard.primaryClipDescription else null
-                        result.success(if (!hasWindowFocus()) null
-                            else if (Build.VERSION.SDK_INT >= 26) desc?.timestamp ?: 0L
-                            else clipboardRevision)
+                    "count" -> result.success(media.count())
+                    "syncAllowed" -> result.success(media.allowed())
+                    "allowAlerts" -> {
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                            alertRequest == null) {
+                            alertRequest = result
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2930)
+                        } else result.success(alertsAllowed())
                     }
-                    "syncAllowed" -> {
-                        val desc = if (hasWindowFocus()) clipboard.primaryClipDescription else null
-                        result.success(desc != null && desc.hasMimeType("text/plain") &&
-                            desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) != true)
+                    "alert" -> {
+                        notifyAttention()
+                        result.success(null)
                     }
                     "viewerConnected" -> {
                         val message = if (call.arguments == true)

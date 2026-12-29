@@ -48,7 +48,7 @@ The first time you successfully start hosting on a supported desktop, ScreenRobi
 - **Linux** uses your desktop’s XDG autostart directory. If you move the app on Windows or Linux, turn the switch on again in the new copy.
 - **macOS 13 or later** uses Login Items. Approve the change if macOS asks. On macOS 12, add the app manually in System Preferences → Users & Groups → Login Items.
 
-Windows and Linux open the app without starting a share. On a Mac, **Resume hosting automatically** controls whether sharing resumes when the app opens.
+**Open at login** and **Resume hosting automatically** are separate settings. On Windows and Linux X11, automatic resume starts off. Enable it for the chosen display to restore hosting after relaunch or an observed lock and unlock. ScreenRobin checks both the saved display ID and name before sharing. If either changes, choose a display again. X11 lock detection depends on desktop screensaver signals. Wayland requires a fresh selection. **Stop hosting** clears the resume preference.
 
 ### Connect locally
 
@@ -62,7 +62,7 @@ Update both ends for reliable recovery. The host checks that an automatic retry 
 
 WebRTC prefers H.264. WebRTC negotiates the codec and hardware acceleration depends on the devices. The sender targets up to 60 fps, adapts to processor load and requests 1 fps when the viewer is hidden. For phone and tablet connections to a Mac, the long edge defaults to at most 1920 pixels. Choose Full color · 45 fps and reconnect for native resolution. When controlling a Mac running macOS 13 or later, update both apps to 1.12 or later for a locally moving pointer. The Mac sends the cursor image and click point when its shape changes, including over links, text and resize handles. The viewer moves it immediately, even between video frames. Watch mode, older versions and other desktop hosts keep the cursor in the video. The viewer sends the first movement immediately and groups subsequent movements by display refresh. Android touch control uses a local arrow. RTT in the statistics overlay measures the control channel round trip. It excludes video processing and display time. There is no audio stream. Signaling, clipboard and file data use pinned HTTPS. WebRTC encrypts video and input traffic.
 
-With desktop control enabled, updated WebRTC peers sync new clipboard text and supported inline media automatically. Copy and Paste remain available for manual transfers. Windows and Linux support text and PNG clipboard images. Use file transfer for other media. On Apple, Windows and Linux viewers, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
+With desktop control enabled, updated WebRTC peers sync new clipboard text and supported inline media automatically. Copy and Paste remain available for manual transfers. Windows and Linux support text and PNG clipboard images. Use file transfer for other media. On any viewer, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
 
 ### Linux desktops
 
@@ -85,13 +85,27 @@ Reopen an active viewer to apply new credentials. Disconnect its screens first w
 
 Use **… → Swap left and right mouse buttons** on any controllable desktop card, or toggle it in the open viewer’s settings. The choice is saved separately for each Hermes profile, VNC desktop and RDP connection on this device. On a phone it also swaps one-finger and two-finger taps. Middle-click and scrolling stay the same.
 
+## Feature coverage
+
+The same **Add server** menu is available on macOS, Windows, Linux, iOS and Android. All five clients include the following features.
+
+| Area | Available on every client |
+| --- | --- |
+| Agent desktops | Hermes Agent Screens, OpenClaw and Agent Zero, including handoff where the agent integration supports it |
+| Direct connections | RDP including xrdp, VNC, VeNCrypt, websockify, Proxmox VE consoles, ScreenRobin WebRTC over LAN or relay |
+| SSH | Terminal, password and private key authentication, SFTP and saved SSH gateways |
+| Session tools | Cached library, favorites, previews, multiple open sessions, screen switcher, zoom, pointer settings and adaptive streaming |
+| Hermes | Watch restore, attention alerts, clipboard and workspace file transfers |
+
+The protocol and the host determine what each session can do. For example, use the workspace tools with Hermes, SFTP with SSH or the host-approved file picker with a ScreenRobin desktop. RDP and VNC do not gain file transfer from those features. Desktop and mobile clients use different window, keyboard and pointer controls. See [desktop hosting](#desktop-hosting) and the [clipboard table](#automatic-clipboard-sync) for platform differences.
+
 ## SSH terminals and files
 
-Choose **Add server → SSH · Terminal & SFTP** on Mac, iPhone or iPad. Enter a hostname or IP address, optionally followed by a port (default 22). Compare the SHA-256 host key fingerprint with a trusted copy from the host administrator. If it matches, enter a username and password or turn on **Use SSH private key** and import a private key with its passphrase if required. Only choose **Remember** on a trusted device. The app uses secure storage for saved credentials. A changed host key blocks the connection.
+Choose **Add server → SSH · Terminal & SFTP**. Enter a hostname or IP address, optionally followed by a port (default 22). Compare the SHA-256 host key fingerprint with a trusted copy from the host administrator. If it matches, enter a username and password or turn on **Use SSH private key** and import a private key with its passphrase if required. Only choose **Remember** on a trusted device. The app uses secure storage for saved credentials. A changed host key blocks the connection.
 
 - Tap the folder icon to browse the host over SFTP, then the terminal icon to return to the same shell. The host must allow the corresponding SSH channels. Choose regular files to upload or tap a remote file to download. The app refuses to overwrite an existing file. Choose a different name or destination if a transfer conflicts. Hidden files, symbolic links and recursive folder transfers are unsupported.
-- On iPhone, swipe across the key row for arrows and navigation keys. Ctrl and Alt apply to the next input. On Mac, use Command-C for a selection, Command-V to paste and Control-C for the shell. The terminal asks before pasting multiple lines. Terminal output stays out of screen previews.
-- Windows, Linux and Android currently offer a password-based SSH terminal. The native key and file pickers are available on Apple devices.
+- On iOS and Android, swipe across the key row for arrows and navigation keys. Ctrl and Alt apply to the next input. On Mac, use Command-C for a selection, Command-V to paste and Control-C for the shell. The terminal asks before pasting multiple lines. Terminal output stays out of screen previews.
+- Choose the key in the system file picker. On Android the selected key is read directly from the document provider. ScreenRobin does not request access to the whole storage volume.
 
 ### Use a saved SSH connection as a gateway
 
@@ -230,11 +244,11 @@ You can reopen the guide from **Session options → Agent Screen setup** or **Wh
 - Search by name, address or protocol. Combine terms to narrow the results. **Reset filters** clears a search and returns to the default view. Right-click a card for actions, or hold a compact row on a touch screen.
 - **Sort screens** remembers the order you choose. **Recently opened** uses local history for up to 60 screens. Choose **Clear recent history** to erase the order without removing your connections. The confirmation offers **Undo**.
 - Press **F1** for library shortcuts. Use **Ctrl+K** or **Ctrl+F** to search, **Enter** to open the first available result and **Esc** to leave search. **Ctrl+J** opens code entry, **Ctrl+N** adds a server and **Ctrl+R** refreshes. Use **Command** instead of **Ctrl** on Mac. Each Mac server and profile pair opens in a separate window. Selecting it again focuses that window.
-- **Screen switcher** is enabled by default on Mac and iPhone. Use the carousel button in the top toolbar to hide or restore it. The setting is saved on each device. Click or tap a thumbnail or name to switch. Scroll the strip horizontally to see more. The highlighted tab is the current screen.
+- **Screen switcher** is enabled by default on all platforms. Use the carousel button in the top toolbar to hide or restore it. The setting is saved on each device. Click or tap a thumbnail or name to switch. Scroll the strip horizontally to see more. The highlighted tab is the current screen.
 - On Mac the strip brings the selected window forward and restores minimized windows. The grid button opens the library. Each window generates a tiny preview from its existing stream at most once every three seconds, only when new frames arrive. Windows share these previews in memory.
-- On iPhone the grid button opens the library without closing your screens. When the strip is hidden, the grid moves to the top toolbar. Hidden screens keep their connections and stop requesting frames until selected.
+- On Windows, Linux, Android and iOS the grid button opens the library without closing your screens. When the strip is hidden, the grid moves to the top toolbar. Hidden screens keep their connections and stop requesting frames until selected.
 - **Hand back** lets the agent resume while you watch. **×** disconnects. The default grace period for switching screens or leaving a Mac window is 20 seconds.
-- The library immediately displays cached profile names, favorites and the most recent screen list. It refreshes in the background. Session cookies use Apple Keychain. Saved passwords and device previews stay outside the library database.
+- The library immediately displays cached profile names, favorites and the most recent screen list. It refreshes in the background. Session cookies use platform secure storage. Saved passwords and device previews stay outside the library database.
 
 ## Sessions and shortcuts
 
@@ -245,9 +259,9 @@ For Hermes, OpenClaw and Agent Zero, **Screen settings → Auto hand-back** is e
 Hermes checks that the same agent still holds the lease. Without the plugin, ScreenRobin checks ownership again before asking the gateway to resume. See the [OpenClaw](#connect-with-openclaw) and [Agent Zero](#connect-with-agent-zero) sections for their ownership rules. On iPhone, switching apps requests background time. iOS can shorten the delay or suspend the app. Check the indicator when you return.
 
 - The switcher marks control in green, away in amber, another human in orange and offline in red. Use **Hand back all screens** in Session options or Screen settings to stop controlling every window and cancel pending returns.
-- On launch, **Reopen screens in Watch** restores connections for previously open, running screens after sign-in. Mac remembers window positions. Disable restoration in the library’s **Session options** menu. A dropped connection retries with a bounded delay. An interrupted display stream can keep a pending plugin return when the same gateway, viewer, display and ownership epoch are confirmed. A new gateway session cancels the return.
+- On launch, **Reopen screens in Watch** restores connections for previously open, running Hermes screens after sign-in. Direct connections start when you select them. Mac remembers window positions. Disable restoration in the library’s **Session options** menu. A dropped connection retries with a bounded delay. An interrupted display stream can keep a pending plugin return when the same gateway, viewer, display and ownership epoch are confirmed. A new gateway session cancels the return.
 - On Mac, use **⌃⌥H** to show search from another app and **⌘1** through **⌘9** to jump between windows. The menu bar icon shows open windows, cached miniatures when enabled, and starred profiles. On iPhone, hold the app icon to open one of the first four starred profiles. Favorite names and server labels can appear in the system menu.
-- **Activity** means a recently refreshed preview changed. **Needs help** indicates a human-input request reported by Hermes. Enable **Agent attention alerts** in Session options to receive a notification on new requests. Notifications can show the profile and server name. The client polls about every 25 seconds while running. Requests that resolve between polls can be missed. iOS does not poll while suspended. The plugin uses Hermes human-input hooks and in-process requests when available. It keeps empty, short-lived request markers, without question or answer text. Enable the plugin for each relevant gateway profile to receive its hooks.
+- **Activity** means a recently refreshed preview changed. **Needs help** indicates a human-input request reported by Hermes. Enable **Agent attention alerts** in Session options to receive a notification on new requests. Notifications can show the profile and server name. The client polls about every 25 seconds while running. Requests that resolve between polls can be missed. Mobile clients poll while active. System alerts depend on notification permissions and desktop support. The plugin uses Hermes human-input hooks and in-process requests when available. It keeps empty, short-lived request markers, without question or answer text. Enable the plugin for each relevant gateway profile to receive its hooks.
 
 ## Streaming
 
@@ -280,7 +294,7 @@ The library shows a time-stamped snapshot for each visible running screen. Selec
 - The screen-previews plugin preserves the native detail of a 1440 × 900 display. Larger screens are reduced with XRender to fit within 1440 × 960. The encoder adjusts JPEG quality and, for especially dense images, reduces dimensions to stay under 256 KiB. It never acquires a control lease, starts a screen or opens a VNC viewer.
 - Visible cards check changing screens about every three seconds. Identical images extend the interval to six and then nine seconds. Switcher thumbnails check every six to twelve seconds. The Mac library continues refreshing while visible behind another app and stops when fully covered, minimized or hidden. A newly visible card rechecks a snapshot older than three seconds. The timestamp shows capture time, not live status.
 - Each host serializes captures and shares a bounded RAM cache between viewers. Unchanged images return no image payload. The library and iPhone switcher share a single in-memory image and pending request per server and profile. Only visible previews request updates. Scrolling pauses refresh in that area. Hiding previews also turns off switcher thumbnails. Removed, stopped and signed-out screens are evicted. Profile names and favorites persist across launches. Thumbnails are never saved in the library database.
-- On iPhone the pointer scales with desktop resolution, orientation and zoom. At fit it remains at least nine logical points tall.
+- On iOS and Android the pointer scales with desktop resolution, orientation and zoom. At fit it remains at least nine logical points tall.
 
 ## Control
 
@@ -358,7 +372,7 @@ Only the focused screen with control receives the item. Screens opened after the
 | Agent Screens | UTF-8 text up to 256 KiB with the workspace plugin. Use the toolbar for media. |
 | RDP | Unicode text when the server permits clipboard sharing. |
 | VNC | Latin-1 text on compatible servers. Mac Screen Sharing uses UTF-8 when it offers Apple pasteboard sharing. |
-| WebRTC desktop | Update both ends. Text and compatible inline media up to 24 MiB per media item. Windows and Linux support PNG images. Android viewers sync text only. |
+| WebRTC desktop | Update both ends. Text and compatible inline media up to 24 MiB per media item. Windows and Linux support PNG images. Android viewers support text and compatible media shared as a single content URI while the app has focus. |
 | WebRTC phone host | Automatic clipboard sync unavailable. |
 
 ## Manual clipboard formats
@@ -369,7 +383,7 @@ On the Linux host the plugin provides MIME data and a temporary file for file ma
 
 ## Files and folders
 
-Open **Screen settings** while controlling a screen. **Send files and folders** uses Finder or Files. You can also drop files on a Mac viewer and confirm the destination. Each batch creates a distinct folder in `~/Downloads/ScreenRobin/<profile>/Inbox` on the host. Existing profiles and older plugins may use `~/Downloads/Hermes Screens/<profile>` instead. For the other direction, choose **Open remote Outbox**, put the items in that folder on the remote desktop, then **Receive Outbox**. Choose where to save them in Finder or Files. The originals stay in the Outbox. The profile folders are a convenience under the same host user account, not an OS isolation boundary.
+Open **Screen settings** while controlling a screen. Choose **Send files and folders** on Apple devices, or **Send files** or **Send folder** on Windows, Linux and Android. You can also drop files on a Mac viewer and confirm the destination. Each batch creates a distinct folder in `~/Downloads/ScreenRobin/<profile>/Inbox` on the host. Existing profiles and older plugins may use `~/Downloads/Hermes Screens/<profile>` instead. For the other direction, choose **Open remote Outbox**, put the items in that folder on the remote desktop, then **Receive Outbox**. Choose where to save them in the system picker. The originals stay in the Outbox. The profile folders are a convenience under the same host user account, not an OS isolation boundary.
 
 Batches support 512 MiB and 1,024 entries including folders. Hidden items and symbolic links are skipped inside folders. Transfers use 512 KiB chunks and stop if control changes. Keep the screen active until the transfer finishes. Cancel discards partial uploads and Retry restarts the batch. The host expires abandoned transfers after inactivity.
 

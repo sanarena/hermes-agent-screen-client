@@ -8,6 +8,13 @@
         android:label="ScreenRobin"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <provider android:name=".ClipboardProvider"
+            android:authorities="${applicationId}.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/clipboard_paths" />
+        </provider>
         <service android:name=".ScreenShareService"
             android:exported="false"
             android:stopWithTask="true"
