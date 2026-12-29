@@ -587,6 +587,8 @@ class _SshViewerState extends State<SshViewer> with WidgetsBindingObserver {
                           SftpBrowser(
                             key: ObjectKey(connection),
                             open: connection!.sftp,
+                            label: widget.server.label,
+                            profile: widget.server.previewId,
                             active: active && files,
                             onChanged: () {
                               if (files) schedulePreview(immediate: true);

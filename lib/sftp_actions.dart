@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:math';
 
 import 'package:dartssh2/dartssh2.dart';
@@ -29,7 +30,7 @@ bool sameSftpItem(SftpFileAttrs a, SftpFileAttrs b) =>
 
 extension SftpActions on SftpTransfer {
   Future<void> _verify(String path, SftpFileAttrs expected) async {
-    check();
+    await checkpoint();
     final attrs = await client.stat(path, followLink: false);
     if (!sameSftpItem(expected, attrs) ||
         (!attrs.isDirectory && !attrs.isFile)) {
@@ -37,7 +38,7 @@ extension SftpActions on SftpTransfer {
         'Item changed or unsupported. Refresh and select again.',
       );
     }
-    check();
+    await checkpoint();
   }
 
   Future<bool> _exists(String path) async {
@@ -59,7 +60,7 @@ extension SftpActions on SftpTransfer {
     if (await _exists(target)) {
       throw const Problem('That name is already in use. Choose another name.');
     }
-    check();
+    await checkpoint();
     await client.rename(source, target);
   }
 
@@ -109,7 +110,7 @@ extension SftpActions on SftpTransfer {
     final stem = dot > 0 ? name.substring(0, dot) : name;
     final ext = dot > 0 ? name.substring(dot) : '';
     for (var n = 1; await _exists(remoteChild(into, target)); n++) {
-      check();
+      await checkpoint();
       target = '$stem copy${n == 1 ? '' : ' $n'}$ext';
     }
 
@@ -119,6 +120,75 @@ extension SftpActions on SftpTransfer {
       (payload, created) => _copy(source, payload, item.attr, created),
     );
     return target;
+  }
+
+  // Each top-level item becomes visible in one no-replace rename. The sender
+  // supplies opaque entry numbers and leaf names, never destination paths.
+  Future<void> receiveTree(
+    String into,
+    Map root,
+    Future<Object?> Function(int id, int offset) pull,
+  ) async {
+    if (await client.absolute(into) != into ||
+        !(await client.stat(into, followLink: false)).isDirectory) {
+      throw const Problem('Destination changed. Choose the folder again.');
+    }
+    final target = remoteChild(into, root['name'] as String);
+    if (await _exists(target)) {
+      throw const Problem('That name is already in use.');
+    }
+    await _stage(into, target, (payload, created) async {
+      Future<void> visit(Map node, String path, int depth) async {
+        await checkpoint();
+        if (depth > 100) throw const Problem('Folder nesting is too deep.');
+        final id = node['id'] as int;
+        if (node['dir'] == true) {
+          await client.mkdir(path, _privateFolder);
+          created.add((path, true));
+          final children = await pull(id, -1) as List;
+          for (final child in children.cast<Map>()) {
+            await visit(
+              child,
+              remoteChild(path, child['name'] as String),
+              depth + 1,
+            );
+          }
+          return;
+        }
+        final size = node['size'] as int;
+        final output = await client.open(
+          path,
+          mode:
+              SftpFileOpenMode.write |
+              SftpFileOpenMode.create |
+              SftpFileOpenMode.exclusive,
+        );
+        created.add((path, false));
+        try {
+          await output.setStat(
+            SftpFileAttrs(
+              mode: SftpFileMode.value((node['mode'] as int) & 0x1c0),
+            ),
+          );
+          var done = 0;
+          do {
+            await checkpoint();
+            final bytes = await pull(id, done) as Uint8List;
+            if ((bytes.isEmpty && done < size) || done + bytes.length > size) {
+              throw const Problem('Source file changed.');
+            }
+            await checkpoint();
+            if (bytes.isNotEmpty) await output.writeBytes(bytes, offset: done);
+            done += bytes.length;
+            progress(done, size);
+          } while (done < size);
+        } finally {
+          await output.close();
+        }
+      }
+
+      await visit(root, payload, 0);
+    });
   }
 
   Future<void> _stage(
@@ -134,7 +204,7 @@ extension SftpActions on SftpTransfer {
     );
     final payload = remoteChild(temp, 'content');
     final created = <(String, bool)>[];
-    check();
+    await checkpoint();
     await client.mkdir(temp, _privateFolder);
     try {
       await write(payload, created);
@@ -160,7 +230,7 @@ extension SftpActions on SftpTransfer {
   // Upload a dropped directory privately, then publish the complete tree in
   // one no-replace rename. Local drag paths are never disposable imports.
   Future<void> uploadDropped(String local, String into) async {
-    check();
+    await checkpoint();
     final type = await FileSystemEntity.type(local, followLinks: false);
     if (type == FileSystemEntityType.file) return upload(File(local), into);
     if (type != FileSystemEntityType.directory) {
@@ -175,7 +245,7 @@ extension SftpActions on SftpTransfer {
     }
     await _stage(into, dest, (payload, created) async {
       Future<void> visit(Directory folder, String remote) async {
-        check();
+        await checkpoint();
         if (await FileSystemEntity.type(folder.path, followLinks: false) !=
             FileSystemEntityType.directory) {
           throw const Problem('Source folder changed.');
@@ -183,7 +253,7 @@ extension SftpActions on SftpTransfer {
         await client.mkdir(remote, _privateFolder);
         created.add((remote, true));
         await for (final child in folder.list(followLinks: false)) {
-          check();
+          await checkpoint();
           final leaf = child.uri.pathSegments.lastWhere((p) => p.isNotEmpty);
           if (leaf.startsWith('.') || child is Link) continue;
           final target = childPath(remote, leaf);
@@ -226,7 +296,7 @@ extension SftpActions on SftpTransfer {
     final temp = await destination.createTemp('ScreenRobin-');
     try {
       Future<void> visit(String remote, Directory local) async {
-        check();
+        await checkpoint();
         for (final e in await client.listdir(remote)) {
           final name = e.filename;
           if (name == '.' || name == '..') continue;
@@ -246,7 +316,7 @@ extension SftpActions on SftpTransfer {
       }
 
       await visit(source, temp);
-      check();
+      await checkpoint();
       await requireFree();
       await temp.rename(target);
     } catch (_) {
@@ -300,7 +370,7 @@ extension SftpActions on SftpTransfer {
           var done = 0;
           if (size > 0) {
             await for (final bytes in input.read(length: size)) {
-              check();
+              await checkpoint();
               await output.writeBytes(bytes, offset: done);
               done += bytes.length;
               progress(done, size);
@@ -319,11 +389,11 @@ extension SftpActions on SftpTransfer {
 
   Future<void> deleteItem(String dir, SftpName item) async {
     final path = remoteChild(dir, item.filename);
-    check();
+    await checkpoint();
     // Unlink a nested link itself, never traverse its target.
     if (item.attr.isSymbolicLink &&
         (await client.stat(path, followLink: false)).isSymbolicLink) {
-      check();
+      await checkpoint();
       await client.remove(path);
       return;
     }
@@ -333,7 +403,7 @@ extension SftpActions on SftpTransfer {
         if (entry.filename == '.' || entry.filename == '..') continue;
         await deleteItem(path, entry);
       }
-      check();
+      await checkpoint();
       await client.rmdir(path);
     } else {
       await client.remove(path);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -18,7 +19,27 @@ String childPath(String directory, String name) {
 class SftpTransfer {
   final SftpClient client;
   final void Function(int, int) progress;
-  bool canceled = false;
+  bool _canceled = false;
+  bool get canceled => _canceled;
+  set canceled(bool value) {
+    _canceled = value;
+    if (value) resume();
+  }
+
+  Completer<void>? _resume;
+  void pause() => _resume ??= Completer<void>();
+  void resume() {
+    _resume?.complete();
+    _resume = null;
+  }
+
+  Future<void> checkpoint() async {
+    while (_resume != null) {
+      await _resume!.future;
+    }
+    check();
+  }
+
   SftpTransfer(this.client, this.progress);
 
   void check() {
@@ -32,7 +53,7 @@ class SftpTransfer {
       throw const Problem('Choose regular files only.');
     }
     final length = await file.length();
-    check();
+    await checkpoint();
     final remote = await client.open(
       path,
       mode:
@@ -44,7 +65,7 @@ class SftpTransfer {
     try {
       try {
         await for (final bytes in file.openRead()) {
-          check();
+          await checkpoint();
           await remote.writeBytes(
             bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
             offset: done,
@@ -52,7 +73,7 @@ class SftpTransfer {
           done += bytes.length;
           progress(done, length);
         }
-        check();
+        await checkpoint();
         if (done != length) {
           throw const Problem('The file changed during upload.');
         }
@@ -80,7 +101,7 @@ class SftpTransfer {
       throw const Problem('Choose a regular file.');
     }
     final length = attrs.size!;
-    check();
+    await checkpoint();
     final remote = await client.open(path);
     try {
       await local.create(exclusive: true);
@@ -90,13 +111,13 @@ class SftpTransfer {
         try {
           if (length > 0) {
             await for (final chunk in remote.read(length: length)) {
-              check();
+              await checkpoint();
               await output.writeFrom(chunk);
               done += chunk.length;
               progress(done, length);
             }
           }
-          check();
+          await checkpoint();
           if (done != length) {
             throw const Problem('The file changed during download.');
           }

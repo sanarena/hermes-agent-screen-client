@@ -6,7 +6,8 @@ _SftpBrowserState? _receiver;
 class _Selection {
   final String from;
   final List<SftpName> items;
-  const _Selection(this.from, this.items);
+  final String? source;
+  const _Selection(this.from, this.items, [this.source]);
 }
 
 // Unique across tabs in an engine. A delayed Finder request must never
@@ -17,7 +18,6 @@ class _Export {
   final String from;
   final Map<int, SftpName> remaining;
   final idle = Stopwatch()..start();
-  String? failure;
 
   _Export(_Selection group)
     : from = group.from,
@@ -71,25 +71,18 @@ extension _Drag on _SftpBrowserState {
       batch.idle.reset();
       if (batch.remaining.isEmpty) exports.remove(args['id']);
       final output = File(args['path'] as String);
-      // Finder can request all names concurrently, while the transfer
-      // progress and cancel button belong to a single operation at a time.
-      var ok = false;
-      writing = writing.then((_) async {
-        if (!mounted || busy || prompting) return;
-        await run(() async {
-          await start(indeterminate: true).downloadItem(
-            batch.from,
-            item,
-            output.parent,
-            asName: output.uri.pathSegments.last,
-          );
-          message = batch.failure ?? 'Download complete.';
-          ok = true;
-        });
-        if (!ok) batch.failure = message;
-      });
-      await writing;
-      return ok;
+      final job = enqueue(
+        'Finder',
+        item.filename,
+        (task) => task.downloadItem(
+          batch.from,
+          item,
+          output.parent,
+          asName: output.uri.pathSegments.last,
+        ),
+        retryable: false,
+      );
+      return job.result.future;
     }
     if (!canDrop || _receiver != this) return false;
     if (call.method != 'drop') return false;
@@ -144,34 +137,15 @@ extension _Drag on _SftpBrowserState {
     if (allow != true || !mounted || !widget.active || path != dest) {
       return false;
     }
-    var completed = 0;
-    await run(() async {
-      final task = start(indeterminate: true);
-      try {
+    for (final local in paths) {
+      enqueue('Upload', localName(local), (task) async {
         if (await task.client.absolute(dest) != dest) {
-          throw const Problem('Destination changed. Refresh and try again.');
+          throw const Problem('Destination changed.');
         }
-        for (final local in paths) {
-          await task.uploadDropped(local, dest);
-          completed++;
-        }
-        message = 'Uploaded $completed ${completed == 1 ? 'item' : 'items'}.';
-      } catch (error) {
-        final reason = error is Problem
-            ? error.message
-            : 'Check access and existing names.';
-        throw Problem('$completed of ${paths.length} uploaded. $reason');
-      } finally {
-        if (mounted) {
-          try {
-            await load(path);
-          } catch (_) {
-            stale = true;
-          }
-        }
-      }
-    });
-    return completed == paths.length;
+        await task.uploadDropped(local, dest);
+      });
+    }
+    return true;
   }
 
   Future<void> startFinderDrag(_Selection group) async {
@@ -185,6 +159,7 @@ extension _Drag on _SftpBrowserState {
     try {
       final accepted = await _drops.invokeMethod<bool>('promise', {
         'id': id,
+        'owner': owner,
         'items': [
           for (final item in group.items)
             {'name': item.filename, 'directory': item.attr.isDirectory},
@@ -195,8 +170,91 @@ extension _Drag on _SftpBrowserState {
     exports.remove(id);
   }
 
+  Future<void> cleanDrag(Directory? dir) async {
+    if (dir == null) return;
+    try {
+      await dir.delete(recursive: true);
+    } on FileSystemException {
+      // The receiving file manager can still have an open handle.
+    }
+  }
+
+  // GTK and the Windows shell accept real paths. Stage only on an explicit
+  // request, so ordinary in-app drags never download the selection.
+  Future<void> prepareDrag(List<SftpName> items) async {
+    final from = path;
+    enqueue('Prepare drag', items.first.filename, (task) async {
+      final dir = await Directory.systemTemp.createTemp('screenrobin-drag-');
+      try {
+        for (final e in items) {
+          await task.downloadItem(from, e, dir);
+        }
+        if (!mounted) {
+          await cleanDrag(dir);
+          return;
+        }
+        unawaited(cleanDrag(readyDrag));
+        viewChanged(() => readyDrag = dir);
+      } catch (_) {
+        await cleanDrag(dir);
+        rethrow;
+      }
+    });
+  }
+
+  Widget preparedBar(Directory dir) => ColoredBox(
+    color: design.raised,
+    child: Row(
+      children: [
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) async {
+              try {
+                final paths = await dir
+                    .list(followLinks: false)
+                    .map((e) => e.path)
+                    .toList();
+                if (!mounted || readyDrag != dir) return;
+                if (await _drops.invokeMethod<bool>('export', paths) != true) {
+                  throw const Problem('Drag canceled.');
+                }
+              } catch (_) {
+                if (mounted) {
+                  viewChanged(() => message = 'Drag again or choose Download.');
+                }
+              }
+            },
+            child: const Row(
+              children: [
+                SizedBox(width: 10),
+                Icon(Icons.drag_indicator, color: _accent),
+                SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    'Drag to your file manager',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Discard temporary copies',
+          icon: const Icon(Icons.close),
+          onPressed: () {
+            viewChanged(() => readyDrag = null);
+            unawaited(cleanDrag(dir));
+          },
+        ),
+      ],
+    ),
+  );
+
   void dragging(bool value) {
     if (!mounted) return;
+    spring?.cancel();
     poll?.cancel();
     revision++;
     viewChanged(() => draggingItems = value);
@@ -206,7 +264,8 @@ extension _Drag on _SftpBrowserState {
   Widget dragSource(SftpName e, Widget child, {_Selection? group}) {
     final checked = selected.containsKey(e.filename);
     final data =
-        group ?? _Selection(path, checked ? selected.values.toList() : [e]);
+        group ??
+        _Selection(path, checked ? selected.values.toList() : [e], owner);
     return Draggable<_Selection>(
       data: data,
       maxSimultaneousDrags: busy ? 0 : 1,
@@ -217,7 +276,8 @@ extension _Drag on _SftpBrowserState {
         dragging(true);
         if (Platform.isMacOS && canDrop) unawaited(startFinderDrag(data));
       },
-      onDragEnd: (_) => dragging(false),
+      onDragCompleted: () => dragging(false),
+      onDraggableCanceled: (_, _) => dragging(false),
       dragAnchorStrategy: pointerDragAnchorStrategy,
       feedback: Material(
         color: Colors.transparent,
@@ -254,22 +314,31 @@ extension _Drag on _SftpBrowserState {
   }
 
   Future<void> dropRemote(_Selection data, String? destination) async {
-    if (!canDrop || path != data.from) return;
+    spring?.cancel();
+    if (!canDrop) return;
+    if (data.source != owner && destination != null) {
+      final source = _browsers[data.source];
+      if (source != null) await importOffer(source.offer(data), destination);
+      return;
+    }
     if (destination == null) {
       final local = await prompt(peerDestination);
       if (local == null || !mounted || !widget.active) return;
-      await change(
-        data.items,
-        'Downloaded',
-        (task, e) => task.downloadItem(data.from, e, Directory(local)),
-      );
+      for (final e in data.items) {
+        enqueue(
+          'Download',
+          e.filename,
+          (task) => task.downloadItem(data.from, e, Directory(local)),
+        );
+      }
       return;
     }
     final keys = HardwareKeyboard.instance;
     final move = !keys.isAltPressed && !keys.isControlPressed;
     await change(data.items, move ? 'Moved' : 'Copied', (task, e) async {
       if (e == data.items.first) {
-        if (await sftp!.absolute(destination) != destination ||
+        if (await sftp!.absolute(data.from) != data.from ||
+            await sftp!.absolute(destination) != destination ||
             !(await sftp!.stat(destination, followLink: false)).isDirectory) {
           throw const Problem('Destination changed. Refresh and try again.');
         }
@@ -277,6 +346,7 @@ extension _Drag on _SftpBrowserState {
       }
       final name = await task.pasteItem(data.from, e, destination, cut: move);
       if (move) {
+        rememberMove(data.from, e, destination, name);
         if (e.attr.isDirectory) {
           relocate(
             remoteChild(data.from, e.filename),
@@ -288,28 +358,47 @@ extension _Drag on _SftpBrowserState {
     });
   }
 
-  Widget dropTarget(String? dir, Widget child) => DragTarget<_Selection>(
-    onWillAcceptWithDetails: (d) =>
-        canDrop &&
-        d.data.from == path &&
-        dir != path &&
-        (dir == null ||
-            !d.data.items.any(
-              (item) =>
-                  item.attr.isDirectory &&
-                  remoteChild(path, item.filename) == dir,
-            )),
-    onAcceptWithDetails: (d) => dropRemote(d.data, dir),
-    builder: (_, items, _) => DecoratedBox(
-      position: DecorationPosition.foreground,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(9),
-        border: items.isEmpty ? null : Border.all(width: 2, color: _accent),
-        color: items.isEmpty ? null : const Color(0x28549eff),
-      ),
-      child: child,
-    ),
-  );
+  Widget dropTarget(String? dir, Widget child, {bool background = false}) =>
+      DragTarget<_Selection>(
+        onWillAcceptWithDetails: (d) {
+          if (!canDrop) return false;
+          if (d.data.source == owner) {
+            if (dir == d.data.from || (dir == path && !background)) {
+              return false;
+            }
+            if (dir != null &&
+                d.data.items.any(
+                  (e) =>
+                      e.attr.isDirectory &&
+                      remoteChild(d.data.from, e.filename) == dir,
+                )) {
+              return false;
+            }
+          }
+          if (dir != null && !background && !stagedFiles && dir != path) {
+            spring?.cancel();
+            spring = Timer(const Duration(milliseconds: 850), () {
+              if (canDrop && _browsers[d.data.source]?.draggingItems == true) {
+                navigate(dir);
+              }
+            });
+          }
+          return true;
+        },
+        onLeave: (_) {
+          spring?.cancel();
+        },
+        onAcceptWithDetails: (d) => dropRemote(d.data, dir),
+        builder: (_, items, _) => DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(9),
+            border: items.isEmpty ? null : Border.all(width: 2, color: _accent),
+            color: items.isEmpty ? null : const Color(0x28549eff),
+          ),
+          child: child,
+        ),
+      );
 
   Widget dragBar() => ColoredBox(
     color: _chrome,

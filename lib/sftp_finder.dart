@@ -26,7 +26,11 @@ String _basename(String dir) =>
 
 String _size(SftpName e) {
   if (!e.attr.isFile || e.attr.size == null) return '—';
-  var value = e.attr.size!.toDouble();
+  return bytesLabel(e.attr.size!);
+}
+
+String bytesLabel(int bytes) {
+  var value = bytes.toDouble();
   for (final unit in ['B', 'KB', 'MB', 'GB', 'TB', 'PB']) {
     if (value < 1000 || unit == 'PB') {
       return '${value.toStringAsFixed(unit == 'B' || value >= 100 || value == value.round() ? 0 : 1)} $unit';
@@ -83,8 +87,9 @@ extension _Finder on _SftpBrowserState {
                 if (compact &&
                     (bounds.maxHeight >= 225 || searchFocus.hasFocus))
                   compactTools(tools),
+                if (readyDrag != null) preparedBar(readyDrag!),
                 if (selecting && !busy) selectionBar(),
-                if (clipboard.isNotEmpty && !busy && !selecting) clipboardBar(),
+                if (!busy && !selecting) shareBar(),
                 if (busy)
                   Row(
                     children: [
@@ -107,7 +112,11 @@ extension _Finder on _SftpBrowserState {
                     behavior: HitTestBehavior.opaque,
                     onSecondaryTapUp: (d) => menu(null, d.globalPosition),
                     onLongPress: stagedFiles ? () => menu(null, null) : null,
-                    child: selectionArea(files(width, compact)),
+                    child: dropTarget(
+                      path,
+                      selectionArea(files(width, compact)),
+                      background: true,
+                    ),
                   ),
                 ),
                 if (draggingItems && bounds.maxHeight > 170)
@@ -222,7 +231,7 @@ extension _Finder on _SftpBrowserState {
       tool(
         'Upload files',
         Icons.file_upload_outlined,
-        ready ? () => run(upload) : null,
+        ready ? upload : null,
         size: size,
       ),
       tool(
@@ -375,6 +384,7 @@ extension _Finder on _SftpBrowserState {
               ),
             ),
           ),
+          if (width >= 360) transferButton(),
           moreMenu(ready, compact, width),
           if (!compact) ...[
             const SizedBox(width: 6),
@@ -387,113 +397,134 @@ extension _Finder on _SftpBrowserState {
 
   void togglePin() => viewChanged(() {
     if (!pins.remove(path)) pins.add(path);
+    savePins();
   });
 
-  Widget moreMenu(bool ready, bool compact, double width) =>
-      PopupMenuButton<Object>(
-        tooltip: 'View options',
-        enabled: ready,
-        padding: EdgeInsets.zero,
-        iconSize: 21,
-        icon: const Icon(Icons.more_horiz_rounded),
-        onSelected: (value) {
-          if (value is _Order) {
-            sortBy(value);
-            return;
-          }
-          if (value is String) {
-            navigate(value);
-            return;
-          }
-          if (value == Icons.visibility_outlined) toggleHidden();
-          if (value == Icons.chevron_right_rounded && forward.isNotEmpty) {
-            navigate(forward.last, step: 1);
-          }
-          if (value == Icons.star_outline_rounded) togglePin();
-          if (value == Icons.drive_folder_upload_outlined) goToFolder();
-        },
-        itemBuilder: (_) => [
-          const PopupMenuItem(
-            enabled: false,
-            height: 30,
-            child: Text('Sort by', style: _subtle),
+  Widget moreMenu(
+    bool ready,
+    bool compact,
+    double width,
+  ) => PopupMenuButton<Object>(
+    tooltip: 'View options',
+    enabled: ready,
+    padding: EdgeInsets.zero,
+    iconSize: 21,
+    icon: const Icon(Icons.more_horiz_rounded),
+    onSelected: (value) {
+      if (value is _Order) {
+        sortBy(value);
+        return;
+      }
+      if (value is String) {
+        navigate(value);
+        return;
+      }
+      if (value == Icons.swap_vert_rounded) showTransfers();
+      if (value == Icons.vertical_split) togglePane();
+      if (value == Icons.undo) undoMove();
+      if (value == Icons.photo_outlined) {
+        viewChanged(() => previews = !previews);
+      }
+      if (value == Icons.visibility_outlined) toggleHidden();
+      if (value == Icons.chevron_right_rounded && forward.isNotEmpty) {
+        navigate(forward.last, step: 1);
+      }
+      if (value == Icons.star_outline_rounded) togglePin();
+      if (value == Icons.drive_folder_upload_outlined) goToFolder();
+    },
+    itemBuilder: (_) => [
+      const PopupMenuItem(
+        enabled: false,
+        height: 30,
+        child: Text('Sort by', style: _subtle),
+      ),
+      for (final value in _Order.values)
+        PopupMenuItem(
+          value: value,
+          height: 42,
+          child: Row(
+            children: [
+              SizedBox(
+                width: 28,
+                child: order == value
+                    ? Icon(
+                        ascending
+                            ? Icons.arrow_upward_rounded
+                            : Icons.arrow_downward_rounded,
+                        size: 16,
+                        color: _accent,
+                      )
+                    : null,
+              ),
+              Text(value.label),
+            ],
           ),
-          for (final value in _Order.values)
-            PopupMenuItem(
-              value: value,
-              height: 42,
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 28,
-                    child: order == value
-                        ? Icon(
-                            ascending
-                                ? Icons.arrow_upward_rounded
-                                : Icons.arrow_downward_rounded,
-                            size: 16,
-                            color: _accent,
-                          )
-                        : null,
+        ),
+      const PopupMenuDivider(),
+      for (final item in [
+        (
+          Icons.visibility_outlined,
+          showHidden ? 'Hide hidden files' : 'Show hidden files',
+        ),
+        (
+          Icons.star_outline_rounded,
+          pins.contains(path) ? 'Unpin folder' : 'Pin folder',
+        ),
+        (Icons.drive_folder_upload_outlined, 'Go to folder'),
+        if (width < 360) (Icons.swap_vert_rounded, 'Transfers'),
+        if (!stagedFiles && (width >= 720 || split || widget.closePane != null))
+          (
+            Icons.vertical_split,
+            split || widget.closePane != null
+                ? 'Close split view'
+                : 'Split view',
+          ),
+        if (history.isNotEmpty) (Icons.undo, 'Undo last move or rename'),
+        (
+          Icons.photo_outlined,
+          previews ? 'Hide image previews' : 'Show image previews',
+        ),
+      ])
+        PopupMenuItem(
+          value: item.$1,
+          child: Row(
+            children: [
+              Icon(item.$1, color: _accent, size: 18),
+              const SizedBox(width: 10),
+              Flexible(child: Text(item.$2)),
+            ],
+          ),
+        ),
+      if (compact && width < 380 && forward.isNotEmpty)
+        const PopupMenuItem(
+          value: Icons.chevron_right_rounded,
+          child: Text('Forward'),
+        ),
+      if (compact || !sidebar || MediaQuery.sizeOf(context).width < 940) ...[
+        const PopupMenuDivider(),
+        for (final dir in {?home, '/', ...pins})
+          PopupMenuItem(
+            value: dir,
+            child: Row(
+              children: [
+                const FileGlyph(FileKind.folder, 21),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    dir == '/'
+                        ? 'File system'
+                        : dir == home
+                        ? 'Home'
+                        : dir,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  Text(value.label),
-                ],
-              ),
-            ),
-          const PopupMenuDivider(),
-          for (final item in [
-            (
-              Icons.visibility_outlined,
-              showHidden ? 'Hide hidden files' : 'Show hidden files',
-            ),
-            (
-              Icons.star_outline_rounded,
-              pins.contains(path) ? 'Unpin folder' : 'Pin folder',
-            ),
-            (Icons.drive_folder_upload_outlined, 'Go to folder'),
-          ])
-            PopupMenuItem(
-              value: item.$1,
-              child: Row(
-                children: [
-                  Icon(item.$1, color: _accent, size: 18),
-                  const SizedBox(width: 10),
-                  Flexible(child: Text(item.$2)),
-                ],
-              ),
-            ),
-          if (compact && width < 380 && forward.isNotEmpty)
-            const PopupMenuItem(
-              value: Icons.chevron_right_rounded,
-              child: Text('Forward'),
-            ),
-          if (compact ||
-              !sidebar ||
-              MediaQuery.sizeOf(context).width < 940) ...[
-            const PopupMenuDivider(),
-            for (final dir in {?home, '/', ...pins})
-              PopupMenuItem(
-                value: dir,
-                child: Row(
-                  children: [
-                    const FileGlyph(FileKind.folder, 21),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        dir == '/'
-                            ? 'File system'
-                            : dir == home
-                            ? 'Home'
-                            : dir,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
                 ),
-              ),
-          ],
-        ],
-      );
+              ],
+            ),
+          ),
+      ],
+    ],
+  );
 
   Widget sidePanel() {
     Widget section(String title) => Padding(
@@ -774,6 +805,7 @@ extension _Finder on _SftpBrowserState {
     late final group = _Selection(
       path,
       selected.values.toList(growable: false),
+      owner,
     );
     Widget buildEntry(BuildContext context, int index) {
       final e = visible[index], kind = FileKind.of(e);
@@ -876,7 +908,7 @@ extension _Finder on _SftpBrowserState {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                FileGlyph(kind, compact ? 59 : 70),
+                thumbnail(e, kind, compact ? 59 : 70),
                 const SizedBox(height: 7),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),

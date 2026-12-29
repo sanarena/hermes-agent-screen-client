@@ -1,5 +1,6 @@
 import Carbon.HIToolbox
 import Cocoa
+import Quartz
 import CryptoKit
 import ServiceManagement
 import SystemConfiguration
@@ -86,16 +87,114 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
     syncCursor()
   }
 
+  // Every Mac viewer has a separate Flutter engine. Relay requests only to
+  // live SFTP windows. No server credentials or local paths go on the drag board.
+  private var sessions: FlutterMethodChannel!
+  private var fileFocus: String?
+  private var participants = Set<String>()
+  private static var jobLists = [String: [String: Any]]()
+  private static var clipboardOffer: [String: Any]?
+
+  private static func participant(_ owner: String) -> MainFlutterWindow? {
+    if let main = library, main.participants.contains(owner) { return main }
+    return children.values.first { $0.participants.contains(owner) }
+  }
+
+  private func broadcast(_ data: [String: Any]) {
+    guard let owner = data["owner"] as? String else { return }
+    if data["jobs"] != nil { Self.jobLists[owner] = data }
+    if let offer = data["offer"] { Self.clipboardOffer = offer as? [String: Any] }
+    if data["closed"] as? Bool == true {
+      Self.jobLists.removeValue(forKey: owner)
+      if fileFocus == owner { fileFocus = nil }
+      participants.remove(owner)
+      if Self.clipboardOffer?["owner"] as? String == owner { Self.clipboardOffer = nil }
+    }
+    for window in Array(Self.children.values) + [Self.library].compactMap({ $0 })
+    where window !== self && !window.participants.isEmpty {
+      window.sessions.invokeMethod("notice", arguments: data)
+    }
+  }
+
+  private func sessionCall(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    guard let data = call.arguments as? [String: Any], let owner = data["owner"] as? String else {
+      result(nil); return
+    }
+    switch call.method {
+    case "focus":
+      if data["focused"] as? Bool == true { fileFocus = owner }
+      else if fileFocus == owner { fileFocus = nil }
+    case "join":
+      participants.insert(owner)
+      for notice in Self.jobLists.values { sessions.invokeMethod("notice", arguments: notice) }
+      if let offer = Self.clipboardOffer {
+        sessions.invokeMethod("notice", arguments: ["owner": owner, "offer": offer])
+      }
+    case "notice", "leave":
+      if participants.contains(owner) { broadcast(data) }
+    case "request":
+      if !participants.isEmpty, let target = Self.participant(owner) {
+        target.sessions.invokeMethod("request", arguments: data, result: result)
+        return
+      }
+    default: break
+    }
+    result(nil)
+  }
+
+  private func editText(_ path: String, _ result: @escaping FlutterResult) {
+    let pick = NSOpenPanel()
+    pick.directoryURL = URL(fileURLWithPath: "/Applications")
+    pick.title = "Choose a text editor"
+    pick.message = "Saving changes in this editor updates the remote file while ScreenRobin watches it."
+    pick.prompt = "Open in editor"
+    pick.allowedFileTypes = ["app"]
+    pick.beginSheetModal(for: self) { response in
+      guard response == .OK, let app = pick.url else { result(false); return }
+      NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: app,
+        configuration: NSWorkspace.OpenConfiguration()) { _, error in
+          DispatchQueue.main.async { result(error == nil) }
+        }
+    }
+  }
+
+  private func quickLook(_ path: String, _ result: @escaping FlutterResult) {
+    let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: min(840, frame.width),
+      height: min(620, frame.height)), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    sheet.title = "Quick Look"
+    guard let preview = QLPreviewView(frame: sheet.contentView!.bounds, style: .normal) else {
+      result(FlutterError(code: "preview", message: "Preview unavailable", details: nil)); return
+    }
+    let close = NSButton(title: "Done", target: self, action: #selector(closePreview))
+    close.keyEquivalent = "\r"
+    close.frame = NSRect(x: sheet.frame.width - 92, y: 6, width: 82, height: 30)
+    close.autoresizingMask = [.minXMargin,.maxYMargin]
+    preview.frame.origin.y = 42
+    preview.frame.size.height -= 42
+    preview.autoresizingMask = [.width,.height]
+    sheet.contentView?.addSubview(close)
+    sheet.contentView?.addSubview(preview)
+    preview.previewItem = URL(fileURLWithPath: path) as NSURL
+    beginSheet(sheet) { _ in
+      preview.close()
+      result(nil)
+    }
+  }
+  @objc private func closePreview() {
+    if let panel = attachedSheet { endSheet(panel) }
+  }
+
   private var sftpDrops: FlutterMethodChannel!
   private var acceptsSftp = false
   private var latestDrag: NSEvent?
 
   private struct Export {
     let id: Int
+    let owner: String
     let items: [[String: Any]]
   }
   private var pendingExport: Export?
-  private var exporting: Int?
+  private var exporting: Export?
 
   override func sendEvent(_ event: NSEvent) {
     if acceptsSftp {
@@ -119,13 +218,13 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
 
   private func promise(_ value: Any?) -> Bool {
     guard acceptsSftp, latestDrag != nil, let args = value as? [String: Any],
-      let id = args["id"] as? Int, let items = args["items"] as? [[String: Any]],
+      let id = args["id"] as? Int, let owner = args["owner"] as? String, let items = args["items"] as? [[String: Any]],
       !items.isEmpty, items.allSatisfy({ item in
         guard let name = item["name"] as? String, item["directory"] is Bool else { return false }
         return !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
       })
     else { return false }
-    pendingExport = Export(id: id, items: items)
+    pendingExport = Export(id: id, owner: owner, items: items)
     // The first drag event may already have crossed the window edge.
     exportIfOutside()
     return true
@@ -137,7 +236,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
     guard !view.bounds.contains(pos) else { return }
     pendingExport = nil
     latestDrag = nil
-    exporting = batch.id
+    exporting = batch
     // AppKit takes over tracking, so Flutter won't get the real mouse-up.
     // End the internal drag outside all Flutter targets before handing it off.
     if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: event.locationInWindow,
@@ -162,14 +261,14 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
 
   func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint,
                        operation: NSDragOperation) {
-    if let id = exporting, operation.isEmpty {
+    if let id = exporting?.id, operation.isEmpty {
       sftpDrops.invokeMethod("cancelPromise", arguments: id)
     }
     exporting = nil
   }
 
   func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-    context == .outsideApplication ? .copy : []
+    .copy
   }
 
   func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType type: String) -> String {
@@ -376,6 +475,11 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
       result(nil)
     }
     observeVisibility()
+    sessions = FlutterMethodChannel(name: "dev.hermesscreens/sftp-sessions", binaryMessenger: messenger)
+    sessions.setMethodCallHandler { [weak self] call, result in
+      guard let self else { result(nil); return }
+      self.sessionCall(call, result)
+    }
     sftpDrops = FlutterMethodChannel(name: "dev.hermesscreens/sftp-drag", binaryMessenger: messenger)
     sftpDrops.setMethodCallHandler { [weak self] call, result in
       guard let self else { result(false); return }
@@ -389,7 +493,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
       default: result(FlutterMethodNotImplemented)
       }
     }
-    registerForDraggedTypes([.fileURL])
+    registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
     let files = FlutterMethodChannel(name: "dev.hermesscreens/files", binaryMessenger: messenger)
     files.setMethodCallHandler { [weak self] call, result in
       guard let self else {
@@ -434,6 +538,10 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
           }
           if picking || key { result(picker.urls.map { $0.path }) } else { result(picker.url?.path) }
         }
+      case "quickLook", "editText":
+        guard let path = call.arguments as? String else { result(false); return }
+        if call.method == "quickLook" { self.quickLook(path, result) } else { self.editText(path, result) }
+        return
       case "reveal":
         if let path = call.arguments as? String {
           NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -600,6 +708,23 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
     return child
   }
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if acceptsSftp, event.modifierFlags.intersection([.command,.shift,.option,.control]) == .command,
+       event.charactersIgnoringModifiers?.lowercased() == "s" {
+      if !event.isARepeat { sessions.invokeMethod("save", arguments: [:]) }
+      return true
+    }
+    // The Edit menu otherwise consumes Cmd+C/V before Flutter can dispatch
+    // them to a non-text file list. Leave normal text responders untouched.
+    if acceptsSftp, let owner = fileFocus, event.modifierFlags.contains(.command),
+       event.modifierFlags.intersection([.option,.control]).isEmpty,
+       let key = event.charactersIgnoringModifiers?.lowercased(),
+       ["a","c","v","x","d","i","z","f","r","g","n","1","2"].contains(key) {
+      if !event.isARepeat {
+        sessions.invokeMethod("key", arguments: ["owner":owner,"key":key,
+          "shift":event.modifierFlags.contains(.shift)])
+      }
+      return true
+    }
     if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
       let index = Int(event.charactersIgnoringModifiers ?? ""), index > 0,
       index <= Self.tabOrder.count
@@ -624,9 +749,21 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
   }
 
   func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-    (remote || acceptsSftp) && sender.draggingPasteboard.availableType(from: [.fileURL]) != nil ? .copy : []
+    if let source = sender.draggingSource as? MainFlutterWindow {
+      return source !== self && acceptsSftp && source.exporting != nil ? .copy : []
+    }
+    return (remote || acceptsSftp) && sender.draggingPasteboard.availableType(from: [.fileURL]) != nil ? .copy : []
   }
   func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    if let source = sender.draggingSource as? MainFlutterWindow, source !== self,
+       acceptsSftp, let batch = source.exporting {
+      makeKeyAndOrderFront(nil)
+      source.sessions.invokeMethod("request", arguments: ["drag": batch.id, "owner": batch.owner]) {
+        [weak self] value in
+        if let offer = value as? [String: Any] { self?.sessions.invokeMethod("drag", arguments: offer) }
+      }
+      return true
+    }
     guard remote || acceptsSftp,
       let urls = sender.draggingPasteboard.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
@@ -660,6 +797,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
       super.close()
       return
     }
+    for id in Array(participants) { broadcast(["owner": id, "closed": true, "jobs": []]) }
     saveFrame(usingName: frameKey)
     deviceFrame()
     shareRevision(nil)

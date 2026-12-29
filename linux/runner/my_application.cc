@@ -94,6 +94,34 @@ static void my_application_activate(GApplication* application) {
       drops, [](FlMethodChannel*, FlMethodCall* call, gpointer data) {
         auto* widget = GTK_WIDGET(data);
         auto* args = fl_method_call_get_args(call);
+        if (g_strcmp0(fl_method_call_get_name(call), "export") == 0 &&
+            args && fl_value_get_type(args) == FL_VALUE_TYPE_LIST) {
+          auto* uris = g_ptr_array_new_with_free_func(g_free);
+          const auto count = fl_value_get_length(args);
+          for (size_t i = 0; i < count; ++i) {
+            auto* entry = fl_value_get_list_value(args, i);
+            if (fl_value_get_type(entry) != FL_VALUE_TYPE_STRING) break;
+            auto* uri = g_filename_to_uri(fl_value_get_string(entry), nullptr, nullptr);
+            if (!uri) break;
+            g_ptr_array_add(uris, uri);
+          }
+          bool started = false;
+          if (count && uris->len == count) {
+            g_ptr_array_add(uris, nullptr);
+            g_object_set_data_full(G_OBJECT(widget), "prepared-uris",
+                g_ptr_array_free(uris, FALSE), [](gpointer data) { g_strfreev(static_cast<gchar**>(data)); });
+            auto* targets = gtk_target_list_new(nullptr, 0);
+            gtk_target_list_add_uri_targets(targets, 0);
+            started = gtk_drag_begin_with_coordinates(widget, targets,
+                GDK_ACTION_COPY, 1, nullptr, -1, -1) != nullptr;
+            gtk_target_list_unref(targets);
+          } else {
+            g_ptr_array_free(uris, TRUE);
+          }
+          g_autoptr(FlValue) result = fl_value_new_bool(started);
+          fl_method_call_respond_success(call, result, nullptr);
+          return;
+        }
         if (g_strcmp0(fl_method_call_get_name(call), "enabled") != 0 ||
             !args || fl_value_get_type(args) != FL_VALUE_TYPE_BOOL) {
           fl_method_call_respond_not_implemented(call, nullptr);
@@ -108,9 +136,16 @@ static void my_application_activate(GApplication* application) {
         }
         fl_method_call_respond_success(call, nullptr, nullptr);
       }, view, nullptr);
+  g_signal_connect(view, "drag-data-get",
+      G_CALLBACK(+[](GtkWidget* widget, GdkDragContext*, GtkSelectionData* selection,
+                     guint, guint, gpointer) {
+        auto** uris = static_cast<gchar**>(g_object_get_data(G_OBJECT(widget), "prepared-uris"));
+        if (uris) gtk_selection_data_set_uris(selection, uris);
+      }), nullptr);
   g_signal_connect(view, "drag-data-received",
-      G_CALLBACK(+[](GtkWidget*, GdkDragContext*, gint, gint,
+      G_CALLBACK(+[](GtkWidget* widget, GdkDragContext* context, gint, gint,
                      GtkSelectionData* selection, guint, guint, gpointer data) {
+        if (gtk_drag_get_source_widget(context) == widget) return;
         g_auto(GStrv) uris = gtk_selection_data_get_uris(selection);
         if (!uris) return;
         g_autoptr(FlValue) paths = fl_value_new_list();

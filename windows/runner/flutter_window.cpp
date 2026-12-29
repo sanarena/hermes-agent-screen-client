@@ -2,12 +2,51 @@
 #include "host_bridge.h"
 #include "utils.h"
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 #include <optional>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+bool ExportFiles(HWND window, const flutter::EncodableList& paths) {
+  if (paths.empty() || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return false;
+  if (FAILED(OleInitialize(nullptr))) return false;
+  std::vector<PCIDLIST_ABSOLUTE> items;
+  for (const auto& entry : paths) {
+    const auto* path = std::get_if<std::string>(&entry);
+    if (!path) break;
+    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                          path->c_str(), -1, nullptr, 0);
+    if (count <= 0) break;
+    std::wstring name(static_cast<size_t>(count), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path->c_str(), -1,
+                        name.data(), count);
+    PIDLIST_ABSOLUTE id = nullptr;
+    if (FAILED(SHParseDisplayName(name.c_str(), nullptr, &id, 0, nullptr))) break;
+    items.push_back(id);
+  }
+  DWORD effect = DROPEFFECT_NONE;
+  {
+    Microsoft::WRL::ComPtr<IShellItemArray> files;
+    Microsoft::WRL::ComPtr<IDataObject> object;
+    if (items.size() == paths.size() &&
+        SUCCEEDED(SHCreateShellItemArrayFromIDLists(
+            static_cast<UINT>(items.size()), items.data(), files.GetAddressOf())) &&
+        SUCCEEDED(files->BindToHandler(nullptr, BHID_DataObject,
+                                      IID_PPV_ARGS(object.GetAddressOf())))) {
+      SHDoDragDrop(window, object.Get(), nullptr, DROPEFFECT_COPY, &effect);
+    }
+  }
+  for (auto* item : items) CoTaskMemFree(const_cast<PIDLIST_ABSOLUTE>(item));
+  OleUninitialize();
+  return effect == DROPEFFECT_COPY;
+}
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -56,6 +95,11 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), "dev.hermesscreens/sftp-drag",
       &flutter::StandardMethodCodec::GetInstance());
   drops.SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "export") {
+      const auto* paths = std::get_if<flutter::EncodableList>(call.arguments());
+      result->Success(flutter::EncodableValue(paths && ExportFiles(GetHandle(), *paths)));
+      return;
+    }
     const auto* enabled = std::get_if<bool>(call.arguments());
     if (call.method_name() != "enabled" || !enabled) {
       result->NotImplemented();

@@ -3,6 +3,12 @@ import 'package:flutter/material.dart';
 import 'design.dart' as design;
 
 enum FileAction {
+  preview('Quick Look', Icons.visibility_outlined),
+  edit('Edit text', Icons.edit_note),
+  info('Get Info', Icons.info_outline),
+  export('Prepare drag out', Icons.open_in_new),
+  download('Download', Icons.download_outlined),
+  duplicate('Duplicate', Icons.copy_all),
   select('Select', Icons.check_box_outlined),
   rename('Rename', Icons.drive_file_rename_outline),
   copy('Copy', Icons.copy_rounded),

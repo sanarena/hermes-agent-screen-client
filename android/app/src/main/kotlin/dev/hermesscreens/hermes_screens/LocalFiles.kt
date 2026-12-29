@@ -1,6 +1,7 @@
 package dev.hermesscreens.hermes_screens
 
 import android.app.Activity
+import androidx.core.content.FileProvider
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract as Docs
@@ -53,6 +54,9 @@ internal class LocalFiles(private val activity: Activity, messenger: BinaryMesse
 
     init {
         worker.execute {
+            File(activity.cacheDir, "clipboard").listFiles()?.filter {
+                it.name.startsWith("preview-") && it.lastModified() < System.currentTimeMillis() - 86400000
+            }?.forEach { it.delete() }
             imports.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000 }
                 ?.forEach { it.deleteRecursively() }
         }
@@ -69,6 +73,26 @@ internal class LocalFiles(private val activity: Activity, messenger: BinaryMesse
         .getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
 
     private fun pick(call: MethodCall, reply: MethodChannel.Result) {
+        if (call.method == "quickLook") {
+            try {
+                val file = File(call.arguments as String).canonicalFile
+                require(file.parentFile?.parentFile == activity.cacheDir.canonicalFile &&
+                        file.parentFile?.name?.startsWith("screenrobin-preview-") == true)
+                val type = mime(file)
+                require(type == "application/pdf" || type.startsWith("video/") || type.startsWith("audio/"))
+                val share = File(activity.cacheDir, "clipboard").apply { mkdirs() }
+                val preview = File(share, "preview-"+UUID.randomUUID()+"."+file.extension)
+                require(file.renameTo(preview))
+                val uri = FileProvider.getUriForFile(activity, activity.packageName + ".clipboard", preview)
+                val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                activity.startActivity(intent)
+                reply.success(null)
+            } catch (_: Exception) {
+                reply.error("viewer", "No compatible viewer available.", null)
+            }
+            return
+        }
         if (call.method == "discard") {
             val parent = File(call.arguments as String).canonicalFile.parentFile
             if (parent != null && parent.parentFile == imports.canonicalFile) {

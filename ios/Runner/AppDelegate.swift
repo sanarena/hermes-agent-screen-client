@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import QuickLook
 import UniformTypeIdentifiers
 import UserNotifications
 
@@ -9,12 +10,23 @@ import UserNotifications
 #endif
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate, QLPreviewControllerDataSource, QLPreviewControllerDelegate
 {
   private var tasks = [Int: UIBackgroundTaskIdentifier]()
   private var serial = 0
   private func expire(_ key: Int) {
     if let id = tasks.removeValue(forKey: key) { UIApplication.shared.endBackgroundTask(id) }
+  }
+  private var previewURL: NSURL?
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int { previewURL == nil ? 0 : 1 }
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+    previewURL!
+  }
+  func previewControllerDidDismiss(_ controller: QLPreviewController) {
+    previewURL = nil
+    let callback = result
+    result = nil
+    callback?(nil)
   }
   private var exporting = false
   private var result: FlutterResult?
@@ -144,6 +156,15 @@ import UserNotifications
           where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController
       else {
         reply(FlutterError(code: "busy", message: "Files unavailable", details: nil))
+        return
+      }
+      if call.method == "quickLook", let path = call.arguments as? String {
+        self.previewURL = URL(fileURLWithPath: path) as NSURL
+        self.result = reply
+        let viewer = QLPreviewController()
+        viewer.dataSource = self
+        viewer.delegate = self
+        root.present(viewer, animated: true)
         return
       }
       let picker: UIDocumentPickerViewController

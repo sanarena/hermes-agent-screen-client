@@ -1,5 +1,16 @@
+import 'package:flutter/foundation.dart' show listEquals;
+
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+
+import 'sftp_jobs.dart';
+import 'sftp_documents.dart';
+import 'sftp_parcel.dart';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/gestures.dart'
@@ -20,16 +31,25 @@ import 'transfers.dart' show validRelativeName, localName;
 part 'sftp_finder.dart';
 part 'sftp_drag.dart';
 part 'sftp_selection.dart';
+part 'sftp_sessions.dart';
+part 'sftp_preview.dart';
+part 'sftp_extras.dart';
 
 class SftpBrowser extends StatefulWidget {
   final Future<SftpClient> Function() open;
   final bool active;
+  final String label;
+  final String? profile;
+  final VoidCallback? closePane;
   final VoidCallback onChanged;
 
   const SftpBrowser({
     super.key,
     required this.open,
     required this.active,
+    this.label = 'SFTP',
+    this.profile,
+    this.closePane,
     required this.onChanged,
   });
 
@@ -49,7 +69,20 @@ class _SftpBrowserState extends State<SftpBrowser> {
   final focus = FocusNode();
   bool selecting = false, cut = false, draggingItems = false;
   final exports = <int, _Export>{};
-  Future<void> writing = Future.value();
+  final owner = base64Url.encode(
+    List.generate(16, (_) => math.Random.secure().nextInt(256)),
+  );
+  late final SftpQueue queue;
+  int serial = 0;
+  final parcels = <String, SftpParcel>{};
+  final history = <(String, SftpName, String, String)>[];
+  Directory? readyDrag;
+  Timer? spring;
+  final otherPane = GlobalKey<_SftpBrowserState>();
+  bool split = false;
+  final thumbs = <String, Future<Uint8List?>>{};
+  bool previews = true;
+  Future<void> thumbTail = Future.value();
   final selected = <String, SftpName>{};
   String? anchor, lastClick;
   Timer? clickTimeout;
@@ -178,6 +211,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
     recent.remove(dir);
     recent.insert(0, dir);
     if (recent.length > 10) recent.removeLast();
+    if (path != ".") savePins();
     search.clear();
     clearSelection();
   }
@@ -248,6 +282,8 @@ class _SftpBrowserState extends State<SftpBrowser> {
   @override
   void initState() {
     super.initState();
+    join();
+    focus.addListener(syncFileFocus);
     registerDrops(widget.active);
     run(() => load('.'));
   }
@@ -258,6 +294,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
     if (widget.active != oldWidget.active) {
       if (!widget.active) endBox();
       registerDrops(widget.active);
+      syncFileFocus();
       if (widget.active && !prompting) focus.requestFocus();
       revision++;
       schedule(immediate: true);
@@ -267,6 +304,9 @@ class _SftpBrowserState extends State<SftpBrowser> {
   @override
   void dispose() {
     registerDrops(false);
+    leave();
+    spring?.cancel();
+    unawaited(cleanDrag(readyDrag));
     exports.clear();
     clickTimeout?.cancel();
     marquee?.scrollTimer?.cancel();
@@ -277,6 +317,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
     previewTimer?.cancel();
     search.dispose();
     searchFocus.dispose();
+    focus.removeListener(syncFileFocus);
     focus.dispose();
     super.dispose();
   }
@@ -529,34 +570,46 @@ class _SftpBrowserState extends State<SftpBrowser> {
   }
 
   Future<void> upload() async {
-    final paths = await choosePeerFiles();
+    final dest = path;
+    final paths = await prompt(() => choosePeerFiles());
     if (paths == null || paths.isEmpty) return;
-    try {
-      if (!mounted) return;
-      final task = start();
-      for (final file in paths) {
-        task.check();
-        await task.upload(File(file), path);
-      }
-    } finally {
+    if (!mounted) {
       await discardImports(paths);
-      if (mounted) await load(path);
+      return;
     }
-    message = 'Upload complete.';
+    final results = <Future<bool>>[];
+    for (final file in paths) {
+      results.add(
+        enqueue('Upload', localName(file), (task) async {
+          if (await task.client.absolute(dest) != dest) {
+            throw const Problem('Destination changed.');
+          }
+          await task.upload(File(file), dest);
+        }, retryable: !stagedFiles).result.future,
+      );
+    }
+    await Future.wait(results);
+    await discardImports(paths);
   }
 
-  Future<void> download(String name) async {
-    final folder = stagedFiles
-        ? await Directory.systemTemp.createTemp('sftp-')
-        : null;
-    try {
-      final destination = folder?.path ?? await peerDestination();
-      if (!mounted || destination == null) return;
-      final file = await start().download(path, name, Directory(destination));
-      if (!mounted) return;
-      await finishDownload(file.path);
-    } finally {
-      await folder?.delete(recursive: true);
+  Future<void> downloadItems(List<SftpName> items) async {
+    final from = path;
+    final dest = stagedFiles ? null : await prompt(peerDestination);
+    if (!mounted || (!stagedFiles && dest == null)) return;
+    for (final item in items) {
+      enqueue('Download', item.filename, (task) async {
+        final dir = dest == null
+            ? await Directory.systemTemp.createTemp('sftp-')
+            : Directory(dest);
+        try {
+          await task.downloadItem(from, item, dir);
+          if (mounted && (stagedFiles || items.length == 1)) {
+            await finishDownload(childPath(dir.path, item.filename));
+          }
+        } finally {
+          if (dest == null) await dir.delete(recursive: true);
+        }
+      });
     }
   }
 
@@ -592,16 +645,26 @@ class _SftpBrowserState extends State<SftpBrowser> {
         [
           if (item != null) ...[
             if (!group) FileAction.select,
+            if (items.length == 1 && item.attr.isFile) ...[
+              FileAction.preview,
+              FileAction.edit,
+            ],
             if (items.length == 1) FileAction.rename,
             FileAction.copy,
             FileAction.cut,
           ] else
             FileAction.create,
-          if (clipboard.isNotEmpty) ...[
+          if (clipboard.isNotEmpty || incoming != null) ...[
             if (items.length == 1 && item!.attr.isDirectory) FileAction.into,
-            if (!cut || sourceDir != path) FileAction.paste,
+            if (incoming != null || !cut || sourceDir != path) FileAction.paste,
           ],
-          if (item != null) FileAction.delete,
+          if (item != null) ...[
+            FileAction.delete,
+            FileAction.download,
+            if (pcDesktop) FileAction.export,
+            FileAction.duplicate,
+            if (items.length == 1) FileAction.info,
+          ],
         ],
       ),
     );
@@ -611,12 +674,30 @@ class _SftpBrowserState extends State<SftpBrowser> {
   Future<void> perform(FileAction action, List<SftpName> items) async {
     if (busy || prompting || !widget.active) return;
     switch (action) {
+      case FileAction.preview:
+      case FileAction.edit:
+        await preview(items.single, edit: action == FileAction.edit);
+      case FileAction.info:
+        await info(items.single);
+      case FileAction.duplicate:
+        await change(items, 'Duplicated', (task, e) async {
+          await task.pasteItem(path, e, path, cut: false);
+        });
+      case FileAction.export:
+        await prepareDrag(items);
+      case FileAction.download:
+        await downloadItems(items);
       case FileAction.create:
         await createFolder();
       case FileAction.select:
         toggle(items.single, explicit: true);
       case FileAction.copy:
       case FileAction.cut:
+        publish({
+          'offer': action == FileAction.copy
+              ? offer(_Selection(path, items))
+              : null,
+        });
         setState(() {
           clipboard
             ..clear()
@@ -658,9 +739,11 @@ class _SftpBrowserState extends State<SftpBrowser> {
         });
       case FileAction.paste:
       case FileAction.into:
-        if (clipboard.isEmpty) return;
         final folder = action == FileAction.into ? items.single : null;
         final dest = folder == null ? path : remoteChild(path, folder.filename);
+        final other = incoming;
+        if (other != null) return importOffer(other, dest);
+        if (clipboard.isEmpty) return;
         final sources = clipboard.values.toList();
         await change(sources, cut ? 'Moved' : 'Copied', (task, entry) async {
           if (entry == sources.first) {
@@ -679,6 +762,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
           }
           final result = await task.pasteItem(sourceDir, entry, dest, cut: cut);
           if (cut) {
+            rememberMove(sourceDir, entry, dest, result);
             if (entry.attr.isDirectory) {
               relocate(
                 remoteChild(sourceDir, entry.filename),
@@ -752,10 +836,15 @@ class _SftpBrowserState extends State<SftpBrowser> {
         ModalRoute.of(context)?.isCurrent != true) {
       return KeyEventResult.ignored;
     }
-    final key = event.logicalKey;
-    final command =
-        HardwareKeyboard.instance.isMetaPressed ||
-        HardwareKeyboard.instance.isControlPressed;
+    return dispatchKey(
+      event.logicalKey,
+      HardwareKeyboard.instance.isMetaPressed ||
+          HardwareKeyboard.instance.isControlPressed,
+      HardwareKeyboard.instance.isShiftPressed,
+    );
+  }
+
+  KeyEventResult dispatchKey(LogicalKeyboardKey key, bool command, bool shift) {
     if (searchFocus.hasFocus) {
       if (key != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
       search.clear();
@@ -769,9 +858,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
       viewChanged(() => grid = key == LogicalKeyboardKey.digit1);
       return KeyEventResult.handled;
     }
-    if (command &&
-        key == LogicalKeyboardKey.period &&
-        HardwareKeyboard.instance.isShiftPressed) {
+    if (command && key == LogicalKeyboardKey.period && shift) {
       toggleHidden();
       return KeyEventResult.handled;
     }
@@ -783,9 +870,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
       );
       return KeyEventResult.handled;
     }
-    if (command &&
-        key == LogicalKeyboardKey.keyG &&
-        HardwareKeyboard.instance.isShiftPressed) {
+    if (command && key == LogicalKeyboardKey.keyG && shift) {
       goToFolder();
       return KeyEventResult.handled;
     }
@@ -798,17 +883,41 @@ class _SftpBrowserState extends State<SftpBrowser> {
       return KeyEventResult.handled;
     }
     final items = selected.values.toList();
-    if (command && key == LogicalKeyboardKey.keyA) {
+    if (command && key == LogicalKeyboardKey.keyN && shift) {
+      createFolder();
+    } else if (command &&
+        key == LogicalKeyboardKey.keyZ &&
+        history.isNotEmpty) {
+      undoMove();
+    } else if (command && key == LogicalKeyboardKey.keyD && items.isNotEmpty) {
+      perform(FileAction.duplicate, items);
+    } else if (command && key == LogicalKeyboardKey.keyI && items.length == 1) {
+      info(items.single);
+    } else if (!command &&
+        key == LogicalKeyboardKey.space &&
+        items.length == 1) {
+      if (items.single.attr.isFile) {
+        preview(items.single);
+      } else {
+        info(items.single);
+      }
+    } else if (Platform.isMacOS &&
+        !command &&
+        key == LogicalKeyboardKey.enter &&
+        items.length == 1) {
+      perform(FileAction.rename, items);
+    } else if (command && key == LogicalKeyboardKey.keyA) {
       selectAll();
     } else if (command &&
         key == LogicalKeyboardKey.keyV &&
-        clipboard.isNotEmpty) {
+        (clipboard.isNotEmpty || incoming != null)) {
       perform(FileAction.paste, []);
     } else if (key == LogicalKeyboardKey.escape &&
-        (selecting || items.isNotEmpty || clipboard.isNotEmpty)) {
-      setState(
-        selecting || items.isNotEmpty ? clearSelection : clipboard.clear,
-      );
+        (selecting ||
+            items.isNotEmpty ||
+            clipboard.isNotEmpty ||
+            incoming != null)) {
+      setState(selecting || items.isNotEmpty ? clearSelection : clearCopied);
     } else if (items.length == 1 &&
         (key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter ||
@@ -899,7 +1008,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
         ),
         IconButton(
           tooltip: 'Clear clipboard',
-          onPressed: () => setState(clipboard.clear),
+          onPressed: () => setState(clearCopied),
           icon: const Icon(Icons.close_rounded),
         ),
       ],
@@ -911,15 +1020,72 @@ class _SftpBrowserState extends State<SftpBrowser> {
     if (e.attr.isDirectory) {
       navigate(remoteChild(path, e.filename));
     } else {
-      run(() => download(e.filename));
+      downloadItems([e]);
     }
   }
 
+  void togglePane() {
+    if (widget.closePane != null) {
+      widget.closePane!();
+      return;
+    }
+    if (split &&
+        (otherPane.currentState?.queue.jobs.any((job) => !job.finished) ??
+            false)) {
+      showTransfers();
+      return;
+    }
+    viewChanged(() => split = !split);
+    if (!split) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.active) {
+          registerDrops(true);
+          focus.requestFocus();
+        }
+      });
+    }
+  }
+
+  void syncFileFocus() {
+    if (!mounted || !Platform.isMacOS) return;
+    unawaited(
+      _busCall('focus', {
+        'owner': owner,
+        'focused': widget.active && focus.hasPrimaryFocus,
+      }),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => Focus(
-    focusNode: focus,
-    autofocus: widget.active,
-    onKeyEvent: onKey,
-    child: LayoutBuilder(builder: (_, bounds) => finder(bounds)),
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(
+        child: MouseRegion(
+          onEnter: (_) {
+            if (widget.active && _receiver != this) registerDrops(true);
+          },
+          child: Focus(
+            focusNode: focus,
+            autofocus: widget.active && widget.closePane == null,
+            onKeyEvent: onKey,
+            child: LayoutBuilder(builder: (_, bounds) => finder(bounds)),
+          ),
+        ),
+      ),
+      if (split) ...[
+        const VerticalDivider(width: 1),
+        Expanded(
+          child: SftpBrowser(
+            key: otherPane,
+            open: widget.open,
+            active: widget.active,
+            label: widget.label,
+            profile: widget.profile,
+            closePane: togglePane,
+            onChanged: widget.onChanged,
+          ),
+        ),
+      ],
+    ],
   );
 }

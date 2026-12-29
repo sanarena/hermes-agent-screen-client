@@ -207,7 +207,9 @@ void main() {
         await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await t.pumpAndSettle();
         expect(find.text('1 selected'), findsOneWidget);
-        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
         await t.pumpAndSettle();
         expect(client.reads.last, '/home/First');
         await t.pumpWidget(const SizedBox());
