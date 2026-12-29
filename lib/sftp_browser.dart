@@ -713,6 +713,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
         if (name == null || !mounted) return;
         await change(items, 'Renamed', (task, entry) async {
           await task.renameItem(path, entry, name);
+          rememberMove(path, entry, path, name);
           if (entry.attr.isDirectory) {
             relocate(
               remoteChild(path, entry.filename),

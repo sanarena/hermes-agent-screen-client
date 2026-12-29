@@ -353,8 +353,9 @@ class _PreviewState extends State<_Preview> {
     if (locked || checking) return;
     if (external != null && error == null) {
       if (!await save()) return;
-    } else if (!await discard())
+    } else if (!await discard()) {
       return;
+    }
     if (mounted) Navigator.pop(context);
   }
 

@@ -112,6 +112,88 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('Split panes navigate independently, show transfers and close', (
+    t,
+  ) async {
+    await show(t);
+    await t.tap(find.byTooltip('View options'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Split view'));
+    await t.tap(find.text('Split view'));
+    await t.pumpAndSettle();
+    expect(find.text('Docs'), findsNWidgets(2));
+    await doubleClick(t, find.text('Docs').last);
+    await t.pumpAndSettle();
+    expect(find.text('This folder is empty.'), findsOneWidget);
+    expect(find.text('Docs'), findsWidgets);
+    await t.tap(find.byTooltip('Transfers').first);
+    await t.pumpAndSettle();
+    expect(find.text('No transfers yet'), findsOneWidget);
+    await t.tap(find.byTooltip('Close'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('View options').last);
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Close split view'));
+    await t.tap(find.text('Close split view'));
+    await t.pumpAndSettle();
+    expect(find.text('Docs'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Get Info and undo a desktop rename without overwriting', (
+    t,
+  ) async {
+    await show(t);
+    await t.tap(find.text('Docs'));
+    await t.pumpAndSettle();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyI);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+    expect(find.text('Permissions'), findsOneWidget);
+    await t.tap(find.text('Done'));
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.f2);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextFormField), 'RenamedDocs');
+    await t.tap(find.text('Rename').last);
+    await t.pumpAndSettle();
+    expect(client.folders['/home'], ['RenamedDocs']);
+    await t.tap(find.text('RenamedDocs'));
+    await t.pumpAndSettle();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+    expect(client.folders['/home'], ['Docs']);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Hover opens a folder and dropping in its blank area moves the source',
+    (t) async {
+      await client.mkdir('/home/Work');
+      await show(t);
+      final gesture = await t.startGesture(
+        t.getCenter(find.text('Docs')),
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.moveBy(const Offset(20, 0));
+      await t.pump();
+      await gesture.moveTo(t.getCenter(find.text('Work')));
+      await t.pump(const Duration(milliseconds: 900));
+      await t.pumpAndSettle();
+      expect(find.text('This folder is empty.'), findsOneWidget);
+      await gesture.moveBy(const Offset(0, 40));
+      await t.pump();
+      await gesture.up();
+      await t.pumpAndSettle();
+      expect(client.folders['/home/Work'], ['Docs']);
+      expect(find.text('Download'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets(
     'Desktop click selects immediately, double click opens, blank click clears',
     (t) async {
