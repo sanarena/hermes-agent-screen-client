@@ -10,8 +10,11 @@ import 'hermes.dart';
 import 'peer_desktop.dart';
 import 'sftp.dart';
 import 'sftp_actions.dart';
+import 'sftp_icons.dart';
 import 'sftp_menu.dart';
 import 'transfers.dart' show validRelativeName;
+
+part 'sftp_finder.dart';
 
 class SftpBrowser extends StatefulWidget {
   final Future<SftpClient> Function() open;
@@ -45,25 +48,188 @@ class _SftpBrowserState extends State<SftpBrowser> {
   String sourceDir = '';
   final clipboard = <String, SftpName>{};
 
-  void clearSelection() {
-    selecting = false;
-    selected.clear();
-    anchor = null;
+  final search = TextEditingController();
+  final searchFocus = FocusNode();
+  final back = <String>[], forward = <String>[], recent = <String>[];
+  final pins = <String>{};
+  String? home;
+  bool grid = false, sidebar = true, showHidden = true, ascending = true;
+  _Order order = _Order.name;
+  List<SftpName> visible = [];
+  Timer? previewTimer;
+
+  void viewChanged(VoidCallback change) {
+    setState(change);
+    previewTimer?.cancel();
+    previewTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted && widget.active) widget.onChanged();
+    });
   }
 
-  void updateEntries(String dir, List<SftpName> items) {
-    if (path != dir) {
-      clearSelection();
-    } else if (selecting) {
-      final current = {for (final e in items) e.filename: e.attr};
+  void applyFilter() {
+    final query = search.text.trim().toLowerCase();
+    visible = entries
+        .where(
+          (e) =>
+              (showHidden || !e.filename.startsWith('.')) &&
+              (query.isEmpty || e.filename.toLowerCase().contains(query)),
+        )
+        .toList();
+    if (order != _Order.name || !ascending) {
+      visible.sort((a, b) {
+        if (a.attr.isDirectory != b.attr.isDirectory) {
+          return a.attr.isDirectory ? -1 : 1;
+        }
+        final rank = switch (order) {
+          _Order.name => 0,
+          _Order.kind => FileKind.of(a).label.compareTo(FileKind.of(b).label),
+          _Order.modified => (a.attr.modifyTime ?? -1).compareTo(
+            b.attr.modifyTime ?? -1,
+          ),
+          _Order.size => (a.attr.size ?? -1).compareTo(b.attr.size ?? -1),
+        };
+        final result = rank == 0 ? _byName(a, b) : rank;
+        return ascending ? result : -result;
+      });
+    }
+    if (selecting) {
+      final current = {for (final e in visible) e.filename: e.attr};
       selected.removeWhere(
         (name, e) =>
             current[name] == null || !sameSftpItem(e.attr, current[name]!),
       );
       if (!current.containsKey(anchor)) anchor = null;
     }
+  }
+
+  void sortBy(_Order next) => viewChanged(() {
+    ascending = order == next
+        ? !ascending
+        : next == _Order.name || next == _Order.kind;
+    order = next;
+    applyFilter();
+  });
+
+  void toggleHidden() => viewChanged(() {
+    showHidden = !showHidden;
+    applyFilter();
+  });
+
+  // Preserve shortcuts to a directory and its descendants after a local move.
+  void relocate(String old, [String? replacement]) {
+    bool affected(String dir) => dir == old || dir.startsWith('$old/');
+    String remap(String dir) =>
+        affected(dir) ? '$replacement${dir.substring(old.length)}' : dir;
+    for (final paths in [back, forward, recent]) {
+      if (replacement == null) {
+        paths.removeWhere(affected);
+      } else {
+        for (var i = 0; i < paths.length; i++) {
+          paths[i] = remap(paths[i]);
+        }
+      }
+    }
+    if (replacement == null) {
+      pins.removeWhere(affected);
+    } else {
+      final moved = pins.map(remap).toSet();
+      pins
+        ..clear()
+        ..addAll(moved);
+    }
+    if (home != null && affected(home!)) {
+      home = replacement == null ? null : remap(home!);
+    }
+  }
+
+  void navigate(String dir, {int step = 0}) {
+    if (busy || prompting || dir == path) return;
+    focus.requestFocus();
+    run(() => load(dir, step: step));
+  }
+
+  void recordLocation(String dir, int step) {
+    if (path == '.') home = dir;
+    if (dir == path) return;
+    if (step < 0) {
+      back.removeLast();
+      forward.add(path);
+    } else if (path != '.') {
+      if (step > 0) {
+        forward.removeLast();
+      } else {
+        forward.clear();
+      }
+      back.add(path);
+      if (back.length > 100) back.removeAt(0);
+    }
+    recent.remove(dir);
+    recent.insert(0, dir);
+    if (recent.length > 10) recent.removeLast();
+    search.clear();
+    clearSelection();
+  }
+
+  Future<void> goToFolder() async {
+    var value = path;
+    final result = await prompt(
+      () => showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const design.DialogHeading(
+            Icons.folder_open_rounded,
+            'Go to folder',
+          ),
+          scrollable: true,
+          content: SizedBox(
+            width: 420,
+            child: TextFormField(
+              initialValue: path,
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.go,
+              decoration: const InputDecoration(labelText: 'Remote path'),
+              onChanged: (text) => value = text,
+              onFieldSubmitted: (text) => Navigator.pop(context, text),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, value),
+              child: const Text('Go'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted ||
+        result == null ||
+        result.isEmpty ||
+        result.contains('\x00')) {
+      return;
+    }
+    navigate(
+      result.startsWith('/') ? result : '${path == '/' ? '' : path}/$result',
+    );
+  }
+
+  void clearSelection() {
+    selecting = false;
+    selected.clear();
+    anchor = null;
+  }
+
+  void updateEntries(String dir, List<SftpName> items, {int step = 0}) {
+    previewTimer?.cancel();
+    recordLocation(dir, step);
     path = dir;
     entries = items;
+    applyFilter();
   }
 
   @override
@@ -87,6 +253,9 @@ class _SftpBrowserState extends State<SftpBrowser> {
     poll?.cancel();
     transfer?.canceled = true;
     unawaited(sftp?.close().catchError((_) {}));
+    previewTimer?.cancel();
+    search.dispose();
+    searchFocus.dispose();
     focus.dispose();
     super.dispose();
   }
@@ -154,13 +323,12 @@ class _SftpBrowserState extends State<SftpBrowser> {
       if (a.attr.isDirectory != b.attr.isDirectory) {
         return a.attr.isDirectory ? -1 : 1;
       }
-      final rank = a.filename.toLowerCase().compareTo(b.filename.toLowerCase());
-      return rank != 0 ? rank : a.filename.compareTo(b.filename);
+      return _byName(a, b);
     });
     return items;
   }
 
-  Future<void> load(String dir) async {
+  Future<void> load(String dir, {int step = 0}) async {
     final client = sftp ??= await widget.open().timeout(
       const Duration(seconds: 12),
     );
@@ -173,7 +341,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
     final items = await listing(client, full);
     if (!mounted) return;
     setState(() {
-      updateEntries(full, items);
+      updateEntries(full, items, step: step);
     });
     widget.onChanged();
   }
@@ -375,12 +543,12 @@ class _SftpBrowserState extends State<SftpBrowser> {
   void toggle(SftpName e) => setState(() {
     focus.requestFocus();
     selecting = true;
-    final start = entries.indexWhere((v) => v.filename == anchor);
+    final start = visible.indexWhere((v) => v.filename == anchor);
     if (start >= 0 && HardwareKeyboard.instance.isShiftPressed) {
-      final end = entries.indexOf(e);
+      final end = visible.indexOf(e);
       final range = start < end
-          ? entries.getRange(start, end + 1)
-          : entries.getRange(end, start + 1);
+          ? visible.getRange(start, end + 1)
+          : visible.getRange(end, start + 1);
       for (final item in range.where(selectable)) {
         selected[item.filename] = item;
       }
@@ -395,7 +563,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
     anchor = null;
     selected.clear();
     if (!clear) {
-      for (final item in entries.where(selectable)) {
+      for (final item in visible.where(selectable)) {
         selected[item.filename] = item;
       }
     }
@@ -458,6 +626,12 @@ class _SftpBrowserState extends State<SftpBrowser> {
         if (name == null || !mounted) return;
         await change(items, 'Renamed', (task, entry) async {
           await task.renameItem(path, entry, name);
+          if (entry.attr.isDirectory) {
+            relocate(
+              remoteChild(path, entry.filename),
+              remoteChild(path, name),
+            );
+          }
           forget(entry);
         });
       case FileAction.delete:
@@ -471,6 +645,9 @@ class _SftpBrowserState extends State<SftpBrowser> {
         if (confirm != true || !mounted) return;
         await change(items, 'Deleted', (task, entry) async {
           await task.deleteItem(path, entry);
+          if (entry.attr.isDirectory) {
+            relocate(remoteChild(path, entry.filename));
+          }
           forget(entry);
         });
       case FileAction.paste:
@@ -495,7 +672,15 @@ class _SftpBrowserState extends State<SftpBrowser> {
             task.validatePaste(sourceDir, sources, dest, cut: cut);
           }
           final result = await task.pasteItem(sourceDir, entry, dest, cut: cut);
-          if (cut) clipboard.remove(entry.filename);
+          if (cut) {
+            if (entry.attr.isDirectory) {
+              relocate(
+                remoteChild(sourceDir, entry.filename),
+                remoteChild(dest, result),
+              );
+            }
+            clipboard.remove(entry.filename);
+          }
           if (result != entry.filename && sources.length == 1) {
             message = 'Copied as “$result”.';
           }
@@ -563,6 +748,47 @@ class _SftpBrowserState extends State<SftpBrowser> {
     final command =
         HardwareKeyboard.instance.isMetaPressed ||
         HardwareKeyboard.instance.isControlPressed;
+    if (searchFocus.hasFocus) {
+      if (key != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+      search.clear();
+      viewChanged(applyFilter);
+      focus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (command &&
+        (key == LogicalKeyboardKey.digit1 ||
+            key == LogicalKeyboardKey.digit2)) {
+      viewChanged(() => grid = key == LogicalKeyboardKey.digit1);
+      return KeyEventResult.handled;
+    }
+    if (command &&
+        key == LogicalKeyboardKey.period &&
+        HardwareKeyboard.instance.isShiftPressed) {
+      toggleHidden();
+      return KeyEventResult.handled;
+    }
+    if (command && key == LogicalKeyboardKey.keyF) {
+      searchFocus.requestFocus();
+      search.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: search.text.length,
+      );
+      return KeyEventResult.handled;
+    }
+    if (command &&
+        key == LogicalKeyboardKey.keyG &&
+        HardwareKeyboard.instance.isShiftPressed) {
+      goToFolder();
+      return KeyEventResult.handled;
+    }
+    if (command && key == LogicalKeyboardKey.keyR) {
+      run(() => load(path));
+      return KeyEventResult.handled;
+    }
+    if (command && key == LogicalKeyboardKey.arrowUp && path != '/') {
+      navigate('$path/..');
+      return KeyEventResult.handled;
+    }
     final items = selected.values.toList();
     if (command && key == LogicalKeyboardKey.keyA) {
       selectAll();
@@ -595,7 +821,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
   Widget selectionBar() {
     final items = selected.values.toList();
     final all =
-        items.isNotEmpty && entries.where(selectable).length == items.length;
+        items.isNotEmpty && visible.where(selectable).length == items.length;
     return ColoredBox(
       color: design.raised,
       child: Row(
@@ -665,58 +891,18 @@ class _SftpBrowserState extends State<SftpBrowser> {
     ),
   );
 
-  Widget entryTile(SftpName e) {
-    final dir = e.attr.isDirectory, enabled = !busy && selectable(e);
-    final checked = selected.containsKey(e.filename);
-    final moving =
-        cut && sourceDir == path && clipboard.containsKey(e.filename);
-    return GestureDetector(
-      key: ValueKey(e.filename),
-      onSecondaryTapUp: (details) => menu(e, details.globalPosition),
-      onLongPress: () => menu(e, null),
-      child: ListTile(
-        selected: checked,
-        selectedTileColor: design.raised,
-        leading: selecting
-            ? Checkbox(
-                value: checked,
-                onChanged: enabled ? (_) => toggle(e) : null,
-              )
-            : Icon(
-                dir ? Icons.folder : Icons.insert_drive_file_outlined,
-                color: dir ? design.iris : null,
-              ),
-        title: Text(e.filename, maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: e.attr.isFile ? Text('${e.attr.size ?? 0} bytes') : null,
-        trailing: Icon(
-          !selectable(e)
-              ? Icons.block
-              : moving
-              ? Icons.content_cut_rounded
-              : selecting
-              ? (dir ? Icons.folder_outlined : Icons.insert_drive_file_outlined)
-              : dir
-              ? Icons.chevron_right
-              : Icons.download_rounded,
-        ),
-        enabled: enabled,
-        onTap: () {
-          final keys = HardwareKeyboard.instance;
-          if (selecting ||
-              keys.isControlPressed ||
-              keys.isMetaPressed ||
-              keys.isShiftPressed) {
-            toggle(e);
-          } else {
-            run(
-              () => dir
-                  ? load(remoteChild(path, e.filename))
-                  : download(e.filename),
-            );
-          }
-        },
-      ),
-    );
+  void openItem(SftpName e) {
+    final keys = HardwareKeyboard.instance;
+    if (selecting ||
+        keys.isControlPressed ||
+        keys.isMetaPressed ||
+        keys.isShiftPressed) {
+      toggle(e);
+    } else if (e.attr.isDirectory) {
+      navigate(remoteChild(path, e.filename));
+    } else {
+      run(() => download(e.filename));
+    }
   }
 
   @override
@@ -724,93 +910,6 @@ class _SftpBrowserState extends State<SftpBrowser> {
     focusNode: focus,
     autofocus: widget.active,
     onKeyEvent: onKey,
-    child: Column(
-      children: [
-        Row(
-          children: [
-            IconButton(
-              tooltip: 'Parent folder',
-              onPressed: busy || path == '.' || path == '/'
-                  ? null
-                  : () => run(() => load('$path/..')),
-              icon: const Icon(Icons.arrow_upward),
-            ),
-            Expanded(
-              child: Text(path, maxLines: 2, overflow: TextOverflow.ellipsis),
-            ),
-            IconButton(
-              tooltip: selecting ? 'Done selecting' : 'Select items',
-              onPressed: busy || path == '.'
-                  ? null
-                  : () => setState(() {
-                      if (selecting) {
-                        clearSelection();
-                      } else {
-                        selecting = true;
-                      }
-                    }),
-              icon: Icon(
-                selecting ? Icons.close_rounded : Icons.checklist_rounded,
-              ),
-            ),
-            IconButton(
-              tooltip: 'New folder',
-              onPressed: busy || path == '.' ? null : createFolder,
-              icon: const Icon(Icons.create_new_folder_outlined),
-            ),
-            IconButton(
-              tooltip: 'Refresh files',
-              onPressed: busy ? null : () => run(() => load(path)),
-              icon: const Icon(Icons.refresh),
-            ),
-            IconButton(
-              tooltip: 'Upload files',
-              onPressed: busy || sftp == null || path == '.'
-                  ? null
-                  : () => run(upload),
-              icon: const Icon(Icons.upload_file_rounded),
-            ),
-          ],
-        ),
-        if (selecting && !busy) selectionBar(),
-        if (clipboard.isNotEmpty && !busy && !selecting) clipboardBar(),
-        if (busy)
-          Row(
-            children: [
-              Expanded(child: LinearProgressIndicator(value: progress)),
-              if (transfer != null)
-                TextButton(
-                  onPressed: () => transfer?.canceled = true,
-                  child: const Text('Cancel'),
-                ),
-            ],
-          ),
-        if (stale || message.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Text(
-              stale
-                  ? 'Refresh failed. Showing the last listing. Retrying…'
-                  : message,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        Expanded(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onSecondaryTapUp: (d) => menu(null, d.globalPosition),
-            onLongPress: () => menu(null, null),
-            child: !busy && entries.isEmpty && path != '.'
-                ? const Center(child: Text('This folder is empty.'))
-                : ListView.builder(
-                    key: ValueKey(path),
-                    itemCount: entries.length,
-                    itemBuilder: (_, i) => entryTile(entries[i]),
-                  ),
-          ),
-        ),
-      ],
-    ),
+    child: LayoutBuilder(builder: (_, bounds) => finder(bounds)),
   );
 }

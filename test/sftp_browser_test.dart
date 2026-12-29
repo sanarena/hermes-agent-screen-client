@@ -354,4 +354,117 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets(
+    'List sorting, filtering and grid selection share the cached listing',
+    (t) async {
+      await client.mkdir('/home/Zebra');
+      await client.mkdir('/home/Archive');
+      await show(t);
+      expect(
+        t.getTopLeft(find.text('Docs')).dy,
+        lessThan(t.getTopLeft(find.text('Zebra')).dy),
+      );
+      await t.tap(find.text('Name'));
+      await t.pumpAndSettle();
+      expect(
+        t.getTopLeft(find.text('Docs')).dy,
+        greaterThan(t.getTopLeft(find.text('Zebra')).dy),
+      );
+      await t.tap(find.byTooltip('Icon view'));
+      await t.pumpAndSettle();
+      expect(find.byType(GridView), findsOneWidget);
+      await t.tap(find.byTooltip('Select items'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Select all'));
+      await t.pumpAndSettle();
+      expect(find.text('3 selected'), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'dOc');
+      await t.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(find.text('Zebra'), findsNothing);
+      expect(client.reads, ['/home']);
+      await client.mkdir('/home/Old Docs');
+      await t.pump(const Duration(seconds: 11));
+      await t.pumpAndSettle();
+      expect(find.text('Old Docs'), findsOneWidget);
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(find.text('Zebra'), findsNothing);
+      await t.longPress(find.text('Docs'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      expect(find.text('1 to copy'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Sidebar favorites, history and direct paths work in wide windows',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1160, 670);
+      addTearDown(t.view.reset);
+      await show(t);
+      await t.tap(find.text('Docs'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Pin folder'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Back'));
+      await t.pumpAndSettle();
+      expect(client.reads.last, '/home');
+      await t.tap(find.byTooltip('Forward'));
+      await t.pumpAndSettle();
+      expect(client.reads.last, '/home/Docs');
+      await t.tap(find.text('Home'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('/home/Docs'));
+      await t.pumpAndSettle();
+      expect(client.reads.last, '/home/Docs');
+      await t.tap(find.byTooltip('Toggle sidebar'));
+      await t.pumpAndSettle();
+      expect(find.text('Favorites'), findsNothing);
+      await t.tap(find.byTooltip('Go to folder'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextFormField), '/home');
+      await t.tap(find.text('Go'));
+      await t.pumpAndSettle();
+      expect(client.reads.last, '/home');
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Small screens keep hidden rows out of selection and support grid actions',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 530);
+      addTearDown(t.view.reset);
+      await client.mkdir('/home/.hidden');
+      await show(t);
+      await t.tap(find.byTooltip('View options'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Hide hidden files'));
+      await t.pumpAndSettle();
+      expect(find.text('.hidden'), findsNothing);
+      await t.tap(find.byTooltip('Icon view'));
+      await t.pumpAndSettle();
+      await t.longPress(find.text('Docs'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Select'));
+      await t.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(find.byTooltip('Deselect all'), findsOneWidget);
+      for (final size in [
+        const Size(320, 212),
+        const Size(690, 245),
+        const Size(940, 410),
+      ]) {
+        t.view.physicalSize = size;
+        await t.pumpAndSettle();
+        expect(find.text('Docs'), findsWidgets);
+        expect(t.takeException(), isNull);
+      }
+      await t.pumpWidget(const SizedBox());
+    },
+  );
 }
