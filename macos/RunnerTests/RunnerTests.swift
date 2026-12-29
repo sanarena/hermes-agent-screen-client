@@ -53,15 +53,19 @@ class RunnerTests: XCTestCase {
     let first = MainFlutterWindow.openScreen(
       config: [
         "url": "https://127.0.0.1:1", "pin": "test", "cookies": ["test": "fixture"],
+        "serverKey": "account-a", "connectionId": "a",
         "title": "Window A", "label": "A", "name": "one", "display": "One", "start": false,
         "watch": false,
       ], id: "a")
     let second = MainFlutterWindow.openScreen(
       config: [
-        "url": "https://127.0.0.1:2", "pin": "test", "cookies": ["test": "fixture"],
-        "title": "Window B", "label": "B", "name": "two", "display": "Two", "start": false,
+        "url": "https://127.0.0.1:1", "pin": "test", "cookies": ["test": "fixture"],
+        "serverKey": "account-b", "connectionId": "b",
+        "title": "Window B", "label": "B", "name": "one", "display": "Two", "start": false,
         "watch": true,
       ], id: "b")
+    XCTAssertTrue(MainFlutterWindow.isUsing("account-a"))
+    XCTAssertTrue(MainFlutterWindow.isUsing("account-b"))
     let items = try XCTUnwrap(MainFlutterWindow.stripState()["items"] as? [[String: Any]])
     XCTAssertEqual(items.compactMap { $0["id"] as? String }, ["a","b"])
     XCTAssertEqual(items.compactMap { $0["title"] as? String }, ["One","Two"])
@@ -94,6 +98,8 @@ class RunnerTests: XCTestCase {
       XCTAssertFalse(window.isVisible)
       let remaining = try XCTUnwrap(MainFlutterWindow.stripState()["items"] as? [[String: Any]])
       XCTAssertEqual(remaining.count, window === first ? 1 : 0)
+      XCTAssertFalse(MainFlutterWindow.isUsing("account-a"))
+      XCTAssertEqual(MainFlutterWindow.isUsing("account-b"), window === first)
       if window === first { XCTAssertTrue(second.isVisible) }
     }
   }

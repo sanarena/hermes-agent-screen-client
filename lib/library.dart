@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -16,6 +17,22 @@ class Server extends ChangeNotifier {
   final DirectDevice? device;
   bool get ssh => device?.ssh == true;
   bool get direct => device != null;
+  String get account => device == null
+      ? hermesUsername
+      : device!.interactive
+      ? ''
+      : device!.username;
+  static bool supportsAccounts(Uri url) =>
+      const {'rdp', 'ssh', 'vencrypt', 'https'}.contains(url.scheme);
+
+  // Persist the card identity independently of editable usernames and labels.
+  // Legacy cards keep their original keys, including SSH gateway references.
+  final String? connectionId;
+  static String _newId() {
+    final random = Random.secure();
+    return base64Url.encode(List.generate(16, (_) => random.nextInt(256)));
+  }
+
   bool remembersPassword = false;
   Future<void>? restoringPassword;
   String get endpoint => direct ? url.toString() : url.origin;
@@ -28,6 +45,7 @@ class Server extends ChangeNotifier {
       device!.username,
       device!.interactive,
       if (device!.via != null) device!.via,
+      if (connectionId != null) connectionId,
     ]),
   );
 
@@ -98,7 +116,7 @@ class Server extends ChangeNotifier {
         throw const Problem('Enter the account password.');
       }
       if (!reuse || remember != remembersPassword) {
-        await unlockDevice(value, remember: remember);
+        await unlockDevice(value, remember: remember, account: username);
       }
       d.username = username;
     }
@@ -175,7 +193,8 @@ class Server extends ChangeNotifier {
   );
   String get key {
     final route = device?.via;
-    return 'session-${digest(route == null ? '$url|$pin' : '$url|$pin|$route')}';
+    final base = route == null ? '$url|$pin' : '$url|$pin|$route';
+    return 'session-${digest(connectionId == null ? base : '$base|card:$connectionId')}';
   }
 
   Future<void> _writing = Future.value();
@@ -191,7 +210,10 @@ class Server extends ChangeNotifier {
     }
   });
   Server(this.label, this.url, this.pin, this.cache, {Json? data, this.device})
-    : hermesUsername = data?['hermesUsername'] ?? '',
+    : connectionId = data == null && supportsAccounts(url)
+          ? _newId()
+          : data?['connectionId'],
+      hermesUsername = data?['hermesUsername'] ?? '',
       names = Map.from(data?['names'] ?? {}),
       running = Set.from(data?['running'] ?? []),
       _swappedButtons = Set.from(data?['swappedButtons'] ?? []),
@@ -206,6 +228,7 @@ class Server extends ChangeNotifier {
   Json toJson() => {
     'label': label,
     'url': endpoint,
+    if (connectionId != null) 'connectionId': connectionId,
     if (direct) 'device': device!.kind.name,
     if (!direct && hermesUsername.isNotEmpty) 'hermesUsername': hermesUsername,
     if (device?.via != null) 'via': device!.via,
@@ -483,6 +506,15 @@ class Server extends ChangeNotifier {
 }
 
 class Library extends ChangeNotifier {
+  bool alreadySaved(Uri url, String? via, String account, {Server? except}) =>
+      servers.any(
+        (s) =>
+            s != except &&
+            s.url == url &&
+            s.device?.via == via &&
+            (!Server.supportsAccounts(url) || s.account == account),
+      );
+
   Server? gateway(String? key) =>
       servers.where((s) => s.ssh && s.key == key && !s.removed).firstOrNull;
   bool inUse(Server server) =>
@@ -579,9 +611,21 @@ class Library extends ChangeNotifier {
     final trial = Hermes(url, pin, {}, (_) async {});
     try {
       await trial.login(username, password);
-      final next = Server(label, url, pin, cache)
-        ..hermesUsername = username
-        ..locked = false;
+      final next =
+          Server(
+              label,
+              url,
+              pin,
+              cache,
+              data:
+                  replacing != null &&
+                      replacing.url == url &&
+                      replacing.pin == pin
+                  ? {'connectionId': replacing.connectionId}
+                  : null,
+            )
+            ..hermesUsername = username
+            ..locked = false;
       next.api.cookies.addAll(trial.cookies);
       install(next, replacing: replacing);
       await replacing?._writing;

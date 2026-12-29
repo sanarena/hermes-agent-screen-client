@@ -41,6 +41,7 @@ Future<void> main() async {
         Uri.parse(item['url']),
         item['pin'],
         () {},
+        data: {'connectionId': item['connectionId']},
         device: item['device'] == null
             ? null
             : DirectDevice(
@@ -508,7 +509,9 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     if (phoneHost) hostService.addListener(updatePhoneSharing);
-    if (widget.trackWindow && Platform.isMacOS) hostService.initializeMac(lib.prefs);
+    if (widget.trackWindow && Platform.isMacOS) {
+      hostService.initializeMac(lib.prefs);
+    }
     if (Platform.isIOS && restore) {
       pending.addAll(lib.prefs.getStringList('openScreens') ?? []);
     }
@@ -616,7 +619,7 @@ class _HomeState extends State<Home> {
     if (s.locked &&
         Platform.isMacOS &&
         s.device?.kind.viewOnly == true &&
-        await windows.invokeMethod<bool>('using', s.endpoint) == true) {
+        await windows.invokeMethod<bool>('using', s.key) == true) {
       await windows.invokeMethod<void>('focus', '${s.key}/$name');
       return;
     }
@@ -652,6 +655,9 @@ class _HomeState extends State<Home> {
           'swapButtons': s.swapsButtons(name),
           'previews': showPreviews,
           'url': s.endpoint,
+          'serverKey': s.key,
+          if (s.connectionId != null) 'connectionId': s.connectionId,
+          'switcherHost': switcherHost(s),
           if (s.direct) 'device': s.device!.kind.name,
           if (s.direct) 'deviceUser': s.device!.username,
           if (s.direct && !s.ssh) 'previewID': s.previewId,
@@ -667,8 +673,8 @@ class _HomeState extends State<Home> {
           'name': name,
           'label': s.label,
           'title': s.direct
-              ? '${s.label} · ${s.device!.kind.label}'
-              : '${s.names[name] ?? name}  ·  ${s.label}',
+              ? '${s.label} · ${switcherHost(s)}'
+              : '${s.names[name] ?? name}  ·  ${source(s)}',
           'display': s.names[name] ?? name,
           'pin': s.pin,
           'plugin': s.api.plugin,
@@ -718,7 +724,12 @@ class _HomeState extends State<Home> {
             ListTile(
               title: Text(s.label),
               subtitle: Text(
-                relayId(s.url) != null ? 'Remote support' : s.endpoint,
+                relayId(s.url) != null
+                    ? 'Remote support'
+                    : [
+                        if (s.account.isNotEmpty) s.account,
+                        s.endpoint,
+                      ].join(' · '),
               ),
               trailing: const Icon(Icons.edit_outlined),
               onTap: () => Navigator.pop(c, s),
@@ -759,8 +770,7 @@ class _HomeState extends State<Home> {
     if (native && Platform.isMacOS) {
       try {
         using =
-            using ||
-            await windows.invokeMethod<bool>('using', s.endpoint) == true;
+            using || await windows.invokeMethod<bool>('using', s.key) == true;
       } on MissingPluginException {
         /* No native window in widget tests. */
       }
@@ -792,7 +802,9 @@ class _HomeState extends State<Home> {
     if (await showDialog<bool>(
           context: context,
           builder: (c) => AlertDialog(
-            title: Text('Forget ${s.label}?'),
+            title: Text(
+              'Forget ${s.label}${s.account.isEmpty ? '' : ' · ${s.account}'}?',
+            ),
             content: const Text(
               'Sign out and remove this server and its saved screens from this device.',
             ),
@@ -826,7 +838,7 @@ class _HomeState extends State<Home> {
         ? 'relay remote support'
         : s.url.authority;
     final details =
-        '${s.label} $address ${kind?.label ?? "Hermes"} ${kind?.name ?? ""} ${s.url.scheme}'
+        '${s.label} ${s.account} $address ${kind?.label ?? "Hermes"} ${kind?.name ?? ""} ${s.url.scheme}'
             .toLowerCase();
     final names =
         {
@@ -854,9 +866,13 @@ class _HomeState extends State<Home> {
   String source(Server s) =>
       lib.servers.any((other) => other != s && other.label == s.label)
       ? relayId(s.url) == null
-            ? s.url.authority
+            ? [if (s.account.isNotEmpty) s.account, s.url.authority].join(' · ')
             : '${s.label} · ${lib.servers.indexOf(s) + 1}'
       : s.label;
+
+  String switcherHost(Server s) => s.direct
+      ? [if (s.account.isNotEmpty) s.account, s.device!.kind.label].join(' · ')
+      : source(s);
 
   List<_Screen> screens(Iterable<Server> servers) {
     final list = [
@@ -943,7 +959,7 @@ class _HomeState extends State<Home> {
           ScreenTab(
             tab,
             tab.server.names[tab.profile] ?? tab.profile,
-            tab.server.device?.kind.label ?? source(tab.server),
+            switcherHost(tab.server),
             () {
               remember(tab.server, tab.profile);
               showTab(tab);
@@ -1653,7 +1669,10 @@ class _HomeState extends State<Home> {
                 Text(s.label, style: heading, overflow: TextOverflow.ellipsis),
                 if (relayId(s.url) == null)
                   Text(
-                    s.url.authority,
+                    [
+                      if (s.account.isNotEmpty) s.account,
+                      s.url.authority,
+                    ].join(' · '),
                     style: caption,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -2120,9 +2139,7 @@ class _HomeState extends State<Home> {
     final status = kind != null
         ? [
             s.ssh
-                ? s.device!.username.isEmpty
-                      ? 'SSH'
-                      : 'SSH · ${s.device!.username}'
+                ? 'SSH'
                 : kind == DeviceKind.rtc
                 ? 'WebRTC'
                 : kind == DeviceKind.rdp
@@ -2130,6 +2147,7 @@ class _HomeState extends State<Home> {
                 : kind.viewOnly
                 ? 'View only'
                 : '${s.url.scheme.toUpperCase()} · ${kind.label}',
+            if (s.account.isNotEmpty) s.account,
             if (s.device!.via != null)
               'via ${lib.gateway(s.device!.via)?.label ?? 'missing gateway'}',
             relayId(s.url) != null ? 'Remote support' : s.url.authority,
@@ -2605,17 +2623,22 @@ class _LoginState extends State<Login> {
       final label = name.text.trim().isEmpty ? url.host : name.text.trim();
       final username = user.text.trim();
       var secret = password.text;
-      if (widget.lib.servers.any(
-        (s) => s != old && s.url == url && s.device?.via == via,
-      )) {
+      // The first step only knows the destination. Check account duplicates
+      // after the certificate step, when the username field is available.
+      final accounts = Server.supportsAccounts(url);
+      if ((!accounts || !needsPin) &&
+          widget.lib.alreadySaved(url, via, username, except: old)) {
+        if (accounts && username.isNotEmpty) {
+          throw const Problem('This account is already saved on this server.');
+        }
         throw const Problem('This server is already saved.');
       }
       if (widget.active &&
           (changed ||
-              (kind == null &&
-                  (secret.isNotEmpty || username != initialUser)))) {
+              (accounts && username != initialUser) ||
+              (kind == null && secret.isNotEmpty))) {
         throw const Problem(
-          'Disconnect this server’s screens before changing the destination or Hermes account.',
+          'Disconnect this card before changing its destination or account.',
         );
       }
       if (needsPin) {
@@ -3007,7 +3030,7 @@ class _LoginState extends State<Login> {
                         DropdownMenuItem(
                           value: jump.key,
                           child: Text(
-                            'Via ${jump.label} · ${jump.url.authority}',
+                            'Via ${jump.label} · ${jump.account} · ${jump.url.authority}',
                           ),
                         ),
                     ],

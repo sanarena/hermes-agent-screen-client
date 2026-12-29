@@ -90,6 +90,9 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   private var windows: FlutterMethodChannel!
   private var initial: [String: Any]?
   private var server: String?
+  static func isUsing(_ serverKey: String) -> Bool {
+    children.values.contains { $0.server == serverKey }
+  }
   private var tabID = ""
   private var profileTitle = ""
   private var hostTitle = ""
@@ -385,7 +388,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
         result(self.initial)
         self.initial = nil
       case "using":
-        result(Self.children.values.contains(where: { $0.server == (call.arguments as? String) }))
+        result((call.arguments as? String).map(Self.isUsing) ?? false)
       case "open":
         guard let config = call.arguments as? [String: Any], let id = config["id"] as? String else {
           result(false)
@@ -422,9 +425,9 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     child.swapButtons = config["swapButtons"] as? Bool ?? false
     child.previewID = config["previewID"] as? String
     child.profileTitle = config["display"] as? String ?? ""
-    child.hostTitle = config["label"] as? String ?? ""
+    child.hostTitle = config["switcherHost"] as? String ?? config["label"] as? String ?? ""
     previews = config["previews"] as? Bool ?? true
-    child.server = config["url"] as? String
+    child.server = config["serverKey"] as? String ?? id
     child.isReleasedWhenClosed = false
     child.isRestorable = false
     child.title = config["title"] as? String ?? "Hermes Screens"

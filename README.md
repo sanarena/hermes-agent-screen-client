@@ -69,6 +69,8 @@ Download the **linux-x64** or **linux-arm64** archive matching your computer. Ex
 
 ## Edit a saved connection
 
+To keep multiple desktops on the same host and port, use **Add server** again and enter a different username after verifying the host. RDP (including xrdp), SSH, VeNCrypt and Hermes support separate account cards. Give each a name or search by username. Editing the username on an existing card changes that card instead of adding another. The remote server decides whether accounts get separate desktops and can connect simultaneously.
+
 Choose **… → Edit connection** on a device or server. In **All servers**, the main menu’s **Edit connections** lists every saved host, including those without a running screen.
 
 Change the name, address, port, username or password and select **Save**. Leave the password blank to keep it for the same device and account. When moving a card, enter fresh credentials and verify the new fingerprint for SSH, RDP, VeNCrypt, secure WebSocket or Hermes. For Hermes, a successful login replaces the local session. Editing a card never changes your account password on the host.
