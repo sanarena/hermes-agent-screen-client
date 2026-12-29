@@ -2,6 +2,7 @@ package dev.hermesscreens.hermes_screens
 
 import android.Manifest
 import android.content.Intent
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
@@ -13,6 +14,10 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private val clipboard by lazy { getSystemService(CLIPBOARD_SERVICE) as ClipboardManager }
+    private var clipboardRevision = 0L
+    private val changed = ClipboardManager.OnPrimaryClipChangedListener { clipboardRevision++ }
+
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
@@ -23,6 +28,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        clipboard.removePrimaryClipChangedListener(changed)
         ScreenShareService.clearControl()
         stopService(Intent(this, ScreenShareService::class.java))
         super.cleanUpFlutterEngine(flutterEngine)
@@ -30,10 +36,22 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        clipboard.addPrimaryClipChangedListener(changed)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/host")
             .setMethodCallHandler { call, result ->
                 val input = PhoneInputService.current
                 when (call.method) {
+                    "count" -> {
+                        val desc = if (hasWindowFocus()) clipboard.primaryClipDescription else null
+                        result.success(if (!hasWindowFocus()) null
+                            else if (Build.VERSION.SDK_INT >= 26) desc?.timestamp ?: 0L
+                            else clipboardRevision)
+                    }
+                    "syncAllowed" -> {
+                        val desc = if (hasWindowFocus()) clipboard.primaryClipDescription else null
+                        result.success(desc != null && desc.hasMimeType("text/plain") &&
+                            desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) != true)
+                    }
                     "viewerConnected" -> {
                         val message = if (call.arguments == true)
                             "Helper connected · Remote control allowed"

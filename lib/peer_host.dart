@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'relay.dart';
+import 'peer_clipboard.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -543,6 +544,7 @@ class PeerHost extends ChangeNotifier {
               'control': call.control,
               'platform': Platform.operatingSystem,
               if (Platform.isAndroid) 'typing': _androidTyping,
+              if (!phoneHost && call.control) 'clipboardSync': true,
             }),
           );
         } catch (_) {
@@ -672,6 +674,9 @@ class _HostCall {
                       .catchError((_) {}),
                 );
               }
+            case 'monitor'
+                when !phoneHost && data.length == 2 && data[1] is int:
+              _clipboard.watch(active ? data[1] as int : 0);
             case 'rate':
               _requested = (data[1] as int).clamp(1, 60);
               unawaited(_pace());
@@ -819,8 +824,17 @@ class _HostCall {
     }
   }
 
+  late final _clipboard = PeerClipboard(
+    () => active && !_choosing,
+    () => transferring,
+    (id) async {
+      await _input?.send(RTCDataChannelMessage(jsonEncode(['clipboard', id])));
+    },
+  );
+
   void _release() {
     _enabled = false;
+    _clipboard.watch(0);
     if (control) {
       unawaited(hostPlatform.invokeMethod<void>('release').catchError((_) {}));
     }
@@ -871,7 +885,9 @@ class _HostCall {
   Future<void> transfer(HttpRequest r) async {
     final out = r.response;
     final path = r.uri.path;
-    if (path == '/paste') {
+    if (path == '/clipboard/read' || path == '/clipboard/write') {
+      await _clipboard.transfer(r);
+    } else if (path == '/paste') {
       final bytes = await bounded(r, maxMedia);
       if (!active || bytes.isEmpty) {
         out.statusCode = 403;

@@ -382,7 +382,11 @@ class RdpStream extends DesktopStream {
             }
           }
         } else if (message case (String text,)) {
-          onClipboard?.call(text);
+          if (onClipboard != null) {
+            onClipboard!(text);
+          } else {
+            onClipboardChange?.call(text);
+          }
         } else if (message case (
           int w,
           int h,
@@ -494,5 +498,13 @@ class RdpStream extends DesktopStream {
     }
   }
 
-  void requestCopy(bool enabled) => _send([(3, enabled ? 1 : 0, 0, 0)]);
+  @override
+  void watchClipboard(void Function(String?)? listener) {
+    super.watchClipboard(listener);
+    requestCopy(listener != null);
+  }
+
+  void requestCopy(bool enabled) {
+    _commands?.send([(3, enabled || onClipboardChange != null ? 1 : 0, 0, 0)]);
+  }
 }

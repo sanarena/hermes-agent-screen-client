@@ -38,7 +38,7 @@ The host accepts one viewer at a time. **Disconnect** ends that session. **Revok
 
 The stream includes the host cursor and prefers H.264. WebRTC negotiates the codec and hardware acceleration depends on the devices. The sender targets up to 60 fps, adapts to processor load and requests 1 fps when the viewer is hidden. For phone and tablet connections to a Mac, the long edge defaults to at most 1920 pixels. Choose Full color · 45 fps and reconnect for native resolution. Desktop streams show the host’s cursor, including app-specific shapes. The viewer sends the first movement immediately and groups subsequent movements by display refresh. Android touch control uses a local arrow. RTT in the statistics overlay measures the control channel round trip. It excludes video processing and display time. There is no audio stream. Signaling, clipboard and file data use pinned HTTPS. WebRTC encrypts video and input traffic.
 
-With desktop control enabled, use explicit Copy and Paste for text and supported media up to 24 MiB. Windows and Linux support text and PNG clipboard images. Use file transfer for other media. On Apple, Windows and Linux viewers, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
+With desktop control enabled, updated WebRTC peers sync new clipboard text and supported inline media automatically. Copy and Paste remain available for manual transfers. Windows and Linux support text and PNG clipboard images. Use file transfer for other media. On Apple, Windows and Linux viewers, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
 
 ### Linux desktops
 
@@ -237,7 +237,7 @@ When connecting from Mac or an iPhone or iPad with a hardware keyboard to a Mac,
 
 On a Mac destination the mobile toolbar shows **Cmd** and **Ctrl** separately. Editing actions such as Select all, Undo, Redo and Find use Command. The **Shell** shortcuts always use literal Control.
 
-Mac supports physical mouse input, trackpad scrolling, pinch to zoom and Command shortcuts. While controlling a zoomed screen, the Mac pointer hides over the remote canvas. It returns when you leave the canvas, switch windows, fit the screen or hand back control. **⌘A** selects all. **⌘C** copies a remote selection to this device. **⌘V** pastes from this device into the focused remote app. Use the Mac keyboard for Tab, Return and Escape. **Send text** is on the top toolbar when controlling a screen. On iPhone use the Copy and Paste buttons. Clipboard transfer is manual by default. On Mac, **Sync text clipboard** shares newly copied text in both directions while a specific screen has focus and control. Enable it only on a trusted screen. Media always transfers on request. Pointer and scroll speeds are adjustable on iPhone.
+Mac supports physical mouse input, trackpad scrolling, pinch to zoom and Command shortcuts. While controlling a zoomed screen, the Mac pointer hides over the remote canvas. It returns when you leave the canvas, switch windows, fit the screen or hand back control. **⌘A** selects all. **⌘C** copies a remote selection to this device. **⌘V** pastes from this device into the focused remote app. Use the Mac keyboard for Tab, Return and Escape. **Send text** is on the top toolbar when controlling a screen. The iPhone toolbar also provides Copy and Paste for manual transfers. Pointer and scroll speeds are adjustable on iPhone.
 
 ## Using an iPhone passkey on an agent screen
 
@@ -261,7 +261,23 @@ The launcher opens a persistent Chromium data directory for the current Hermes p
 
 The agent can access browser data under its Linux account. Lock the provider when finished. Before deleting or reusing a Hermes profile, sign out, remove any site access you no longer want and clear its browser data. The browser data persists separately under `~/.local/share/hermes-passkey-browser` or `~/snap/chromium/common/hermes-passkey-browser` for Snap Chromium. The same profile path reuses the same browser data.
 
-## Clipboard formats
+## Automatic clipboard sync
+
+**Screen settings → Sync clipboard automatically** is on by default for each supported screen. A previously saved off setting is respected. Copy as usual on either side, including from an app’s context menu, then paste in the destination app. Sync updates the clipboard without typing or pressing Paste. The toolbar can still transfer an existing item on demand.
+
+Only the focused screen with control syncs. A first connection starts with the current clipboard as a baseline. If you switch to a local app to copy something, return to the same viewer while it still has control. Switching screens or handing back control starts a fresh baseline. Watch mode, background viewers and disconnected screens do not sync.
+
+**Use this only with trusted hosts.** Newly copied data can include passwords or private messages. Disable sync in that screen’s settings if you prefer manual transfers. The OS may ask for clipboard access. Selected files and folders still require an explicit transfer.
+
+| Connection | Automatic sync |
+| --- | --- |
+| Agent Screens | UTF-8 text up to 256 KiB with the workspace plugin. Use the toolbar for media. |
+| RDP | Unicode text when the server permits clipboard sharing. |
+| VNC | Latin-1 text on compatible servers. Mac Screen Sharing uses UTF-8 when it offers Apple pasteboard sharing. |
+| WebRTC desktop | Update both ends. Text and compatible inline media up to 24 MiB per media item. Windows and Linux support PNG images. Android viewers sync text only. |
+| WebRTC phone host | Automatic clipboard sync unavailable. |
+
+## Manual clipboard formats
 
 One media item per transfer up to **24 MiB** or up to **256 KiB** of UTF-8 text. Supported representations include PNG, JPEG, GIF, WebP, MP4, MOV, M4A, MP3 and WAV. The source must put a supported format on the clipboard. Apple Photos may convert images. The destination must support the format. For video and audio, paste into a file manager. Remote file selection supports a single regular media file in a visible location under the Hermes user’s home directory. A link to a video is text.
 

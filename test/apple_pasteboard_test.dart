@@ -106,6 +106,33 @@ class Fixture {
 }
 
 void main() {
+  testWidgets('Passive Apple pasteboard pulls on change without a key event', (
+    t,
+  ) async {
+    final f = Fixture()..start();
+    await t.pump();
+    f.rfb.localPointer(true);
+    final writes = f.writes.length;
+    String? received;
+    f.rfb.watchClipboard((_) async {
+      received = await f.rfb.copyAppleText(null);
+    });
+    f.wire.add([...heartbeat, ...changed]);
+    await t.pump();
+    expect(f.fetches.single.last, 1);
+    f.wire.add(
+      reply(1, [...word(1), ...flavor('public.utf8-plain-text', 'new 🎧')]),
+    );
+    await t.pump();
+    expect(received, 'new 🎧');
+    f.rfb.watchClipboard(null);
+    f.wire.add(changed);
+    await t.pump();
+    expect(f.fetches, hasLength(1));
+    expect(f.writes.skip(writes).where((m) => m.first == 4), isEmpty);
+    await f.stop();
+  });
+
   testWidgets(
     'Only pull on Copy, match IDs, resume frames and fetch unchanged text',
     (t) async {

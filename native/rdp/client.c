@@ -160,7 +160,6 @@ static UINT formats(CliprdrClientContext *c, const CLIPRDR_FORMAT_LIST *list) {
       continue;
     pthread_mutex_lock(&s->lock);
     BOOL want = s->request;
-    s->request = FALSE;
     pthread_mutex_unlock(&s->lock);
     if (want) {
       CLIPRDR_FORMAT_DATA_REQUEST req = {.common.msgType =
@@ -184,6 +183,11 @@ static UINT receive_text(CliprdrClientContext *c,
     return 0;
   memcpy(buf, r->requestedFormatData, len);
   pthread_mutex_lock(&s->lock);
+  if (!s->request) {
+    pthread_mutex_unlock(&s->lock);
+    free(buf);
+    return 0;
+  }
   free(s->incoming);
   s->incoming = buf;
   s->received = len;
@@ -391,7 +395,12 @@ EXPORT int hs_input(Screen *s, int kind, int a, int b, int c) {
         in, b ? 0 : KBD_FLAGS_RELEASE, a);
   case 3:
     pthread_mutex_lock(&s->lock);
+    // The viewer disarms the subscription on blur or after a manual copy.
     s->request = a;
+    if (!a) {
+      free(s->incoming);
+      s->incoming = NULL;
+    }
     pthread_mutex_unlock(&s->lock);
     return 1;
   default:

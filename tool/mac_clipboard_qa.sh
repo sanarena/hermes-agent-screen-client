@@ -27,7 +27,25 @@ board.clearContents()
 board.setData(png,forType:.png)
 check()
 precondition(reads==2)
-print("Native macOS file and PNG pasteboard tests passed")
+let before = board.changeCount
+func writeInline(_ count:Int, expectWrite:Bool) {
+  let inline = FlutterMethodCall(methodName:"writeInline",arguments:[
+    "kind":"png", "bytes":FlutterStandardTypedData(bytes:png), "count":count, "viewer":false])
+  ScreenClipboard.handle(inline, { value in
+    if expectWrite { precondition(value as? Int == board.changeCount) }
+    else { precondition(value == nil) }
+  }, board)
+}
+writeInline(before, expectWrite:true)
+precondition(board.string(forType:.fileURL)==nil)
+let after = board.changeCount
+precondition(after != before)
+writeInline(before, expectWrite:false)
+precondition(board.changeCount==after)
+ScreenClipboard.handle(FlutterMethodCall(methodName:"readInline",arguments:nil), { reply in
+  precondition((reply as? FlutterStandardTypedData)?.data==png)
+}, board)
+print("Native macOS file, PNG, inline sync and stale revision tests passed")
 SWIFT
 } > build/qa/clipboard.swift
 xcrun swiftc -F "$products" -framework FlutterMacOS -Xlinker -rpath -Xlinker "$products" build/qa/clipboard.swift -o build/qa/testclipboard

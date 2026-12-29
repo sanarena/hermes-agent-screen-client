@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'clipboard_sync.dart';
 import 'direct.dart';
 import 'hermes.dart';
 import 'peer_signal.dart';
@@ -21,13 +22,15 @@ enum AndroidNavigation { back, home, recent }
 /// The original Mac host omitted the platform field.
 class PeerCapabilities {
   final bool mac, android, ios, control;
-  final bool _typing;
+  final bool _typing, _sync;
   PeerCapabilities(Json answer)
     : mac = answer['platform'] == null || answer['platform'] == 'macos',
       android = answer['platform'] == 'android',
       ios = answer['platform'] == 'ios',
       control = answer['platform'] != 'ios' && answer['control'] == true,
+      _sync = answer['clipboardSync'] == true,
       _typing = answer['typing'] == true;
+  bool get clipboardSync => control && !ios && !android && _sync;
   bool get androidTyping => android && control && _typing;
 }
 
@@ -50,6 +53,39 @@ class PeerStream extends DesktopStream {
   bool get androidTyping => _host.androidTyping;
   bool get allowControl => _host.control;
 
+  bool get supportsSync => _host.clipboardSync;
+  int _subscription = 0;
+  @override
+  void watchClipboard(void Function(String?)? listener) {
+    super.watchClipboard(listener);
+    _subscription++;
+    _monitor();
+  }
+
+  void _monitor() {
+    if (supportsSync) {
+      _send([
+        'monitor',
+        _enabled && onClipboardChange != null ? _subscription : 0,
+      ]);
+    }
+  }
+
+  Future<ClipboardItem?> syncClipboard(ClipboardItem? item) async {
+    if (!supportsSync || !_enabled || onClipboardChange == null) return null;
+    final id = _subscription;
+    final response = await _signal.post(
+      item == null ? '/clipboard/read' : '/clipboard/write',
+      token: _ticket,
+      data: item?.bytes,
+      type: item?.kind ?? (Platform.isAndroid ? 'text' : null),
+      subscription: id,
+    );
+    final bytes = await bounded(response, maxMedia);
+    if (item != null || id != _subscription || !_enabled) return null;
+    return ClipboardItem.checked(response.headers.value('X-Kind'), bytes);
+  }
+
   void navigate(AndroidNavigation destination) {
     if (androidHost && _enabled) _send(['navigate', destination.name]);
   }
@@ -62,11 +98,19 @@ class PeerStream extends DesktopStream {
   final _clock = Stopwatch()..start();
   int _lastPing = -1;
   void _reply(RTCDataChannelMessage m) {
-    if (m.isBinary || m.text.length > 80 || _lastPing < 0) return;
+    if (m.isBinary || m.text.length > 80) return;
     try {
       final message = jsonDecode(m.text);
       if (message is List &&
           message.length == 2 &&
+          message.first == 'clipboard' &&
+          message.last == _subscription &&
+          supportsSync &&
+          _enabled) {
+        onClipboardChange?.call(null);
+      } else if (message is List &&
+          message.length == 2 &&
+          _lastPing >= 0 &&
           message.first == 'pong' &&
           message.last == _lastPing) {
         meter?.latency = max(1, _clock.elapsedMilliseconds - _lastPing);
@@ -92,6 +136,7 @@ class PeerStream extends DesktopStream {
 
   void _update() {
     _send(['enable', _enabled]);
+    _monitor();
     _lastRate = 0;
     _pace();
   }

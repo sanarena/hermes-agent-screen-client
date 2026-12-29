@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:convert';
+
+import 'clipboard_mirror.dart';
 
 import 'transfers.dart';
 
@@ -235,13 +236,27 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   void redraw(VoidCallback change) => setState(change);
   int generation = 0;
-  bool mirror = false, syncing = false, transferring = false;
-  int? localCount;
-  String remoteTag = '';
-  void resetSync() {
+  bool mirror = false, transferring = false;
+  late final clipboard = ClipboardMirror(
+    session,
+    () =>
+        mounted &&
+        mirror &&
+        foreground &&
+        visible &&
+        !leaving &&
+        !clipping &&
+        !transferring &&
+        ModalRoute.of(context)?.isCurrent == true,
+    () {
+      mirror = false;
+      toast('Update Agent Screens to sync the clipboard.');
+    },
+  );
+  late final Timer clipboardPulse;
+  void resetSync({bool keepLocal = false}) {
     generation++;
-    localCount = null;
-    remoteTag = '';
+    clipboard.stop(keepLocal: keepLocal);
   }
 
   bool typing = false,
@@ -260,7 +275,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     session.meter.mode = StreamMode.saved(p.getInt('${pref}mode'));
     pad.sensitivity = p.getDouble('${pref}pointer') ?? 1;
     pad.scrollSpeed = p.getDouble('${pref}scroll') ?? 1;
-    mirror = Platform.isMacOS && (p.getBool('${pref}mirror') ?? false);
+    mirror = p.getBool('${pref}mirror') ?? true;
+    unawaited(clipboard.tick());
     stats = p.getBool('${pref}stats') ?? false;
     setState(() {});
   }
@@ -307,7 +323,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       widget.selected && (nativeWindow ? keyWindow : appActive);
   void synchronize() {
     if (!foreground) {
-      resetSync();
+      resetSync(keepLocal: widget.selected);
       releaseKeys();
       if (typing) {
         typing = false;
@@ -316,6 +332,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     }
     session.visible = widget.selected && visible && (!mobile || appActive);
     session.foreground(foreground);
+    if (foreground) unawaited(clipboard.tick());
     if (mounted) setState(() {});
   }
 
@@ -376,6 +393,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             typing = false;
             resetSync();
             if (!session.busy) finishBackground();
+          } else if (session.canSend) {
+            unawaited(clipboard.tick());
           }
           WidgetsBinding.instance.addPostFrameCallback((_) => status());
           setState(() {});
@@ -400,8 +419,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         session.meter.criticalHeat = Processor.local.load.criticalHeat;
       }
       if (stats && widget.selected && visible && mounted) setState(() {});
-      syncTick();
     });
+    clipboardPulse = Timer.periodic(
+      const Duration(milliseconds: 350),
+      (_) => clipboard.tick(),
+    );
     life = AppLifecycleListener(
       onResume: () {
         appActive = true;
@@ -622,6 +644,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     pad.dispose();
     finishBackground();
     pulse.cancel();
+    clipboardPulse.cancel();
+    clipboard.stop();
     snapshotTimer?.cancel();
     cardTimer?.cancel();
     image.value?.dispose();

@@ -102,6 +102,22 @@ import UserNotifications
         reply(nil)
         return
       }
+      if call.method == "count" { reply(UIPasteboard.general.changeCount); return }
+      if call.method == "syncAllowed" {
+        let board = UIPasteboard.general
+        reply(UIApplication.shared.applicationState == .active && board.numberOfItems == 1
+              && !board.types.contains("public.file-url"))
+        return
+      }
+      if call.method == "replaceText" {
+        let board = UIPasteboard.general
+        guard UIApplication.shared.applicationState == .active,
+          let a = call.arguments as? [String: Any], a["count"] as? Int == board.changeCount,
+          let text = a["text"] as? String else { reply(nil); return }
+        board.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+        reply(board.changeCount)
+        return
+      }
       if call.method == "grace" {
         self.serial += 1
         let key = self.serial
@@ -164,7 +180,7 @@ import UserNotifications
       let failure = FlutterError(
         code: "media", message: "Choose one supported image, video or audio file up to 24 MB.",
         details: nil)
-      if call.method == "readMedia" {
+      if call.method == "readMedia" || call.method == "readInline" {
         if board.numberOfItems > 1 {
           result(failure)
           return
@@ -187,7 +203,7 @@ import UserNotifications
           send(bytes)
           return
         }
-        if available.contains("public.file-url"), let url = board.url, url.isFileURL {
+        if call.method == "readMedia", available.contains("public.file-url"), let url = board.url, url.isFileURL {
           guard
             formats.contains(where: { $0.0 == url.pathExtension.lowercased() })
               || url.pathExtension.lowercased() == "jpeg",
@@ -201,14 +217,17 @@ import UserNotifications
           return
         }
         result(nil)
-      } else if call.method == "writeMedia",
+      } else if (call.method == "writeMedia" || call.method == "writeInline"),
         let item = call.arguments as? [String: Any],
         let bytes = item["bytes"] as? FlutterStandardTypedData,
         let kind = item["kind"] as? String, bytes.data.count <= limit,
         let type = formats.first(where: { $0.0 == kind })?.1
       {
+        let sync = call.method == "writeInline"
+        if sync && (UIApplication.shared.applicationState != .active ||
+          item["count"] as? Int != board.changeCount) { result(nil); return }
         board.setItems([[type: bytes.data]], options: [.localOnly: true])
-        result(nil)
+        result(sync ? board.changeCount : nil)
       } else {
         result(failure)
       }

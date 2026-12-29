@@ -119,6 +119,7 @@ class PeerSignal {
     File? file,
     String? name,
     String? type,
+    int? subscription,
   }) async {
     final size = await file?.length();
     if (size != null && size > maxPeerFile) {
@@ -131,6 +132,7 @@ class PeerSignal {
       req.headers.set('X-Name', base64Url.encode(utf8.encode(name)));
     }
     if (type != null) req.headers.set('X-Kind', type);
+    if (subscription != null) req.headers.set('X-Subscription', subscription);
     if (file != null) {
       req.contentLength = size!;
       await req.addStream(file.openRead().timeout(const Duration(seconds: 90)));
@@ -151,7 +153,7 @@ class PeerSignal {
         429 => 'Generate a new code on the host.',
         503 => 'Screen capture is unavailable. Check the display and capture permission on the host.',
         _ => 'The host could not complete this request.',
-      });
+      }, result.statusCode);
     }
     return result;
   }

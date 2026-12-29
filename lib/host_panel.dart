@@ -337,7 +337,7 @@ class _HostPanelState extends State<HostPanel> {
                       : (v) => setState(() => control = v),
                   title: const Text('Allow remote control'),
                   subtitle: const Text(
-                    'Paired viewers can use this computer’s mouse, keyboard and clipboard and request file transfers.',
+                    'Paired viewers can use the mouse and keyboard, automatically sync clipboard contents and request file transfers.',
                   ),
                 ),
               if (source == portalDisplay)

@@ -1,77 +1,6 @@
 part of 'viewer.dart';
 
 extension _Options on _ViewerState {
-  Future<void> syncTick() async {
-    if (widget.server.direct ||
-        !mirror ||
-        ModalRoute.of(context)?.isCurrent != true ||
-        !foreground ||
-        !session.canSend ||
-        leaving ||
-        clipping ||
-        syncing) {
-      return;
-    }
-    syncing = true;
-    final gen = generation;
-    bool valid() =>
-        mounted &&
-        gen == generation &&
-        ModalRoute.of(context)?.isCurrent == true &&
-        mirror &&
-        foreground &&
-        session.canSend &&
-        !leaving &&
-        !clipping;
-    try {
-      final count = await fileBridge.invokeMethod<int>('count');
-      if (!valid() || count == null) return;
-      final publish = localCount != null && localCount != count;
-      localCount = count;
-      String? text;
-      if (publish) {
-        text = (await Clipboard.getData('text/plain'))?.text;
-        if (!valid() ||
-            text == null ||
-            text.isEmpty ||
-            utf8.encode(text).length > 262144 ||
-            count != await fileBridge.invokeMethod<int>('count')) {
-          return;
-        }
-      }
-      if (!valid()) return;
-      final response = await session.api.request(
-        '/api/plugins/agent-screens/workspace',
-        body: {
-          ...session.target,
-          'op': publish ? 'publish' : 'clipboard',
-          'token': remoteTag,
-          'data': ?text,
-        },
-      );
-      if (!valid()) return;
-      remoteTag = response['tag'];
-      final String? received = response['text'];
-      if (received != null &&
-          received.isNotEmpty &&
-          count == await fileBridge.invokeMethod<int>('count') &&
-          valid()) {
-        final newCount = await fileBridge.invokeMethod<int>('replaceText', {
-          'count': count,
-          'text': received,
-        });
-        if (valid()) localCount = newCount;
-      }
-    } catch (e) {
-      if (valid() && e is Problem && e.code == 404) {
-        mirror = false;
-        toast('Update Agent Screens to sync the clipboard.');
-      }
-    } finally {
-      syncing = false;
-    }
-  }
-
   Future<void> dropped(dynamic paths) async {
     if (transferring || ModalRoute.of(context)?.isCurrent != true) return;
     final files = List<String>.from(paths);
@@ -467,13 +396,20 @@ extension _Options on _ViewerState {
                       onTap: () => Navigator.pop(c, send ? 'send' : 'receive'),
                     ),
                 ],
-                if (!widget.server.direct) ...[
+                if (phoneStream == null) ...[
                   section(Icons.swap_vert_rounded, 'Clipboard and files'),
-                  if (Platform.isMacOS)
+                  if (session.rfb case PeerStream(supportsSync: false))
+                    const ListTile(
+                      title: Text('Automatic clipboard sync unavailable'),
+                      subtitle: Text(
+                        'Update Hermes Screens on the host and enable remote control.',
+                      ),
+                    )
+                  else
                     SwitchListTile(
-                      title: const Text('Sync text clipboard'),
-                      subtitle: const Text(
-                        'Share new text in both directions while this screen has focus and control. This can include private text.',
+                      title: const Text('Sync clipboard automatically'),
+                      subtitle: Text(
+                        'Shares new ${session.rfb is PeerStream && !Platform.isAndroid ? "text and supported media" : "text"} both ways while you control this screen in the foreground. This can include private data.',
                       ),
                       value: mirror,
                       onChanged: (v) => change(() {
@@ -482,6 +418,8 @@ extension _Options on _ViewerState {
                         prefs?.setBool('${pref}mirror', v);
                       }),
                     ),
+                ],
+                if (!widget.server.direct) ...[
                   ListTile(
                     title: const Text('Send files and folders'),
                     subtitle: Text(

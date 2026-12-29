@@ -43,6 +43,12 @@ abstract class DesktopStream {
   late Uint32List pixels;
   StreamMeter? meter;
   void Function(String)? onClipboard;
+  // A null value signals an available change requiring an explicit fetch.
+  void Function(String?)? onClipboardChange;
+  void watchClipboard(void Function(String?)? listener) {
+    onClipboardChange = listener;
+  }
+
   final changed = <int>{};
   static const tile = 256;
   static const columns = 256;
@@ -77,21 +83,31 @@ class Rfb extends DesktopStream {
   bool get appleClipboard => _pasteboard;
   int _copyId = 0;
   Completer<String>? _copy;
+  bool _passive = false;
   Timer? _fallback;
   int? _fetching;
   bool? _afterCopy;
 
   /// Use the change signal when available. Copying an unchanged selection or
   /// reading an existing clipboard may not generate one, so also pull once.
-  Future<String> copyAppleText(int modifier) async {
+  Future<String> copyAppleText(int? modifier) async {
+    if (modifier != null && _copy != null && _passive) {
+      _cancelCopy();
+      await Future<void>.delayed(Duration.zero);
+    }
     if (!_pasteboard || !_local || _closed) {
       throw const Problem('Take control first.');
     }
     if (_copy != null) throw const Problem('A copy is already in progress.');
     final response = _copy = Completer<String>();
     try {
-      chord(99, [modifier]);
-      _fallback = Timer(const Duration(milliseconds: 280), _fetch);
+      _passive = modifier == null;
+      if (modifier == null) {
+        _fetch();
+      } else {
+        chord(99, [modifier]);
+        _fallback = Timer(const Duration(milliseconds: 280), _fetch);
+      }
       return await response.future.timeout(
         const Duration(seconds: 5),
         onTimeout: () => throw const Problem(
@@ -585,7 +601,11 @@ class Rfb extends DesktopStream {
             if (status.lengthInBytes == 4 &&
                 status.getUint16(0) == 1 &&
                 status.getUint16(2) == 2) {
-              _fetch();
+              if (_copy != null && !_passive) {
+                _fetch();
+              } else if (_local) {
+                onClipboardChange?.call(null);
+              }
             }
           case 31 when _pasteboard:
             await _readPasteboard();
@@ -599,7 +619,12 @@ class Rfb extends DesktopStream {
               if (_local && copy != null && !copy.isCompleted) {
                 copy.complete(latin1.decode(data));
               } else {
-                onClipboard?.call(latin1.decode(data));
+                final text = latin1.decode(data);
+                if (onClipboard != null) {
+                  onClipboard!(text);
+                } else if (_local) {
+                  onClipboardChange?.call(text);
+                }
               }
             }
           default:
