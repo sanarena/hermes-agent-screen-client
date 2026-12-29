@@ -1,0 +1,69 @@
+#pragma once
+#include <windows.h>
+#include <shlobj.h>
+#include <wrl/client.h>
+#include <string>
+
+namespace login_item {
+constexpr wchar_t description[] = L"Open Hermes Screens at login";
+
+// Only manage our own shortcut. A query never creates or repairs anything.
+inline std::string configure(const std::wstring& directory,
+                             const std::wstring& exe, const bool* enable) {
+  const auto file = directory + L"\\Hermes Screens.lnk";
+  const DWORD attributes = GetFileAttributesW(file.c_str());
+  const bool exists = attributes != INVALID_FILE_ATTRIBUTES;
+  if (!exists) {
+    const DWORD error = GetLastError();
+    if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+      return "unavailable";
+    if (!enable || !*enable) return "disabled";
+  } else if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+    return "conflict";
+  }
+
+  Microsoft::WRL::ComPtr<IShellLinkW> link;
+  Microsoft::WRL::ComPtr<IPersistFile> persist;
+  if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(link.GetAddressOf()))) ||
+      FAILED(link.As(&persist)))
+    return "unavailable";
+  if (exists) {
+    wchar_t text[MAX_PATH] = {};
+    if (FAILED(persist->Load(file.c_str(), STGM_READ)) ||
+        FAILED(link->GetDescription(text, MAX_PATH)) ||
+        wcscmp(text, description) != 0)
+      return "conflict";
+    if (enable && !*enable)
+      return DeleteFileW(file.c_str()) ? "disabled" : "error";
+    wchar_t target[MAX_PATH] = {};
+    if (link->GetPath(target, MAX_PATH, nullptr, SLGP_RAWPATH) == S_OK &&
+        _wcsicmp(target, exe.c_str()) == 0)
+      return "enabled";
+    if (!enable) return "moved";
+  }
+  const auto folder = exe.substr(0, exe.find_last_of(L'\\'));
+  if (FAILED(link->SetPath(exe.c_str())) ||
+      FAILED(link->SetArguments(L"")) ||
+      FAILED(link->SetWorkingDirectory(folder.c_str())) ||
+      FAILED(link->SetDescription(description)) ||
+      FAILED(link->SetShowCmd(SW_SHOWNORMAL)) ||
+      FAILED(persist->Save(file.c_str(), TRUE)))
+    return "error";
+  return "enabled";
+}
+
+inline std::string currentUser(const bool* enable) {
+  wchar_t exe[MAX_PATH];
+  const DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (!length || length >= MAX_PATH) return "unavailable";
+  PWSTR path = nullptr;
+  const auto result = SHGetKnownFolderPath(
+      FOLDERID_Startup, enable && *enable ? KF_FLAG_CREATE : KF_FLAG_DONT_VERIFY,
+      nullptr, &path);
+  const std::wstring directory = path ? path : L"";
+  CoTaskMemFree(path);
+  if (FAILED(result) || directory.empty()) return "unavailable";
+  return configure(directory, exe, enable);
+}
+}  // namespace login_item

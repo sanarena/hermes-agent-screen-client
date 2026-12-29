@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "host_input.h"
+#include "login_item.h"
 
 class HostBridge {
   using Value = flutter::EncodableValue;
@@ -90,7 +91,9 @@ class HostBridge {
       const Value* args = call.arguments();
       bool ok = true;
       Value response;
-      if (op == "status") {
+      if (op == "loginItem") {
+        response = Value(login_item::currentUser(args ? std::get_if<bool>(args) : nullptr));
+      } else if (op == "status") {
         hosting_ = args && std::holds_alternative<std::string>(*args);
         if (!hosting_) input_.disarm();
       } else if (op == "authorize")

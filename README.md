@@ -34,7 +34,15 @@ The [relay](relay/) handles code lookup, signaling and WebRTC datagrams via outb
 
 **Host this Mac → Resume hosting automatically** is on by default when you start hosting. Closing the library window leaves hosting in the menu bar. Quitting the app ends the current session. When the app reopens, it reuses your view or control choice, relay setting and permanent pairings. It never restores an open session or issues a new code on its own. Locking, sleeping and switching users disconnect the viewer and pause hosting until the Mac is awake and unlocked. **Stop hosting** also cancels automatic resume.
 
-Turn on **Open at login** in the same panel to launch the app when you sign in to macOS 13 or later. Approve the change in Login Items if macOS asks. This option is separate from sharing and starts the app only after login. On macOS 12, add the app in System Preferences → Users & Groups → Login Items.
+### Open at login
+
+The first time you successfully start hosting on a supported desktop, Hermes Screens asks whether to open when you sign in. Choosing **No thanks** or dismissing the prompt keeps startup off. To change your choice later, open **Host this computer** (or **Host this Mac**) and use **Open at login**. The setting applies to your user account.
+
+- **Windows** adds a shortcut to your Startup folder. Check Settings → Apps → Startup if Windows has disabled it.
+- **Linux** uses your desktop’s XDG autostart directory. If you move the app on Windows or Linux, turn the switch on again in the new copy.
+- **macOS 13 or later** uses Login Items. Approve the change if macOS asks. On macOS 12, add the app manually in System Preferences → Users & Groups → Login Items.
+
+Windows and Linux open the app without starting a share. On a Mac, **Resume hosting automatically** controls whether sharing resumes when the app opens.
 
 ### Connect locally
 

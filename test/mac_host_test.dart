@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/host_panel.dart';
 import 'package:hermes_screens/mac_host_plan.dart';
-import 'package:hermes_screens/mac_login_item.dart';
+import 'package:hermes_screens/desktop_login_item.dart';
 import 'package:hermes_screens/peer_desktop.dart';
 import 'package:hermes_screens/peer_host.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -119,7 +119,10 @@ void main() {
         return call.arguments == true ? 'approval' : 'disabled';
       });
       await t.pumpWidget(
-        const MaterialApp(home: Scaffold(body: MacLoginItem())),
+        MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.macOS),
+          home: const Scaffold(body: DesktopLoginItem()),
+        ),
       );
       await t.pumpAndSettle();
       expect(calls, [null]);

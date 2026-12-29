@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "wayland/input.h"
+#include "login_item.h"
 
 class HostBridge {
  public:
@@ -174,7 +175,11 @@ class HostBridge {
     g_autoptr(FlValue) result = nullptr;
     bool ok = true;
     auto& device = input_.device;
-    if (name == "wayland")
+    if (name == "loginItem") {
+      const bool change = args && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL;
+      const bool enabled = change && fl_value_get_bool(args);
+      result = fl_value_new_string(login_item::currentUser(change ? &enabled : nullptr));
+    } else if (name == "wayland")
       result = fl_value_new_bool(wayland_);
     else if (name == "requestPortal" && wayland_ && !hosting_ && args &&
              fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {

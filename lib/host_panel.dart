@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'design.dart';
 import 'hermes.dart';
 import 'peer_host.dart';
-import 'mac_login_item.dart';
+import 'desktop_login_item.dart';
 import 'peer_desktop.dart' show hostPlatform;
 import 'peer_signal.dart';
 import 'pairing_widgets.dart';
@@ -73,6 +73,7 @@ class HostPanel extends StatefulWidget {
 
 class _HostPanelState extends State<HostPanel> {
   PeerHost get host => widget.host;
+  final _login = GlobalKey<DesktopLoginItemState>();
   String? error, source, hostname;
   Map<String, String> displays = {};
   bool control = false, loading = true, remote = true, remember = true;
@@ -208,7 +209,11 @@ class _HostPanelState extends State<HostPanel> {
     } catch (_) {
       error = 'Could not start hosting. Check secure storage and privacy permissions.';
     }
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    if (error == null && host.running && !phoneHost) {
+      await _login.currentState?.offer(resumesHosting: host.savedHost != null);
+    }
   }
 
   @override
@@ -484,23 +489,24 @@ class _HostPanelState extends State<HostPanel> {
                   ),
               ],
             ],
-            if (Platform.isMacOS) ...[
+            if (!phoneHost) ...[
               const Divider(height: 24),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Resume hosting automatically'),
-                subtitle: const Text(
-                  'Resume when the app reopens or this Mac unlocks. Stop hosting turns this off.',
+              if (Platform.isMacOS)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Resume hosting automatically'),
+                  subtitle: const Text(
+                    'Resume when the app reopens or this Mac unlocks. Stop hosting turns this off.',
+                  ),
+                  value: host.running ? host.savedHost != null : remember,
+                  onChanged: host.busy || host.waiting
+                      ? null
+                      : (value) {
+                          setState(() => remember = value);
+                          if (host.running) host.rememberHosting(value);
+                        },
                 ),
-                value: host.running ? host.savedHost != null : remember,
-                onChanged: host.busy || host.waiting
-                    ? null
-                    : (value) {
-                        setState(() => remember = value);
-                        if (host.running) host.rememberHosting(value);
-                      },
-              ),
-              const MacLoginItem(),
+              DesktopLoginItem(key: _login),
             ],
             if (!host.running && error == null && host.notice != null)
               Text(host.notice!),
