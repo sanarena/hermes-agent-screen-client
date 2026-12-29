@@ -1,7 +1,7 @@
 name: hermes_screens
 description: ScreenRobin remote desktop, screen sharing and SSH client with Hermes Agent Screens support.
 publish_to: none
-version: 2.4.1+49
+version: 2.4.2+50
 environment:
   sdk: ^3.13.0
 dependencies:

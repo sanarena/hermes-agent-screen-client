@@ -110,7 +110,10 @@ extension _Finder on _SftpBrowserState {
                     child: files(width, compact),
                   ),
                 ),
-                if (showStatus) statusBar(compact),
+                if (draggingItems && bounds.maxHeight > 170)
+                  dragBar()
+                else if (showStatus)
+                  statusBar(compact),
               ],
             ),
           ),
@@ -502,33 +505,41 @@ extension _Finder on _SftpBrowserState {
     );
     Widget link(String dir, IconData icon, {String? title}) {
       final current = dir == path;
-      return Tooltip(
-        message: dir,
-        child: Material(
-          color: current ? const Color(0xff333d54) : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-          child: InkWell(
-            onTap: busy ? null : () => navigate(dir),
+      return dropTarget(
+        dir,
+        Tooltip(
+          message: dir,
+          child: Material(
+            color: current ? const Color(0xff333d54) : Colors.transparent,
             borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(icon, color: _accent, size: 18),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      title ?? _basename(dir),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: design.ink,
-                        fontSize: 13.5,
-                        fontWeight: current ? FontWeight.w600 : FontWeight.w400,
+            child: InkWell(
+              onTap: busy ? null : () => navigate(dir),
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    Icon(icon, color: _accent, size: 18),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(
+                        title ?? _basename(dir),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: design.ink,
+                          fontSize: 13.5,
+                          fontWeight: current
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -759,7 +770,7 @@ extension _Finder on _SftpBrowserState {
           cut && sourceDir == path && clipboard.containsKey(e.filename);
       final enabled = !busy && selectable(e);
       final radius = BorderRadius.circular(grid ? 12 : 7);
-      return GestureDetector(
+      Widget tile = GestureDetector(
         key: ValueKey(e.filename),
         onSecondaryTapUp: (d) => menu(e, d.globalPosition),
         onLongPress: () => menu(e, null),
@@ -787,6 +798,11 @@ extension _Finder on _SftpBrowserState {
           ),
         ),
       );
+      if (enabled && !stagedFiles) tile = dragSource(e, tile);
+      if (enabled && e.attr.isDirectory) {
+        tile = dropTarget(remoteChild(path, e.filename), tile);
+      }
+      return tile;
     }
 
     return grid
@@ -855,6 +871,12 @@ extension _Finder on _SftpBrowserState {
           ),
           if (selecting && selectable(e))
             Positioned(top: 6, left: 6, child: checkMark(checked)),
+          if (stagedFiles && selecting && checked)
+            Positioned(
+              top: 2,
+              right: 2,
+              child: dragHandle(e, const SizedBox.shrink()),
+            ),
         ],
       );
 
@@ -939,22 +961,25 @@ extension _Finder on _SftpBrowserState {
             field(_size(e), 98),
             if (width >= 770) field(kind.label, 125),
           ],
-          SizedBox(
-            width: 26,
-            child: Icon(
-              !selectable(e)
-                  ? Icons.block_rounded
-                  : moving
-                  ? Icons.content_cut_rounded
-                  : dir
-                  ? Icons.chevron_right_rounded
-                  : Icons.file_download_outlined,
-              size: compact ? 20 : 16,
-              color: checked
-                  ? Colors.white
-                  : compact && !dir
-                  ? _accent
-                  : design.muted,
+          dragHandle(
+            e,
+            SizedBox(
+              width: 26,
+              child: Icon(
+                !selectable(e)
+                    ? Icons.block_rounded
+                    : moving
+                    ? Icons.content_cut_rounded
+                    : dir
+                    ? Icons.chevron_right_rounded
+                    : Icons.file_download_outlined,
+                size: compact ? 20 : 16,
+                color: checked
+                    ? Colors.white
+                    : compact && !dir
+                    ? _accent
+                    : design.muted,
+              ),
             ),
           ),
         ],

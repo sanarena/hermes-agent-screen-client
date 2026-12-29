@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dartssh2/dartssh2.dart';
@@ -112,6 +113,19 @@ extension SftpActions on SftpTransfer {
       target = '$stem copy${n == 1 ? '' : ' $n'}$ext';
     }
 
+    await _stage(
+      into,
+      remoteChild(into, target),
+      (payload, created) => _copy(source, payload, item.attr, created),
+    );
+    return target;
+  }
+
+  Future<void> _stage(
+    String into,
+    String destination,
+    Future<void> Function(String, List<(String, bool)>) write,
+  ) async {
     // Only expose a completed tree. Never sweep a destination on failure.
     final random = Random.secure();
     final temp = remoteChild(
@@ -123,10 +137,9 @@ extension SftpActions on SftpTransfer {
     check();
     await client.mkdir(temp, _privateFolder);
     try {
-      await _copy(source, payload, item.attr, created);
-      await _publish(payload, remoteChild(into, target));
+      await write(payload, created);
+      await _publish(payload, destination);
       created.clear();
-      return target;
     } finally {
       // Only remove paths created exclusively by this operation.
       for (final (path, directory) in created.reversed) {
@@ -141,6 +154,104 @@ extension SftpActions on SftpTransfer {
       try {
         await client.rmdir(temp);
       } catch (_) {}
+    }
+  }
+
+  // Upload a dropped directory privately, then publish the complete tree in
+  // one no-replace rename. Local drag paths are never disposable imports.
+  Future<void> uploadDropped(String local, String into) async {
+    check();
+    final type = await FileSystemEntity.type(local, followLinks: false);
+    if (type == FileSystemEntityType.file) return upload(File(local), into);
+    if (type != FileSystemEntityType.directory) {
+      throw const Problem('Choose regular files and folders only.');
+    }
+    final dir = Directory(local);
+    final name = dir.uri.pathSegments.where((p) => p.isNotEmpty).lastOrNull;
+    if (name == null) throw const Problem('Choose a folder to upload.');
+    final dest = childPath(into, name);
+    if (await _exists(dest)) {
+      throw const Problem('A folder or file with that name already exists.');
+    }
+    await _stage(into, dest, (payload, created) async {
+      Future<void> visit(Directory folder, String remote) async {
+        check();
+        if (await FileSystemEntity.type(folder.path, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          throw const Problem('Source folder changed.');
+        }
+        await client.mkdir(remote, _privateFolder);
+        created.add((remote, true));
+        await for (final child in folder.list(followLinks: false)) {
+          check();
+          final leaf = child.uri.pathSegments.lastWhere((p) => p.isNotEmpty);
+          if (leaf.startsWith('.') || child is Link) continue;
+          final target = childPath(remote, leaf);
+          if (child is Directory) {
+            await visit(child, target);
+          } else if (child is File) {
+            await upload(child, remote);
+            created.add((target, false));
+          } else {
+            throw const Problem('Unsupported file in folder.');
+          }
+        }
+      }
+
+      await visit(dir, payload);
+    });
+  }
+
+  Future<void> downloadItem(
+    String from,
+    SftpName item,
+    Directory destination, {
+    String? asName,
+  }) async {
+    final source = remoteChild(from, item.filename);
+    await _verify(source, item.attr);
+    if (item.attr.isFile) {
+      await download(from, item.filename, destination, asName: asName);
+      return;
+    }
+    final target = childPath(destination.path, asName ?? item.filename);
+    Future<void> requireFree() async {
+      if (await FileSystemEntity.type(target, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw const Problem('The destination already exists.');
+      }
+    }
+
+    await requireFree();
+    final temp = await destination.createTemp('ScreenRobin-');
+    try {
+      Future<void> visit(String remote, Directory local) async {
+        check();
+        for (final e in await client.listdir(remote)) {
+          final name = e.filename;
+          if (name == '.' || name == '..') continue;
+          final child = remoteChild(remote, name);
+          await _verify(child, e.attr);
+          if (e.attr.isDirectory) {
+            final sub = Directory(childPath(local.path, name));
+            if (await sub.exists()) {
+              throw const Problem('Duplicate folder name.');
+            }
+            await sub.create();
+            await visit(child, sub);
+          } else {
+            await download(remote, name, local);
+          }
+        }
+      }
+
+      await visit(source, temp);
+      check();
+      await requireFree();
+      await temp.rename(target);
+    } catch (_) {
+      await temp.delete(recursive: true);
+      rethrow;
     }
   }
 

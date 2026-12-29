@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -12,9 +13,10 @@ import 'sftp.dart';
 import 'sftp_actions.dart';
 import 'sftp_icons.dart';
 import 'sftp_menu.dart';
-import 'transfers.dart' show validRelativeName;
+import 'transfers.dart' show validRelativeName, localName;
 
 part 'sftp_finder.dart';
+part 'sftp_drag.dart';
 
 class SftpBrowser extends StatefulWidget {
   final Future<SftpClient> Function() open;
@@ -42,7 +44,9 @@ class _SftpBrowserState extends State<SftpBrowser> {
   Timer? poll;
   int revision = 0;
   final focus = FocusNode();
-  bool selecting = false, cut = false;
+  bool selecting = false, cut = false, draggingItems = false;
+  _Selection? promised;
+  int promiseId = 0;
   final selected = <String, SftpName>{};
   String? anchor;
   String sourceDir = '';
@@ -235,6 +239,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
   @override
   void initState() {
     super.initState();
+    registerDrops(widget.active);
     run(() => load('.'));
   }
 
@@ -242,6 +247,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
   void didUpdateWidget(SftpBrowser oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.active != oldWidget.active) {
+      registerDrops(widget.active);
       if (widget.active && !prompting) focus.requestFocus();
       revision++;
       schedule(immediate: true);
@@ -250,6 +256,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
 
   @override
   void dispose() {
+    registerDrops(false);
     poll?.cancel();
     transfer?.canceled = true;
     unawaited(sftp?.close().catchError((_) {}));
@@ -267,6 +274,7 @@ class _SftpBrowserState extends State<SftpBrowser> {
         prompting ||
         busy ||
         polling ||
+        draggingItems ||
         path == '.') {
       return;
     }

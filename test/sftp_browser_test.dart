@@ -467,4 +467,77 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets(
+    'Drag a selection into a folder, or Option-drag to keep the originals',
+    (t) async {
+      await client.mkdir('/home/Media');
+      await client.mkdir('/home/Work');
+      await show(t);
+      await t.tap(find.byTooltip('Select items'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Docs'));
+      await t.tap(find.text('Media'));
+      await t.pumpAndSettle();
+      Future<void> drag() async {
+        final gesture = await t.startGesture(
+          t.getCenter(find.text('Docs')),
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.moveBy(const Offset(24, 0));
+        await t.pumpAndSettle();
+        expect(find.text('Download'), findsOneWidget);
+        await gesture.moveTo(t.getCenter(find.text('Work')));
+        await t.pump();
+        await gesture.up();
+        await t.pumpAndSettle();
+      }
+
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await drag();
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      expect(client.folders['/home/Work'], ['Docs', 'Media']);
+      expect(client.folders['/home'], ['Docs', 'Media', 'Work']);
+      await drag();
+      expect(find.textContaining('already in use'), findsOneWidget);
+      expect(client.folders['/home'], contains('Docs'));
+      await client.rmdir('/home/Work/Docs');
+      await drag();
+      expect(client.folders['/home'], ['Media', 'Work']);
+      expect(client.folders['/home/Work'], ['Media', 'Docs']);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Desktop file drops require confirmation and ignore inactive tabs',
+    (t) async {
+      await show(t);
+      const channel = 'dev.hermesscreens/sftp-drag';
+      const codec = StandardMethodCodec();
+      Future<void> drop() async {
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              channel,
+              codec.encodeMethodCall(
+                const MethodCall('drop', ['/tmp/Example.pdf']),
+              ),
+              (_) {},
+            );
+      }
+
+      final result = drop();
+      await t.pumpAndSettle();
+      expect(find.text('Upload to server?'), findsOneWidget);
+      expect(find.textContaining('Example.pdf'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      await result;
+      expect(client.created, isEmpty);
+      await show(t, active: false);
+      await drop();
+      await t.pumpAndSettle();
+      expect(find.text('Upload to server?'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
 }

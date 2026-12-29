@@ -9,7 +9,7 @@ import flutter_webrtc
 import WebRTC
 import UserNotifications
 
-class MainFlutterWindow: NSWindow, NSDraggingDestination {
+class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFilePromiseProviderDelegate {
   // Ordinary local app changes belong to one window. Only revisions
   // explicitly shared by an open viewer can follow a window switch.
   private static weak var clipboardSource: MainFlutterWindow?
@@ -84,6 +84,55 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       zoomArea = false
     }
     syncCursor()
+  }
+
+  private var sftpDrops: FlutterMethodChannel!
+  private var acceptsSftp = false
+  private var latestDrag: NSEvent?
+
+  override func sendEvent(_ event: NSEvent) {
+    if acceptsSftp {
+      if event.type == .leftMouseDragged { latestDrag = event }
+      if event.type == .leftMouseUp || event.type == .leftMouseDown { latestDrag = nil }
+    }
+    super.sendEvent(event)
+  }
+
+  private func promise(_ value: Any?) -> Bool {
+    guard acceptsSftp, let view = contentView, let event = latestDrag,
+      let args = value as? [String: Any], let name = args["name"] as? String,
+      !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":"),
+      let id = args["id"] as? Int, let folder = args["directory"] as? Bool
+    else { return false }
+    latestDrag = nil
+    let promise = NSFilePromiseProvider(fileType: folder ? "public.folder" : "public.data", delegate: self)
+    promise.userInfo = ["name": name, "id": id]
+    let item = NSDraggingItem(pasteboardWriter: promise)
+    let icon = NSImage(named: folder ? NSImage.folderName : NSImage.multipleDocumentsName)
+    let pos = view.convert(event.locationInWindow, from: nil)
+    item.setDraggingFrame(NSRect(x: pos.x-18, y: pos.y-18, width: 36, height: 36), contents: icon)
+    view.beginDraggingSession(with: [item], event: event, source: self)
+    return true
+  }
+
+  func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+    context == .outsideApplication ? .copy : []
+  }
+
+  func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType type: String) -> String {
+    (provider.userInfo as? [String: Any])?["name"] as? String ?? "Download"
+  }
+
+  func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL,
+                           completionHandler: @escaping (Error?) -> Void) {
+    // AppKit supplies the destination only after a drop, including any
+    // conflict-free filename Finder has chosen. Never download on hover.
+    guard let id = (provider.userInfo as? [String: Any])?["id"] as? Int, url.isFileURL else {
+      completionHandler(CocoaError(.fileWriteUnknown)); return
+    }
+    sftpDrops.invokeMethod("writePromise", arguments: ["id": id, "path": url.path]) { value in
+      completionHandler((value as? Bool) == true ? nil : CocoaError(.fileWriteUnknown))
+    }
   }
 
   private var keys: FlutterMethodChannel!
@@ -242,6 +291,18 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       result(nil)
     }
     observeVisibility()
+    sftpDrops = FlutterMethodChannel(name: "dev.hermesscreens/sftp-drag", binaryMessenger: messenger)
+    sftpDrops.setMethodCallHandler { [weak self] call, result in
+      guard let self else { result(false); return }
+      switch call.method {
+      case "enabled":
+        self.acceptsSftp = call.arguments as? Bool ?? false
+        self.latestDrag = nil
+        result(nil)
+      case "promise": result(self.promise(call.arguments))
+      default: result(FlutterMethodNotImplemented)
+      }
+    }
     registerForDraggedTypes([.fileURL])
     let files = FlutterMethodChannel(name: "dev.hermesscreens/files", binaryMessenger: messenger)
     files.setMethodCallHandler { [weak self] call, result in
@@ -477,16 +538,17 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   }
 
   func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-    remote && sender.draggingPasteboard.availableType(from: [.fileURL]) != nil ? .copy : []
+    (remote || acceptsSftp) && sender.draggingPasteboard.availableType(from: [.fileURL]) != nil ? .copy : []
   }
   func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-    guard remote,
+    guard remote || acceptsSftp,
       let urls = sender.draggingPasteboard.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty
     else { return false }
     NSApp.activate(ignoringOtherApps: true)
     makeKeyAndOrderFront(nil)
-    DispatchQueue.main.async { self.keys.invokeMethod("drop", arguments: urls.map { $0.path }) }
+    let target = acceptsSftp ? sftpDrops : keys
+    DispatchQueue.main.async { target?.invokeMethod("drop", arguments: urls.map { $0.path }) }
     return true
   }
   override func performClose(_ sender: Any?) {

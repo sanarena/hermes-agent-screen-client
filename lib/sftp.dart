@@ -67,9 +67,14 @@ class SftpTransfer {
     }
   }
 
-  Future<File> download(String directory, String name, Directory folder) async {
+  Future<File> download(
+    String directory,
+    String name,
+    Directory folder, {
+    String? asName,
+  }) async {
     final path = childPath(directory, name);
-    final local = File(childPath(folder.path, name));
+    final local = File(childPath(folder.path, asName ?? name));
     final attrs = await client.stat(path, followLink: false);
     if (!attrs.isFile || attrs.size == null) {
       throw const Problem('Choose a regular file.');

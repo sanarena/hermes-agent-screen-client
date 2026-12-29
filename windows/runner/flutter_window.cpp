@@ -1,5 +1,7 @@
 #include "flutter_window.h"
 #include "host_bridge.h"
+#include "utils.h"
+#include <shellapi.h>
 
 #include <optional>
 #include <flutter/method_channel.h>
@@ -50,6 +52,18 @@ bool FlutterWindow::OnCreate() {
         flutter::EncodableValue(total - ticks(idle)),
         flutter::EncodableValue(total), flutter::EncodableValue(0)}));
   });
+  flutter::MethodChannel<flutter::EncodableValue> drops(
+      flutter_controller_->engine()->messenger(), "dev.hermesscreens/sftp-drag",
+      &flutter::StandardMethodCodec::GetInstance());
+  drops.SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto* enabled = std::get_if<bool>(call.arguments());
+    if (call.method_name() != "enabled" || !enabled) {
+      result->NotImplemented();
+      return;
+    }
+    DragAcceptFiles(GetHandle(), *enabled);
+    result->Success();
+  });
   host_ = std::make_unique<HostBridge>(GetHandle(), flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -90,6 +104,28 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_DROPFILES: {
+      const auto drop = reinterpret_cast<HDROP>(wparam);
+      flutter::EncodableList paths;
+      const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+      for (UINT i = 0; i < count; ++i) {
+        const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+        std::vector<wchar_t> path(length + 1);
+        if (!length || DragQueryFileW(drop, i, path.data(), length + 1) != length) {
+          paths.clear();
+          break;
+        }
+        paths.emplace_back(Utf8FromUtf16(path.data()));
+      }
+      DragFinish(drop);
+      if (flutter_controller_ && !paths.empty()) {
+        flutter::MethodChannel<flutter::EncodableValue> drops(
+            flutter_controller_->engine()->messenger(), "dev.hermesscreens/sftp-drag",
+            &flutter::StandardMethodCodec::GetInstance());
+        drops.InvokeMethod("drop", std::make_unique<flutter::EncodableValue>(paths));
+      }
+      return 0;
+    }
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
