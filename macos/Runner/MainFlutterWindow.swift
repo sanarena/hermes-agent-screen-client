@@ -762,6 +762,8 @@ final class MacScreenHost {
   private let channel: FlutterMethodChannel
   var onStatus: ((String?) -> Void)?
   private(set) var status: String? { didSet { onStatus?(status) } }
+  private weak var videoPlugin: FlutterWebRTCPlugin?
+  private var capture: MacScreenCapture?
   private var armed = false
   private var held = Set<Int>()
   private var buttons = 0
@@ -770,6 +772,7 @@ final class MacScreenHost {
   private var observers = [NSObjectProtocol]()
 
   init(_ messenger: FlutterBinaryMessenger) {
+    videoPlugin = FlutterWebRTCPlugin.instance(for: messenger)
     channel = FlutterMethodChannel(name: "dev.hermesscreens/host", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
     for name in [
@@ -792,6 +795,8 @@ final class MacScreenHost {
     NotificationCenter.default.removeObserver(self)
   }
   @objc func stop() {
+    capture?.stop()
+    capture = nil
     status = nil
     releaseInput()
     armed = false
@@ -803,11 +808,34 @@ final class MacScreenHost {
     switch call.method {
     case "status":
       status = call.arguments as? String
+    case "startPointerCapture":
+      guard #available(macOS 13.0, *), status != nil,
+        let id = call.arguments as? String,
+        let next = MacPointerCapture(id: id, channel: channel, plugin: videoPlugin)
+      else { result(false); return }
+      capture?.stop()
+      capture = next
+      Task { @MainActor in
+        let started = (try? await next.start()) == true
+        if !started { next.stop() }
+        result(started)
+      }
+      return
+    case "controlPointer":
+      if let args = call.arguments as? [Any], args.count == 2,
+        args[0] as? String == capture?.id, let enabled = args[1] as? Bool {
+        capture?.control(armed && enabled)
+      }
+    case "stopPointerCapture":
+      if call.arguments as? String == capture?.id {
+        capture?.stop()
+        capture = nil
+      }
     case "captureEdge":
       // Seed the initial estimate once, before the first desktop keyframe.
       // Keep native congestion control free to reduce it on slower links.
       if let trackID = call.arguments as? String,
-        let connections = FlutterWebRTCPlugin.sharedSingleton()?.peerConnections?.allValues
+        let connections = videoPlugin?.peerConnections?.allValues
           as? [RTCPeerConnection],
         let peer = connections.first(where: { pc in
           pc.senders.contains { $0.track?.trackId == trackID }
@@ -847,6 +875,7 @@ final class MacScreenHost {
             let b = a[3] as? Int, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y),
             (0...127).contains(b)
           {
+            capture?.pointerMoved()
             let frame = CGDisplayBounds(CGMainDisplayID())
             pointer(
               CGPoint(

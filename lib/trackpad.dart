@@ -47,6 +47,8 @@ class Trackpad extends ChangeNotifier {
   // move adds directly to visible latency. Flush the leading motion now and
   // coalesce subsequent positions until the display catches up.
   bool eagerMotion = false;
+  // A physical mouse on a viewer without native custom cursor support.
+  bool paintMouse = false;
   bool _sentAhead = false;
   void _leadMotion() {
     if (!eagerMotion || !_queued || _sentAhead || buttons != 0) return;
@@ -353,7 +355,7 @@ class Trackpad extends ChangeNotifier {
       wheel(_inertia * dt, unit: 19);
       _inertia *= exp(-7.8 * dt);
     }
-    if (following || showPointer || zoom > 1) notifyListeners();
+    if (following || showPointer || paintMouse || zoom > 1) notifyListeners();
     return following || glide || _sentAhead;
   }
 

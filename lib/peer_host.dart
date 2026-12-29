@@ -252,7 +252,13 @@ class PeerHost extends ChangeNotifier {
       if (!running) return;
       if (_native) {
         hostPlatform.setMethodCallHandler((call) async {
-          if (call.method == 'stop') {
+          if (call.method == 'cursorShape') {
+            if (call.arguments case [final String id, final Uint8List packet]) {
+              _call?.cursorShape(id, packet);
+            }
+          } else if (call.method == 'captureEnded') {
+            if (call.arguments == _call?.pointerStream) _call?.finish();
+          } else if (call.method == 'stop') {
             if (portal) {
               notice = 'Wayland sharing ended. Check your desktop permissions and PipeWire, then start hosting again.';
             }
@@ -556,6 +562,7 @@ class PeerHost extends ChangeNotifier {
               .answer(
                 sdp,
                 _source,
+                separateCursor: data['cursorShape'] == 1,
                 compact: data['compact'] == true,
                 phone: _phone,
                 relayed: relayed,
@@ -570,6 +577,7 @@ class PeerHost extends ChangeNotifier {
               'session': call.ticket,
               'resume': marker,
               'control': call.control,
+              if (call.pointerStream != null) 'cursorShape': 1,
               'platform': Platform.operatingSystem,
               if (Platform.isAndroid) 'typing': _androidTyping,
               if (!phoneHost && call.control) 'clipboardSync': true,
@@ -645,6 +653,7 @@ class _HostCall {
   Future<String> answer(
     String offer,
     String? source, {
+    required bool separateCursor,
     required bool compact,
     required bool relayed,
     required InternetAddress address,
@@ -734,7 +743,10 @@ class _HostCall {
                     }),
                   );
                 }
-                _enabled = true;
+                if (!_enabled) {
+                  _enabled = true;
+                  _cursorMode(true);
+                }
               } else {
                 _release();
               }
@@ -777,8 +789,16 @@ class _HostCall {
       throw const Problem('The selected display is no longer available.');
     }
     if (closed) throw StateError('closed');
+    final local = separateCursor && control && Platform.isMacOS
+        ? await _pointerCapture()
+        : null;
+    if (closed) {
+      if (local != null) await _stop(local);
+      throw StateError('closed');
+    }
     final stream =
         phone ??
+        local ??
         await navigator.mediaDevices.getDisplayMedia({
           'audio': false,
           'video': {
@@ -877,7 +897,70 @@ class _HostCall {
     },
   );
 
+  String? pointerStream;
+
+  Future<MediaStream?> _pointerCapture() async {
+    final stream = await createLocalMediaStream('desktop');
+    try {
+      if (!closed &&
+          await hostPlatform.invokeMethod<bool>(
+                'startPointerCapture',
+                stream.id,
+              ) ==
+              true) {
+        // flutter_webrtc registers a track added by the native capturer
+        // only when refreshing the stream. getTracks() is a cached snapshot.
+        // ignore: deprecated_member_use
+        await stream.getMediaTracks();
+        if (stream.getVideoTracks().length == 1) {
+          pointerStream = stream.id;
+          return stream;
+        }
+      }
+    } catch (_) {
+      // Retain the standard display capturer on older macOS / plugin builds.
+    }
+    await _stop(stream);
+    return null;
+  }
+
+  Timer? _retryCursor;
+  void cursorShape(String id, Uint8List packet) {
+    if (!active || pointerStream != id) return;
+    _retryCursor?.cancel();
+    final channel = _input;
+    if (channel == null) return;
+    // Keep only the latest shape on congested links. Don't queue a long
+    // animation in front of pongs, clipboard notifications or hand-back.
+    if ((channel.bufferedAmount ?? 0) > 16384) {
+      _retryCursor = Timer(
+        const Duration(milliseconds: 60),
+        () => cursorShape(id, packet),
+      );
+      return;
+    }
+    unawaited(
+      channel.send(RTCDataChannelMessage.fromBinary(packet)).catchError((_) {
+        if (active) end();
+      }),
+    );
+  }
+
+  void _cursorMode(bool enabled) {
+    _retryCursor?.cancel();
+    if (pointerStream case final id?) {
+      unawaited(
+        hostPlatform
+            .invokeMethod<void>('controlPointer', [id, enabled])
+            .catchError((_) {
+              if (!closed) end();
+            }),
+      );
+    }
+  }
+
   void _release() {
+    if (_enabled) _cursorMode(false);
     _enabled = false;
     _clipboard.watch(0);
     if (control) {
@@ -886,6 +969,11 @@ class _HostCall {
   }
 
   Future<void> _stop(MediaStream stream) async {
+    if (Platform.isMacOS) {
+      await hostPlatform
+          .invokeMethod<void>('stopPointerCapture', stream.id)
+          .catchError((_) {});
+    }
     for (final t in stream.getTracks()) {
       await t.stop();
     }

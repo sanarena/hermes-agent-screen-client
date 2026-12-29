@@ -9,7 +9,7 @@ import 'frame.dart';
 import 'rfb.dart';
 import 'trackpad.dart';
 
-/// Only changes shape on a new RFB cursor rectangle. Normal pointer motion
+/// Only changes shape on a new host cursor image. Normal pointer motion
 /// stays local, with no widget rebuilds or desktop texture uploads.
 class RemoteCursorLayer extends StatelessWidget {
   final ValueListenable<CursorShape?> cursor;
@@ -166,7 +166,10 @@ class CursorPainter extends CustomPainter {
   static final _fill = Paint()..color = Colors.white;
   @override
   void paint(Canvas canvas, Size size) {
-    if ((!pad.showPointer && pad.zoom == 1) || shape?.hidden == true) return;
+    if ((!pad.showPointer && !pad.paintMouse && pad.zoom == 1) ||
+        shape?.hidden == true) {
+      return;
+    }
     final pos = pad.local;
     final sizeFactor = pad.cursorScale;
     canvas.save();

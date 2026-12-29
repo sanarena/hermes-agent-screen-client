@@ -9,6 +9,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'clipboard_sync.dart';
 import 'direct.dart';
 import 'hermes.dart';
+import 'peer_cursor.dart';
 import 'peer_signal.dart';
 import 'peer_recovery.dart';
 import 'relay.dart';
@@ -23,14 +24,16 @@ enum AndroidNavigation { back, home, recent }
 /// The original Mac host omitted the platform field.
 class PeerCapabilities {
   final bool mac, android, ios, control;
-  final bool _typing, _sync;
+  final bool _typing, _sync, _cursor;
   PeerCapabilities(Json answer)
     : mac = answer['platform'] == null || answer['platform'] == 'macos',
       android = answer['platform'] == 'android',
       ios = answer['platform'] == 'ios',
       control = answer['platform'] != 'ios' && answer['control'] == true,
+      _cursor = answer['cursorShape'] == 1,
       _sync = answer['clipboardSync'] == true,
       _typing = answer['typing'] == true;
+  bool get separateCursor => mac && control && _cursor;
   bool get clipboardSync => control && !ios && !android && _sync;
   bool get androidTyping => android && control && _typing;
 }
@@ -53,6 +56,7 @@ class PeerStream extends DesktopStream {
   MediaStreamTrack? _track;
   String? _ticket;
   PeerCapabilities _host = PeerCapabilities(const {});
+  bool get separateCursor => _host.separateCursor;
   bool get macHost => _host.mac;
   bool get androidHost => _host.android;
   bool get iosHost => _host.ios;
@@ -102,7 +106,14 @@ class PeerStream extends DesktopStream {
   int _lastRate = 0, _bytes = 0, _frames = 0;
   bool _polling = false;
   void _reply(RTCDataChannelMessage m) {
-    if (m.isBinary || m.text.length > 80) return;
+    if (m.isBinary) {
+      if (_enabled && separateCursor) {
+        final shape = peerCursor(m.binary);
+        if (shape != null) onCursor?.call(shape);
+      }
+      return;
+    }
+    if (m.text.length > 80) return;
     try {
       final message = jsonDecode(m.text);
       if (message is List &&
@@ -303,6 +314,7 @@ class PeerStream extends DesktopStream {
       }
       final answer = await _signal.request('/connect', {
         'resume': ?resumeId,
+        'cursorShape': 1,
         'sdp': route == null ? offer : RelayMedia.withoutCandidates(offer),
         'compact':
             (Platform.isIOS || Platform.isAndroid) &&

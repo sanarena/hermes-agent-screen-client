@@ -955,8 +955,13 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         box.biggest,
       );
       final zoomed = session.canSend && pad.zoom > 1;
-      final embeddedCursor = peer != null && !peer.androidHost;
-      final hideMouse = zoomed || embeddedCursor && session.canSend;
+      final embeddedCursor =
+          peer != null && !peer.androidHost && !peer.separateCursor;
+      final nativeCursor = Platform.isMacOS && widget.onClose == null;
+      pad.paintMouse = peer?.separateCursor == true && !nativeCursor;
+      final hideMouse =
+          zoomed ||
+          session.canSend && (embeddedCursor || pad.paintMouse && foreground);
       final canvas = Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (e) {
@@ -1029,17 +1034,12 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       ),
                     ),
             ),
-            // WebRTC desktop capture already carries the host's real pointer.
-            // Android touch injection has no host pointer, so draw the same
-            // local arrow used by the other protocols on phones and at zoom.
+            // Only negotiated cursorless video and Android touch control
+            // need a local pointer on top of a WebRTC texture.
             if (!embeddedCursor &&
                 session.canSend &&
                 (mobile || zoomed || foreground))
-              RemoteCursorLayer(
-                cursor: cursor,
-                pad: pad,
-                native: Platform.isMacOS && widget.onClose == null,
-              ),
+              RemoteCursorLayer(cursor: cursor, pad: pad, native: nativeCursor),
           ],
         ),
       );
