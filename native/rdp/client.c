@@ -1,5 +1,5 @@
 // Each session is owned by a Dart worker isolate. FreeRDP runs the clipboard
-// channel on a separate thread. Only clipboard buffers cross that boundary.
+// channel on a separate thread. The clipboard and wake event share a lock.
 #include <freerdp/channels/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/codec/color.h>
@@ -9,7 +9,9 @@
 #include <freerdp/gdi/gdi.h>
 #include <limits.h>
 #include <openssl/pem.h>
+#include <winpr/handle.h>
 #include <winpr/synch.h>
+#include <winpr/sysinfo.h>
 #ifdef _WIN32
 #define EXPORT __declspec(dllexport)
 #define strcasecmp _stricmp
@@ -21,15 +23,23 @@
 #define MAX_PIXELS (4096 * 2160)
 #define TEXT_LIMIT (2 * 1024 * 1024)
 extern VIRTUALCHANNELENTRYEX cliprdr_VirtualChannelEntryEx;
+#define MAX_AREAS 8
+typedef struct {
+  int left, top, right, bottom;
+} Area;
 typedef struct {
   rdpContext base;
   char expected[65], actual[65];
   const char *error;
   UINT32 failure;
-  int left, top, right, bottom;
+  Area areas[MAX_AREAS];
+  int count;
+  pSurfaceFrameMarker marker;
+  UINT64 finishBy;
   int shape[4], cursor;
   BYTE *pointer;
   CRITICAL_SECTION lock;
+  HANDLE wake;
   CliprdrClientContext *clip;
   BYTE *outgoing, *incoming, *delivered;
   UINT32 sent, received;
@@ -60,23 +70,72 @@ static BOOL begin(rdpContext *ctx) {
   ctx->gdi->primary->hdc->hwnd->invalid->null = TRUE;
   return TRUE;
 }
+static Area bounds(Area a, Area b) {
+  Area box = {a.left < b.left ? a.left : b.left,
+              a.top < b.top ? a.top : b.top,
+              a.right > b.right ? a.right : b.right,
+              a.bottom > b.bottom ? a.bottom : b.bottom};
+  return box;
+}
+
+static int pixels(Area a) {
+  return (a.right - a.left) * (a.bottom - a.top);
+}
+
+// Merge adjacent runs, but keep distant regions separate. Bound both the
+// number of patches and the total work when an update has many small runs.
+static void damage(Screen *s, Area a) {
+  for (int i = 0; i < s->count;) {
+    Area box = bounds(a, s->areas[i]);
+    if (pixels(box) <= pixels(a) + pixels(s->areas[i]) + 1024) {
+      a = box;
+      s->areas[i] = s->areas[--s->count];
+      i = 0;
+    } else
+      i++;
+  }
+  if (s->count == MAX_AREAS) {
+    while (s->count)
+      a = bounds(a, s->areas[--s->count]);
+  }
+  s->areas[s->count++] = a;
+}
+
 static BOOL end(rdpContext *ctx) {
   Screen *s = (Screen *)ctx;
-  HGDI_RGN r = ctx->gdi->primary->hdc->hwnd->invalid;
+  HGDI_WND wnd = ctx->gdi->primary->hdc->hwnd;
+  HGDI_RGN r = wnd->invalid;
   if (r->null || r->w <= 0 || r->h <= 0)
     return TRUE;
   if (r->x < 0 || r->y < 0 || r->x > ctx->gdi->width - r->w ||
       r->y > ctx->gdi->height - r->h)
     return FALSE;
-  if (!s->right || s->left > r->x)
-    s->left = r->x;
-  if (!s->bottom || s->top > r->y)
-    s->top = r->y;
-  if (s->right < r->x + r->w)
-    s->right = r->x + r->w;
-  if (s->bottom < r->y + r->h)
-    s->bottom = r->y + r->h;
+  if (wnd->cinvalid && wnd->ninvalid > 1 && wnd->ninvalid <= MAX_AREAS) {
+    int i;
+    for (i = 0; i < wnd->ninvalid; i++) {
+      HGDI_RGN part = &wnd->cinvalid[i];
+      if (part->w <= 0 || part->h <= 0 || part->x < r->x || part->y < r->y ||
+          part->x > r->x + r->w - part->w || part->y > r->y + r->h - part->h)
+        break;
+      damage(s, (Area){part->x, part->y, part->x + part->w, part->y + part->h});
+    }
+    if (i == wnd->ninvalid)
+      return TRUE;
+  }
+  damage(s, (Area){r->x, r->y, r->x + r->w, r->y + r->h});
   return TRUE;
+}
+
+// A Surface frame can span many EndPaint callbacks. Present it once, while
+// still forwarding FreeRDP's frame acknowledgements. Never stall on a lost end.
+static BOOL frame_marker(rdpContext *ctx, const SURFACE_FRAME_MARKER *m) {
+  Screen *s = (Screen *)ctx;
+  if (m->frameAction == SURFACECMD_FRAMEACTION_BEGIN) {
+    if (!s->finishBy)
+      s->finishBy = GetTickCount64() + 24;
+  } else if (m->frameAction == SURFACECMD_FRAMEACTION_END)
+    s->finishBy = 0;
+  return s->marker(ctx, m);
 }
 static BOOL size_ok(rdpContext *ctx) {
   UINT32 w = freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopWidth);
@@ -87,10 +146,12 @@ static BOOL resize(rdpContext *ctx) {
   if (!size_ok(ctx))
     return FALSE;
   Screen *s = (Screen *)ctx;
-  s->left = s->top = 0;
-  s->right = freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopWidth);
-  s->bottom = freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopHeight);
-  return gdi_resize(ctx->gdi, s->right, s->bottom);
+  int w = freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopWidth);
+  int h = freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopHeight);
+  s->count = 1;
+  s->areas[0] = (Area){0, 0, w, h};
+  s->finishBy = 0;
+  return gdi_resize(ctx->gdi, w, h);
 }
 static BOOL shape(rdpContext *c, rdpPointer *p) {
   Screen *s = (Screen *)c;
@@ -128,6 +189,10 @@ static BOOL connected(freerdp *f) {
   rdpContext *c = f->context;
   if (!size_ok(c) || !gdi_init(f, PIXEL_FORMAT_RGBA32))
     return FALSE;
+  Screen *s = (Screen *)c;
+  s->marker = c->update->SurfaceFrameMarker;
+  if (s->marker)
+    c->update->SurfaceFrameMarker = frame_marker;
   c->update->BeginPaint = begin;
   c->update->EndPaint = end;
   c->update->DesktopResize = resize;
@@ -196,6 +261,8 @@ static UINT receive_text(CliprdrClientContext *c,
   free(s->incoming);
   s->incoming = buf;
   s->received = len;
+  if (s->wake)
+    SetEvent(s->wake);
   LeaveCriticalSection(&s->lock);
   return 0;
 }
@@ -429,20 +496,44 @@ EXPORT int hs_paste(Screen *s, const BYTE *data, int n) {
       .common.msgType = CB_FORMAT_LIST, .numFormats = 1, .formats = &fmt};
   return s->clip->ClientFormatList(s->clip, &list) == 0;
 }
-// The returned pointer is borrowed until the next call. GDI always owns
-// the full desktop. Send only the union of pending changes to the UI.
-EXPORT int hs_poll(Screen *s, int wait, int paint, int *meta, BYTE **bytes) {
+// The UI owns this auto-reset event until the worker isolate exits. Signaling
+// it does not touch the session, even during connection or teardown.
+EXPORT HANDLE hs_wake_new(void) { return CreateEvent(NULL, FALSE, FALSE, NULL); }
+EXPORT void hs_wake_set(HANDLE event) { SetEvent(event); }
+EXPORT void hs_wake_free(HANDLE event) { CloseHandle(event); }
+
+// Frame metadata is width, height, stride, count, then count x/y/w/h tuples.
+// The GDI pointer is borrowed until the next call on the worker isolate.
+EXPORT int hs_poll(Screen *s, int wait, int paint, int *meta, BYTE **bytes,
+                   HANDLE wake) {
   rdpContext *c = &s->base;
   HANDLE h[64];
   if (freerdp_shall_disconnect_context(c))
     return -1;
-  DWORD count = freerdp_get_event_handles(c, h, 64);
-  if (!count)
-    return -1;
-  DWORD result = WaitForMultipleObjects(count, h, FALSE, wait);
-  if (result == WAIT_FAILED ||
-      (result != WAIT_TIMEOUT && !freerdp_check_event_handles(c)))
-    return -1;
+  if (!s->wake) {
+    EnterCriticalSection(&s->lock);
+    s->wake = wake;
+    LeaveCriticalSection(&s->lock);
+  }
+  if (paint && s->count) {
+    UINT64 now = GetTickCount64();
+    if (s->finishBy <= now)
+      wait = 0;
+    else if (s->finishBy - now < (UINT64)wait)
+      wait = (int)(s->finishBy - now);
+  }
+  // Present a due frame before reading the beginning of another one.
+  if (wait > 0) {
+    DWORD count = freerdp_get_event_handles(c, h, 63);
+    if (!count || count > 63)
+      return -1;
+    h[count] = wake;
+    DWORD result = WaitForMultipleObjects(count + 1, h, FALSE, wait);
+    if (result == WAIT_FAILED ||
+        (result != WAIT_TIMEOUT && result != WAIT_OBJECT_0 + count &&
+         !freerdp_check_event_handles(c)))
+      return -1;
+  }
   if (s->cursor) {
     int k = s->cursor;
     s->cursor = 0;
@@ -460,20 +551,26 @@ EXPORT int hs_poll(Screen *s, int wait, int paint, int *meta, BYTE **bytes) {
     return 5;
   }
   LeaveCriticalSection(&s->lock);
-  if (!paint || !s->right)
+  if (!paint || !s->count || (s->finishBy && GetTickCount64() < s->finishBy))
     return 0;
+  s->finishBy = 0;
   rdpGdi *g = c->gdi;
-  if (!g || !g->primary_buffer || s->right > g->width ||
-      s->bottom > g->height || g->stride < g->width * 4)
+  if (!g || !g->primary_buffer || g->stride < g->width * 4)
     return -1;
   meta[0] = g->width;
   meta[1] = g->height;
-  meta[2] = s->left;
-  meta[3] = s->top;
-  meta[4] = s->right - s->left;
-  meta[5] = s->bottom - s->top;
-  meta[6] = g->stride;
+  meta[2] = g->stride;
+  meta[3] = s->count;
+  for (int i = 0; i < s->count; i++) {
+    Area a = s->areas[i];
+    if (a.right > g->width || a.bottom > g->height)
+      return -1;
+    meta[4 + i * 4] = a.left;
+    meta[5 + i * 4] = a.top;
+    meta[6 + i * 4] = a.right - a.left;
+    meta[7 + i * 4] = a.bottom - a.top;
+  }
   *bytes = g->primary_buffer;
-  s->right = s->bottom = 0;
+  s->count = 0;
   return 1;
 }

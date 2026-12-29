@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -17,6 +18,48 @@ void main() {
       expect(rdpAvailable, isTrue);
     });
   }
+  RdpStream surface() => RdpStream(
+    DirectDevice(
+      DeviceKind.rdp,
+      deviceAddress('desktop.example', DeviceKind.rdp),
+    ),
+    (_, _, _) {},
+  );
+
+  test(
+    'RDP reuses full frames and patches distant tiles without filling the gap',
+    () {
+      final stream = surface();
+      final base = Uint32List(1024 * 512);
+      stream.applyFrame(1024, 512, [(0, 0, 1024, 512)], base);
+      expect(identical(base, stream.pixels), isTrue);
+      stream.changed.clear();
+      stream.applyFrame(1024, 512, [
+        (1, 1, 2, 2),
+        (1023, 511, 1, 1),
+      ], Uint32List.fromList([11, 12, 21, 22, 42]));
+      expect(stream.changed, {0, 259});
+      expect(stream.pixels.sublist(1024, 1028), [0, 11, 12, 0]);
+      expect(stream.pixels.sublist(2048, 2052), [0, 21, 22, 0]);
+      expect(stream.pixels.last, 42);
+      expect(stream.pixels[1024 * 200 + 555], 0);
+    },
+  );
+
+  test(
+    'RDP resizes on a partial first update and handles full-width bands',
+    () {
+      final stream = surface();
+      stream.applyFrame(600, 400, [(512, 333, 1, 1)], Uint32List.fromList([9]));
+      stream.applyFrame(3, 4, [
+        (1, 0, 1, 1),
+        (0, 1, 3, 2),
+      ], Uint32List.fromList([7, 1, 2, 3, 4, 5, 6]));
+      expect(stream.changed, {0});
+      expect(stream.pixels, [0, 7, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0]);
+    },
+  );
+
   test('RDP endpoints cannot be misrouted to VNC or carry secrets', () {
     expect(
       deviceAddress('work.example', DeviceKind.rdp).toString(),
@@ -253,6 +296,45 @@ void main() {
       }
     },
   );
+  test(
+    'Live RDP coalesces hidden frames and wakes to present the latest desktop',
+    () async {
+      final pin = await inspectRdp(uri);
+      final device = DirectDevice(
+        DeviceKind.rdp,
+        uri,
+        username: 'demo',
+        fingerprint: pin,
+      );
+      final first = Completer<void>();
+      final resumed = Completer<void>();
+      var frames = 0;
+      final stream = RdpStream(device, (_, _, _) {
+        frames++;
+        if (!first.isCompleted) {
+          first.complete();
+        } else if (!resumed.isCompleted) {
+          resumed.complete();
+        }
+      });
+      final done = stream.run(password: 'fixture');
+      try {
+        await first.future.timeout(const Duration(seconds: 5));
+        stream.visible = false;
+        for (int i = 0; i < 10; i++) {
+          stream.pointer(200 + i * 4, 300, 0);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(frames, 1);
+        stream.visible = true;
+        await resumed.future.timeout(const Duration(seconds: 4));
+      } finally {
+        stream.close();
+        await done.timeout(const Duration(seconds: 5));
+      }
+    },
+  );
+
   test('Live RDP rejects a changed certificate and delivers the desktop and input updates', () async {
     final pin = await inspectRdp(uri);
     expect(pin.length, 64);

@@ -37,6 +37,9 @@ bool get rdpAvailable {
       'hs_close',
       'hs_error',
       'hs_poll',
+      'hs_wake_new',
+      'hs_wake_set',
+      'hs_wake_free',
       'hs_input',
       'hs_paste',
     ].every(_lib.providesSymbol);
@@ -58,6 +61,17 @@ final _error = _lib
     );
 final _close = _lib
     .lookupFunction<Void Function(_Handle), void Function(_Handle)>('hs_close');
+final _wakeNew = _lib.lookupFunction<_Handle Function(), _Handle Function()>(
+  'hs_wake_new',
+);
+final _wakeSet = _lib
+    .lookupFunction<Void Function(_Handle), void Function(_Handle)>(
+      'hs_wake_set',
+    );
+final _wakeFree = _lib
+    .lookupFunction<Void Function(_Handle), void Function(_Handle)>(
+      'hs_wake_free',
+    );
 final _poll = _lib
     .lookupFunction<
       Int32 Function(
@@ -66,8 +80,16 @@ final _poll = _lib
         Int32,
         Pointer<Int32>,
         Pointer<Pointer<Uint8>>,
+        _Handle,
       ),
-      int Function(_Handle, int, int, Pointer<Int32>, Pointer<Pointer<Uint8>>)
+      int Function(
+        _Handle,
+        int,
+        int,
+        Pointer<Int32>,
+        Pointer<Pointer<Uint8>>,
+        _Handle,
+      )
     >('hs_poll');
 final _input = _lib
     .lookupFunction<
@@ -210,12 +232,15 @@ typedef _Config = ({
   String pin,
   RdpSignIn signIn,
   SendPort results,
+  int wake,
 });
 Future<void> _worker(_Config config) async {
   final port = config.results;
   final commands = ReceivePort();
   port.send(commands.sendPort);
-  final meta = calloc<Int32>(7);
+  final wake = Pointer<Void>.fromAddress(config.wake);
+  // Four header fields followed by at most MAX_AREAS rectangles in client.c.
+  final meta = calloc<Int32>(4 + 8 * 4);
   final buf = calloc<Pointer<Uint8>>();
   _Handle h = nullptr;
   try {
@@ -233,13 +258,14 @@ Future<void> _worker(_Config config) async {
     }
     var stop = false, visible = true, pending = false, rate = 60;
     final clock = Stopwatch()..start();
-    int next = 0, lastActive = 0;
+    int next = 0;
     commands.listen((event) {
       if (event == null) {
         stop = true;
         return;
       }
       if (event is bool) {
+        if (event && !visible) next = 0;
         visible = event;
         return;
       }
@@ -257,7 +283,6 @@ Future<void> _worker(_Config config) async {
         }
         return;
       }
-      lastActive = clock.elapsedMicroseconds;
       for (final (int op, int a, int b, int c)
           in event as List<(int, int, int, int)>) {
         if (_input(h, op, a, b, c) == 0) {
@@ -270,37 +295,48 @@ Future<void> _worker(_Config config) async {
     // patch may be in transit. GDI coalesces changes while the UI is busy.
     while (!stop) {
       final now = clock.elapsedMicroseconds;
+      final ready = !pending && (visible || next == 0);
+      final remaining = next - now;
+      // Input, visibility and UI acknowledgements wake this wait immediately.
+      // Only a rate-limited frame needs a shorter deadline.
+      final wait = ready && remaining > 0 ? (remaining + 999) ~/ 1000 : 80;
       final code = _poll(
         h,
-        !visible
-            ? 40
-            : now - lastActive > 1000000
-            ? 14
-            : 4,
-        !pending && (visible || next == 0) && now >= next ? 1 : 0,
+        wait,
+        ready && remaining <= 0 ? 1 : 0,
         meta,
         buf,
+        wake,
       );
       if (code < 0) break;
-      if (code > 0) lastActive = now;
       if (code == 1) {
-        final w = meta[0],
-            height = meta[1],
-            x = meta[2],
-            y = meta[3],
-            rw = meta[4],
-            rh = meta[5],
-            stride = meta[6];
+        final w = meta[0], height = meta[1], stride = meta[2], count = meta[3];
         final raw = buf.value.asTypedList(stride * height);
-        final patch = Uint8List(rw * rh * 4);
-        for (int j = 0; j < rh; j++) {
-          final start = j * rw * 4;
-          patch.setRange(start, start + rw * 4, raw, (y + j) * stride + x * 4);
+        final regions = <(int, int, int, int)>[];
+        final rows = <Uint8List>[];
+        for (int i = 4; i < 4 + count * 4; i += 4) {
+          final x = meta[i],
+              y = meta[i + 1],
+              rw = meta[i + 2],
+              rh = meta[i + 3];
+          regions.add((x, y, rw, rh));
+          final start = y * stride + x * 4;
+          if (stride == rw * 4) {
+            rows.add(Uint8List.sublistView(raw, start, start + stride * rh));
+          } else {
+            for (int j = 0; j < rh; j++) {
+              final offset = start + j * stride;
+              rows.add(Uint8List.sublistView(raw, offset, offset + rw * 4));
+            }
+          }
         }
         pending = true;
         final period = 1000000 ~/ rate;
-        next = (next == 0 || now - next > period ? now : next) + period;
-        port.send((w, height, x, y, rw, rh, patch));
+        final sent = clock.elapsedMicroseconds;
+        next = (next == 0 || sent - next >= period ? sent : next) + period;
+        // Snapshot borrowed GDI memory once. Transfer ownership across the
+        // isolate boundary instead of copying a second full desktop.
+        port.send((w, height, regions, TransferableTypedData.fromList(rows)));
       } else if (code == 2) {
         final pixels = Uint8List.fromList(
           buf.value.asTypedList(meta[0] * meta[1] * 4),
@@ -339,6 +375,14 @@ class RdpStream extends DesktopStream {
   final Uri? endpoint;
   RdpStream(this.device, super.frame, {this.endpoint});
   SendPort? _commands;
+  _Handle _wake = nullptr;
+  void _post(Object? command) {
+    final commands = _commands;
+    if (commands == null) return;
+    commands.send(command);
+    if (_wake != nullptr) _wakeSet(_wake);
+  }
+
   bool _closed = false, _visible = true;
   int _buttons = 0;
   Completer<void>? _pasteAck;
@@ -347,13 +391,13 @@ class RdpStream extends DesktopStream {
   @override
   set visible(bool value) {
     _visible = value;
-    _commands?.send(value);
+    _post(value);
   }
 
   @override
   void close() {
     _closed = true;
-    _commands?.send(null);
+    _post(null);
   }
 
   @override
@@ -374,7 +418,13 @@ class RdpStream extends DesktopStream {
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(device.fingerprint)) {
       throw const Problem('Verify the RDP certificate and login first.');
     }
+    _wake = _wakeNew();
+    if (_wake == nullptr) {
+      throw const Problem('Could not start Remote Desktop.');
+    }
     final messages = ReceivePort();
+    final exited = ReceivePort();
+    Future<void>? joined;
     try {
       await Isolate.spawn(_worker, (
         uri: endpoint ?? device.address,
@@ -383,12 +433,14 @@ class RdpStream extends DesktopStream {
         signIn: device.signIn,
         pin: device.fingerprint,
         results: messages.sendPort,
-      ), onExit: messages.sendPort);
+        wake: _wake.address,
+      ), onExit: exited.sendPort);
+      joined = exited.first.then((_) => messages.sendPort.send(null));
       await for (final message in messages) {
         if (message == null) break;
         if (message is SendPort) {
           _commands = message;
-          message.send(_closed ? null : _visible);
+          _post(_closed ? null : _visible);
           continue;
         }
         if (_closed) continue;
@@ -419,37 +471,59 @@ class RdpStream extends DesktopStream {
         } else if (message case (
           int w,
           int h,
-          int x,
-          int y,
-          int rw,
-          int rh,
-          Uint8List data,
+          List<(int, int, int, int)> regions,
+          TransferableTypedData data,
         )) {
-          if (w != width || h != height) {
-            width = w;
-            height = h;
-            pixels = Uint32List(w * h);
-            changed.clear();
-          }
-          final patch = Uint32List.view(
-            data.buffer,
-            data.offsetInBytes,
-            data.length ~/ 4,
-          );
-          for (int j = 0; j < rh; j++) {
-            final start = (y + j) * w + x;
-            pixels.setRange(start, start + rw, patch, j * rw);
-          }
-          mark(x, y, rw, rh);
+          applyFrame(w, h, regions, data.materialize().asUint32List());
           meter?.frame();
           frame(pixels.buffer.asUint8List(), w, h);
-          _commands?.send(meter?.limit ?? 60);
+          _post(meter?.limit ?? 60);
         }
       }
       if (!_closed) throw const Problem('RDP session ended.');
     } finally {
       close();
+      // Even if a frame callback threw, the worker may still be waiting on
+      // the handle. Only the UI isolate signals and frees it.
+      await joined;
+      _commands = null;
+      exited.close();
       messages.close();
+      _wakeFree(_wake);
+      _wake = nullptr;
+    }
+  }
+
+  void applyFrame(
+    int w,
+    int h,
+    List<(int, int, int, int)> regions,
+    Uint32List data,
+  ) {
+    final resized = w != width || h != height;
+    if (resized) {
+      width = w;
+      height = h;
+      changed.clear();
+    }
+    if (regions.length == 1 && regions.first == (0, 0, w, h)) {
+      pixels = data;
+      mark(0, 0, w, h);
+      return;
+    }
+    if (resized) pixels = Uint32List(w * h);
+    int src = 0;
+    for (final (x, y, rw, rh) in regions) {
+      if (rw == w) {
+        pixels.setRange(y * w, (y + rh) * w, data, src);
+      } else {
+        for (int j = 0; j < rh; j++) {
+          final start = (y + j) * w + x;
+          pixels.setRange(start, start + rw, data, src + j * rw);
+        }
+      }
+      src += rw * rh;
+      mark(x, y, rw, rh);
     }
   }
 
@@ -457,7 +531,7 @@ class RdpStream extends DesktopStream {
   void _send(List<(int, int, int, int)> packet) {
     if (_closed) return;
     meter?.input();
-    _commands?.send(packet);
+    _post(packet);
   }
 
   @override
@@ -505,7 +579,7 @@ class RdpStream extends DesktopStream {
   ]);
   @override
   void sendClipboard(String text) {
-    _commands?.send(text.replaceAll(RegExp(r'\r?\n'), '\r\n'));
+    _post(text.replaceAll(RegExp(r'\r?\n'), '\r\n'));
   }
 
   Future<void> preparePaste(String text) async {
@@ -534,6 +608,6 @@ class RdpStream extends DesktopStream {
   }
 
   void requestCopy(bool enabled) {
-    _commands?.send([(3, enabled || onClipboardChange != null ? 1 : 0, 0, 0)]);
+    _post([(3, enabled || onClipboardChange != null ? 1 : 0, 0, 0)]);
   }
 }

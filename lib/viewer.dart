@@ -397,7 +397,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             swapButtons: () => widget.server.swapsButtons(widget.name),
           )
           ..showPointer = mobile
-          ..eagerMotion = widget.server.device?.peer == true
+          ..eagerMotion =
+              widget.server.device?.peer == true ||
+              widget.server.device?.kind == DeviceKind.rdp
           ..positionOnTouch =
               widget.server.device?.kind == DeviceKind.mac ||
               widget.server.device?.peer == true;
