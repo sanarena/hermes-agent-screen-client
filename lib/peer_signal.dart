@@ -20,9 +20,20 @@ String peerSecret() {
   return base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
 }
 
+// Dual-stack listeners can present an IPv4 peer as ::ffff:a.b.c.d.
+InternetAddress? localPeerAddress(InternetAddress? ip) {
+  if (ip == null || ip.type != InternetAddressType.IPv6) return ip;
+  final b = ip.rawAddress;
+  if (b[10] == 255 && b[11] == 255 && b.take(10).every((n) => n == 0)) {
+    return InternetAddress.fromRawAddress(b.sublist(12));
+  }
+  return ip;
+}
+
 bool privateNetwork(InternetAddress address) {
-  if (address.type != InternetAddressType.IPv4) return false;
   final b = address.rawAddress;
+  if (address.isLinkLocal) return true;
+  if (address.type == InternetAddressType.IPv6) return b[0] & 0xfe == 0xfc;
   return b[0] == 10 ||
       b[0] == 192 && b[1] == 168 ||
       b[0] == 172 && b[1] >= 16 && b[1] <= 31 ||

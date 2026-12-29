@@ -508,6 +508,7 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     if (phoneHost) hostService.addListener(updatePhoneSharing);
+    if (widget.trackWindow && Platform.isMacOS) hostService.initializeMac(lib.prefs);
     if (Platform.isIOS && restore) {
       pending.addAll(lib.prefs.getStringList('openScreens') ?? []);
     }

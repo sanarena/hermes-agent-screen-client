@@ -176,10 +176,19 @@ class RelayHost {
     _ws?.add(jsonEncode({'op': 'update', 'code': _code}));
   }
 
+  // Re-register on a new path without rotating the code or tearing down
+  // a healthy viewer. A dead Wi-Fi socket can otherwise linger for minutes.
+  Completer<void> _path = Completer<void>();
+  void networkChanged() {
+    if (!_path.isCompleted) _path.complete();
+  }
+
   Future<void> start() async {
     var retry = 1;
     while (!closed) {
+      final path = _path = Completer<void>();
       Timer? heartbeat;
+      StreamSubscription<dynamic>? registration;
       try {
         final ws = await _dial({
           'op': 'host',
@@ -188,7 +197,7 @@ class RelayHost {
           'code': _code,
         });
         if (closed) {
-          await ws.close();
+          unawaited(ws.close());
           break;
         }
         _ws = ws;
@@ -198,27 +207,47 @@ class RelayHost {
           const Duration(seconds: 28),
           (_) => refresh(),
         );
-        await for (final event in ws) {
-          if (closed) break;
-          final data = jsonDecode(event as String) as Json;
-          if (data['op'] == 'status') {
-            online = data['ok'] == true;
-            retry = 1;
-            changed();
-          } else if (data['op'] == 'offer') {
-            unawaited(_accept(data['ticket'], data['media']));
-          }
+        final done = Completer<void>();
+        void finish() {
+          if (!done.isCompleted) done.complete();
         }
+
+        registration = ws.listen(
+          (event) {
+            if (closed || path.isCompleted) return;
+            try {
+              final data = jsonDecode(event as String) as Json;
+              if (data['op'] == 'status') {
+                online = data['ok'] == true;
+                retry = 1;
+                changed();
+              } else if (data['op'] == 'offer') {
+                unawaited(_accept(data['ticket'], data['media']));
+              }
+            } catch (_) {
+              finish();
+            }
+          },
+          onError: (Object _) => finish(),
+          onDone: finish,
+        );
+        await Future.any([done.future, path.future]);
       } catch (_) {
       } finally {
         heartbeat?.cancel();
+        unawaited(registration?.cancel());
         unawaited(_ws?.close());
         _ws = null;
         online = false;
         if (!closed) changed();
       }
-      if (!closed) await Future<void>.delayed(Duration(seconds: retry));
-      retry = min(20, retry * 2);
+      if (!closed && !path.isCompleted) {
+        await Future.any([
+          Future<void>.delayed(Duration(seconds: retry)),
+          path.future,
+        ]);
+      }
+      retry = path.isCompleted ? 1 : min(20, retry * 2);
     }
   }
 
@@ -266,6 +295,7 @@ class RelayHost {
 
   void close() {
     closed = true;
+    networkChanged();
     unawaited(_ws?.close());
     for (final s in _sockets) {
       s.destroy();

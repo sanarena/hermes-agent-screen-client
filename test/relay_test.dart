@@ -111,6 +111,15 @@ void main() {
       }
       expect(host.online, true);
       final code = host.code!;
+      // Simulate the OS switching network paths. Keep the same code and
+      // host identity while replacing the registration socket.
+      await host.networkChanged();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      for (int i = 0; i < 150 && !host.online; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(host.online, true);
+      expect(host.code, code);
       final record = await findRemote(displayCode(code));
       expect(record.pin, host.pin);
       final result = await PeerSignal.enroll(record.address, record.pin, code);

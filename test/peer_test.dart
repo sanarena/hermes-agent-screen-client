@@ -42,6 +42,8 @@ void main() {
       '192.168.3.8',
       '172.31.0.2',
       '100.64.5.1',
+      'fd23::5',
+      '169.254.10.1',
     ]) {
       expect(privateNetwork(InternetAddress(address)), isTrue);
     }
@@ -52,10 +54,65 @@ void main() {
       '172.32.0.1',
       '100.128.0.1',
       '203.0.113.8',
+      '2001:db8::8',
     ]) {
       expect(privateNetwork(InternetAddress(address)), isFalse);
     }
   });
+  test(
+    'Wildcard hosting shares one identity and pairing across local addresses',
+    () async {
+      final host = PeerHost();
+      addTearDown(host.dispose);
+      final port = await host.bindTest(
+        await PeerIdentity.create(),
+        allInterfaces: true,
+      );
+      final code = host.code!;
+      final pin = host.pin;
+      final v4 = Uri.parse('rtc://127.0.0.1:$port');
+      final v6 = Uri.parse('rtc://[::1]:$port');
+      expect(await inspectCertificate(v4), pin);
+      if (await NetworkInterface.list(
+        includeLoopback: true,
+        type: InternetAddressType.IPv6,
+      ).then(
+        (nets) => nets.any((n) => n.addresses.any((ip) => ip.isLoopback)),
+      )) {
+        expect(await inspectCertificate(v6), pin);
+      }
+      await host.networkChanged();
+      expect(host.code, code);
+      expect(host.pin, pin);
+      expect(host.remoteEnabled, isFalse);
+      expect(
+        host.endpoints.any(
+          (e) => e.contains('0.0.0.0') || e.startsWith('[::]:'),
+        ),
+        isFalse,
+      );
+      final token = await PeerSignal.pair(v4, pin, code);
+      await host.networkChanged();
+      expect(host.devices.containsKey(digest(token)), isTrue);
+      expect(host.code, isNull);
+      expect(
+        localPeerAddress(InternetAddress('::ffff:10.1.2.3'))?.address,
+        '10.1.2.3',
+      );
+      expect(
+        privateNetwork(
+          localPeerAddress(InternetAddress('::ffff:203.0.113.4'))!,
+        ),
+        isFalse,
+      );
+      host.stop();
+      expect(host.endpoints, isEmpty);
+      await expectLater(
+        inspectCertificate(v4),
+        throwsA(isA<SocketException>()),
+      );
+    },
+  );
   test('Host is opt-in. Pairing is pinned, single-use and revocable', () async {
     final host = PeerHost();
     addTearDown(host.dispose);

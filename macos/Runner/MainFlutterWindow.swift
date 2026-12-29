@@ -1,6 +1,9 @@
 import Carbon.HIToolbox
 import Cocoa
 import CryptoKit
+import ServiceManagement
+import SystemConfiguration
+import Network
 import FlutterMacOS
 import flutter_webrtc
 import WebRTC
@@ -157,6 +160,11 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
 
   private static var children = [String: MainFlutterWindow]()
   private static weak var library: MainFlutterWindow?
+
+  static func reopenLibrary() {
+    library?.deminiaturize(nil)
+    library?.makeKeyAndOrderFront(nil)
+  }
 
   override func awakeFromNib() {
     Self.library = self
@@ -479,7 +487,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     return true
   }
   override func performClose(_ sender: Any?) {
-    if self === Self.library && !Self.children.isEmpty {
+    if self === Self.library && (!Self.children.isEmpty || screenHost?.status != nil) {
       orderOut(nil)
       return
     }
@@ -491,6 +499,10 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   }
 
   override func close() {
+    if self === Self.library && screenHost?.status != nil {
+      orderOut(nil)
+      return
+    }
     zoomCursor.restore()
     zoomArea = false
     guard server != nil else {
@@ -763,6 +775,8 @@ final class MacScreenHost {
   var onStatus: ((String?) -> Void)?
   private(set) var status: String? { didSet { onStatus?(status) } }
   private weak var videoPlugin: FlutterWebRTCPlugin?
+  private let paths = NWPathMonitor()
+  private var pendingNetwork: DispatchWorkItem?
   private var capture: MacScreenCapture?
   private var armed = false
   private var held = Set<Int>()
@@ -775,41 +789,120 @@ final class MacScreenHost {
     videoPlugin = FlutterWebRTCPlugin.instance(for: messenger)
     channel = FlutterMethodChannel(name: "dev.hermesscreens/host", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
-    for name in [
-      NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification,
-      NSWorkspace.screensDidSleepNotification,
+    paths.pathUpdateHandler = { [weak self] _ in
+      guard let self, self.status != nil else { return }
+      self.pendingNetwork?.cancel()
+      let update = DispatchWorkItem { [weak self] in
+        self?.channel.invokeMethod("networkChanged", arguments: nil)
+      }
+      self.pendingNetwork = update
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: update)
+    }
+    paths.start(queue: .main)
+    let workspace = NSWorkspace.shared.notificationCenter
+    for (pause, resume) in [
+      (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
+      (NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification),
+      (NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
     ] {
-      observers.append(
-        NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main)
-        { [weak self] _ in self?.stop() })
+      observers.append(workspace.addObserver(forName: pause, object: nil, queue: .main) {
+        [weak self] _ in self?.suspend(pause)
+      })
+      observers.append(workspace.addObserver(forName: resume, object: nil, queue: .main) {
+        [weak self] _ in self?.resume(pause)
+      })
     }
     NotificationCenter.default.addObserver(
-      self, selector: #selector(stop), name: NSApplication.willTerminateNotification, object: nil)
+      self, selector: #selector(shutDown), name: NSApplication.willTerminateNotification, object: nil)
     DistributedNotificationCenter.default().addObserver(
-      self, selector: #selector(stop), name: NSNotification.Name("com.apple.screenIsLocked"),
+      self, selector: #selector(lock), name: Self.locked, object: nil)
+    DistributedNotificationCenter.default().addObserver(
+      self, selector: #selector(unlock), name: NSNotification.Name("com.apple.screenIsUnlocked"),
       object: nil)
   }
+
+  private static let locked = Notification.Name("com.apple.screenIsLocked")
+  private var pauses = Set<Notification.Name>()
+  @objc private func lock() { suspend(Self.locked) }
+  @objc private func unlock() { resume(Self.locked) }
+
+  private var available: Bool {
+    guard pauses.isEmpty, let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    else { return false }
+    return session[kCGSessionOnConsoleKey as String] as? Bool == true
+      && session["CGSSessionScreenIsLocked"] as? Bool != true
+  }
+
+  private func suspend(_ reason: Notification.Name) {
+    guard pauses.insert(reason).inserted else { return }
+    shutDown()
+    channel.invokeMethod("pauseHosting", arguments: nil)
+  }
+
+  private func resume(_ reason: Notification.Name) {
+    pauses.remove(reason)
+    if pauses.isEmpty { channel.invokeMethod("resumeHosting", arguments: nil) }
+  }
+
   deinit {
+    paths.cancel()
+    pendingNetwork?.cancel()
     for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
     DistributedNotificationCenter.default().removeObserver(self)
     NotificationCenter.default.removeObserver(self)
   }
-  @objc func stop() {
+  func stop() {
+    shutDown()
+    channel.invokeMethod("stop", arguments: nil)
+  }
+
+  @objc private func shutDown() {
     capture?.stop()
     capture = nil
     status = nil
     releaseInput()
     armed = false
-    channel.invokeMethod("stop", arguments: nil)
   }
+
+  private func loginItem(_ enabled: Bool?, _ result: @escaping FlutterResult) {
+    guard #available(macOS 13.0, *) else { result("unsupported"); return }
+    let item = SMAppService.mainApp
+    do {
+      if enabled == true && (item.status == .notRegistered || item.status == .notFound) {
+        try item.register()
+      }
+      if enabled == false && item.status != .notRegistered { try item.unregister() }
+      switch item.status {
+      case .enabled: result("enabled")
+      case .requiresApproval: result("approval")
+      case .notRegistered: result("disabled")
+      case .notFound: result(enabled == true ? "unavailable" : "disabled")
+      default: result("unavailable")
+      }
+    } catch {
+      result(FlutterError(code: "login", message: error.localizedDescription, details: nil))
+    }
+  }
+
   private let error = FlutterError(
     code: "access", message: "Remote control is unavailable.", details: nil)
   private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     switch call.method {
+    case "localHostname":
+      result(SCDynamicStoreCopyLocalHostName(nil) as String?)
+      return
+    case "loginItem":
+      loginItem(call.arguments as? Bool, result)
+      return
+    case "loginSettings":
+      if #available(macOS 13.0, *) { SMAppService.openSystemSettingsLoginItems() }
+    case "hostingAvailable":
+      result(available)
+      return
     case "status":
-      status = call.arguments as? String
+      status = available ? call.arguments as? String : nil
     case "startPointerCapture":
-      guard #available(macOS 13.0, *), status != nil,
+      guard #available(macOS 13.0, *), available, status != nil,
         let id = call.arguments as? String,
         let next = MacPointerCapture(id: id, channel: channel, plugin: videoPlugin)
       else { result(false); return }
@@ -847,15 +940,17 @@ final class MacScreenHost {
       guard let mode = CGDisplayCopyDisplayMode(display) else { result(nil); return }
       result(max(mode.pixelWidth, mode.pixelHeight))
       return
-    case "authorize":
+    case "authorize", "checkHostAccess":
+      guard available else { result(error); return }
+      let prompt = call.method == "authorize"
       let requested = call.arguments as? Bool == true
-      let screen = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+      let screen = CGPreflightScreenCaptureAccess() || (prompt && CGRequestScreenCaptureAccess())
       let input =
-        requested && screen && (CGPreflightPostEventAccess() || CGRequestPostEventAccess())
+        requested && screen && (CGPreflightPostEventAccess() || (prompt && CGRequestPostEventAccess()))
       result(["screen": screen, "input": input])
       return
     case "arm":
-      guard status != nil && CGPreflightPostEventAccess() && CGPreflightScreenCaptureAccess() else {
+      guard available && status != nil && CGPreflightPostEventAccess() && CGPreflightScreenCaptureAccess() else {
         result(error)
         return
       }

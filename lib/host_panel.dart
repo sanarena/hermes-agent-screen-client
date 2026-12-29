@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'design.dart';
 import 'hermes.dart';
 import 'peer_host.dart';
+import 'mac_login_item.dart';
 import 'peer_desktop.dart' show hostPlatform;
 import 'peer_signal.dart';
 import 'pairing_widgets.dart';
@@ -17,9 +18,11 @@ class HostingBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: host,
-    builder: (_, _) => host.running
+    builder: (_, _) => host.running || host.waiting
         ? Material(
-            color: const Color(0xff123c34),
+            color: host.waiting
+                ? const Color(0xff433518)
+                : const Color(0xff123c34),
             child: SafeArea(
               bottom: false,
               child: Row(
@@ -33,11 +36,11 @@ class HostingBar extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10),
                         child: Text(
-                          host.connected == null
+                          host.waiting
+                              ? host.notice ?? 'Hosting paused'
+                              : host.connected == null
                               ? host.allowControl && Platform.isAndroid
                                     ? 'Remote control allowed'
-                                    : host.endpoint.startsWith('127.0.0.1:')
-                                    ? 'Hosting'
                                     : 'Hosting · ${host.endpoint}'
                               : !host.streaming
                               ? 'Connecting…'
@@ -70,10 +73,9 @@ class HostPanel extends StatefulWidget {
 
 class _HostPanelState extends State<HostPanel> {
   PeerHost get host => widget.host;
-  final addresses = <String, String>{};
-  String? selected, error, source;
+  String? error, source, hostname;
   Map<String, String> displays = {};
-  bool control = false, loading = true, remote = true;
+  bool control = false, loading = true, remote = true, remember = true;
   AppLifecycleListener? _life;
   bool _waitingForAccess = false;
   Future<void> _checkAccess() async {
@@ -156,6 +158,10 @@ class _HostPanelState extends State<HostPanel> {
   @override
   void initState() {
     super.initState();
+    if (host.savedHost case final plan?) {
+      control = plan.control;
+      remote = plan.remote;
+    }
     if (Platform.isAndroid) {
       _life = AppLifecycleListener(onResume: _checkAccess);
     }
@@ -163,26 +169,22 @@ class _HostPanelState extends State<HostPanel> {
   }
 
   Future<void> load() async {
-    try {
-      for (final network in await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-      )) {
-        for (final ip in network.addresses.where(privateNetwork)) {
-          addresses[ip.address] = network.name;
-        }
+    if (Platform.isMacOS) {
+      try {
+        final name = await hostPlatform.invokeMethod<String>('localHostname');
+        if (name != null && name.isNotEmpty) hostname = '$name.local:$peerPort';
+      } on PlatformException {
+        // The numeric addresses remain usable if Bonjour is unavailable.
+      } on MissingPluginException {
+        // Older app builds only supply the numeric addresses.
       }
-      selected = addresses.keys.firstOrNull;
-      if (!Platform.isMacOS && !phoneHost) {
-        try {
-          displays = await hostDisplays();
-          if (displays.length == 1) source = displays.keys.single;
-        } catch (_) {
-          error =
-              'Cannot list displays. Check your screen sharing permissions.';
-        }
+    } else if (!phoneHost) {
+      try {
+        displays = await hostDisplays();
+        if (displays.length == 1) source = displays.keys.single;
+      } catch (_) {
+        error = 'Cannot list displays. Check your screen sharing permissions.';
       }
-    } catch (_) {
-      error = 'Could not read network interfaces.';
     }
     if (mounted) setState(() => loading = false);
   }
@@ -191,9 +193,7 @@ class _HostPanelState extends State<HostPanel> {
     setState(() => error = null);
     try {
       await host.start(
-        selected == null
-            ? InternetAddress.loopbackIPv4
-            : InternetAddress(selected!),
+        remember: Platform.isMacOS && remember,
         remote: remote,
         control: control,
         source: source,
@@ -202,8 +202,7 @@ class _HostPanelState extends State<HostPanel> {
     } on PlatformException {
       error = 'Screen sharing needs your approval. Please open this app and try again.';
     } on SocketException {
-      error =
-          'Could not listen on this address. Check the network and port $peerPort.';
+      error = 'Could not start the listener. Check port $peerPort.';
     } on Problem catch (e) {
       error = e.toString();
     } catch (_) {
@@ -242,36 +241,14 @@ class _HostPanelState extends State<HostPanel> {
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Allow remote support'),
-                subtitle: const Text(
-                  'Connect by code over the internet. Turn off for local connections only.',
+                subtitle: Text(
+                  remote ? 'Pair over the internet or on any local network.' : 'Listen on all local networks and VPNs without the relay.',
                 ),
+
                 value: remote,
                 onChanged: host.busy ? null : (v) => setState(() => remote = v),
               ),
-              if (loading)
-                const LinearProgressIndicator()
-              else if (selected == null)
-                Text(
-                  remote
-                      ? 'Remote only · no private network available.'
-                      : 'Connect to Wi-Fi or enable remote support.',
-                )
-              else if (addresses.length > 1)
-                DropdownButtonFormField<String>(
-                  initialValue: selected,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Local network'),
-                  items: [
-                    for (final item in addresses.entries)
-                      DropdownMenuItem(
-                        value: item.key,
-                        child: Text('${item.key} · ${item.value}'),
-                      ),
-                  ],
-                  onChanged: host.busy
-                      ? null
-                      : (v) => setState(() => selected = v),
-                ),
+              if (loading) const LinearProgressIndicator(),
               if (!Platform.isMacOS && !phoneHost && !loading) ...[
                 const SizedBox(height: 12),
                 if (source == portalDisplay)
@@ -398,14 +375,24 @@ class _HostPanelState extends State<HostPanel> {
                 Text(
                   host.online
                       ? 'Only share this code with someone you trust. Ask them to choose “Enter a code”.'
-                      : host.endpoint.startsWith('127.0.0.1:')
-                      ? 'Waiting for an internet connection. Keep this window open.'
+                      : host.endpoints.isEmpty
+                      ? host.remoteEnabled
+                            ? 'Waiting for a network connection.'
+                            : 'Waiting for a local network.'
                       : 'For local access, use the address below with this code.',
                 ),
-              ] else if (host.devices.isEmpty)
-                const Text(
-                  'The code expired or was cancelled. Get a new code to pair.',
+              ] else ...[
+                const SizedBox(height: 8),
+                Text(
+                  host.devices.isEmpty
+                      ? 'Get a new code to pair a device.'
+                      : host.online
+                      ? 'Ready for paired devices · Local and remote'
+                      : host.remoteEnabled
+                      ? 'Connecting to the relay…'
+                      : 'Ready for paired devices · Local only',
                 ),
+              ],
               CheckboxListTile(
                 value: host.permanently,
                 contentPadding: EdgeInsets.zero,
@@ -430,13 +417,30 @@ class _HostPanelState extends State<HostPanel> {
                 'Changing the checkbox or getting a new code disconnects viewers and revokes all previous pairings.',
                 style: TextStyle(fontSize: 13),
               ),
-              if (!host.endpoint.startsWith('127.0.0.1:'))
+              if (host.endpoints.isNotEmpty)
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   title: const Text('Local connection'),
                   children: [
-                    SelectableText(host.endpoint),
-                    CopyValue(host.endpoint, 'Copy address'),
+                    if (hostname case final name?) ...[
+                      Row(
+                        children: [
+                          Expanded(child: SelectableText(name)),
+                          CopyValue(name, 'Copy hostname'),
+                        ],
+                      ),
+                      const Text(
+                        'On a network with Bonjour, this name follows the Mac when its IP changes.',
+                      ),
+                      const Divider(),
+                    ],
+                    for (final endpoint in host.endpoints)
+                      Row(
+                        children: [
+                          Expanded(child: SelectableText(endpoint)),
+                          CopyValue(endpoint, 'Copy address'),
+                        ],
+                      ),
                     const Text('SHA-256 fingerprint'),
                     SelectableText(
                       host.pin.replaceAllMapped(
@@ -480,6 +484,24 @@ class _HostPanelState extends State<HostPanel> {
                   ),
               ],
             ],
+            if (Platform.isMacOS) ...[
+              const Divider(height: 24),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Resume hosting automatically'),
+                subtitle: const Text(
+                  'Resume when the app reopens or this Mac unlocks. Stop hosting turns this off.',
+                ),
+                value: host.running ? host.savedHost != null : remember,
+                onChanged: host.busy || host.waiting
+                    ? null
+                    : (value) {
+                        setState(() => remember = value);
+                        if (host.running) host.rememberHosting(value);
+                      },
+              ),
+              const MacLoginItem(),
+            ],
             if (!host.running && error == null && host.notice != null)
               Text(host.notice!),
             if (error != null)
@@ -498,7 +520,7 @@ class _HostPanelState extends State<HostPanel> {
           onPressed: host.busy ? null : () => Navigator.pop(context),
           child: Text(host.running ? 'Done' : 'Cancel'),
         ),
-        if (host.running)
+        if (host.running || host.waiting)
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: const Color(0xffffa4a9),
@@ -506,13 +528,12 @@ class _HostPanelState extends State<HostPanel> {
             ),
             onPressed: host.stop,
             child: const Text('Stop hosting'),
-          )
-        else
+          ),
+        if (!host.running)
           FilledButton(
             onPressed:
                 host.busy ||
                     loading ||
-                    (selected == null && !remote) ||
                     !Platform.isMacOS && !phoneHost && source == null
                 ? null
                 : start,
@@ -521,6 +542,8 @@ class _HostPanelState extends State<HostPanel> {
                   ? source == portalDisplay
                         ? 'Waiting for permission…'
                         : 'Starting…'
+                  : host.waiting
+                  ? 'Retry'
                   : 'Start hosting',
             ),
           ),

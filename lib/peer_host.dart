@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'mac_host_plan.dart';
 import 'relay.dart';
 import 'peer_clipboard.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hermes.dart';
 import 'library.dart';
@@ -139,7 +141,38 @@ class PeerHost extends ChangeNotifier {
     );
   }
 
-  String get endpoint => '${_server!.address.address}:${_server!.port}';
+  Timer? _addressesTimer;
+  List<String> _endpoints = const [];
+  List<String> get endpoints => _endpoints;
+  String get endpoint => _endpoints.firstOrNull ?? 'All networks';
+  int _addressRevision = 0;
+
+  Future<void> _refreshAddresses() async {
+    final server = _server;
+    if (server == null) return;
+    final revision = ++_addressRevision;
+    try {
+      final interfaces = await NetworkInterface.list(includeLinkLocal: true);
+      if (server != _server || revision != _addressRevision) return;
+      final next = <String>{
+        for (final network in interfaces)
+          for (final ip in network.addresses)
+            if (privateNetwork(ip) &&
+                (!ip.isLinkLocal || ip.type == InternetAddressType.IPv4) &&
+                (server.address.type == InternetAddressType.IPv6 ||
+                    ip.type == InternetAddressType.IPv4))
+              Uri(host: ip.address, port: server.port).authority,
+      }.toList()..sort();
+      if (!listEquals(next, _endpoints)) {
+        if (!Platform.isMacOS) _relay?.networkChanged();
+        _endpoints = next;
+        _update();
+      }
+    } on SocketException {
+      // The wildcard socket stays live while interfaces are being replaced.
+    }
+  }
+
   String get pin => _identity!.pin;
   Map<String, String> get devices => Map.unmodifiable({..._trusted, ..._once});
   void _update() {
@@ -147,17 +180,127 @@ class PeerHost extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> start(
-    InternetAddress address, {
+  SharedPreferences? _preferences;
+  MacHostPlan? _plan;
+  void rememberHosting(bool enabled) {
+    if (!running || _preferences == null) return;
+    _savePlan(
+      enabled ? MacHostPlan(_control, remoteEnabled, permanently) : null,
+    );
+    _update();
+  }
+
+  MacHostPlan? get savedHost => _plan;
+  Timer? _retry;
+  bool _paused = false;
+  bool get waiting => _plan != null && !running;
+
+  // Keep the library's channel alive during sleep to receive wake notifications.
+  void initializeMac(SharedPreferences preferences) {
+    _preferences = preferences;
+    _plan = MacHostPlan.read(preferences.getString(MacHostPlan.key));
+    _native = true;
+    hostPlatform.setMethodCallHandler(_nativeEvent);
+    unawaited(_resumeMac());
+  }
+
+  void _savePlan(MacHostPlan? plan) {
+    final prefs = _preferences;
+    if (prefs == null) return;
+    _plan = plan;
+    final write = plan == null
+        ? prefs.remove(MacHostPlan.key)
+        : prefs.setString(MacHostPlan.key, plan.encode());
+    unawaited(
+      write.catchError((_) => false).then((ok) {
+        if (!ok && !_disposed && identical(_plan, plan)) {
+          notice = 'Could not save your hosting preference. Check it before quitting.';
+          _update();
+        }
+      }),
+    );
+  }
+
+  void _retryMac(String reason) {
+    if (!waiting || _paused || _disposed) return;
+    notice = reason;
+    _retry?.cancel();
+    _retry = Timer(const Duration(seconds: 5), _resumeMac);
+    _update();
+  }
+
+  Future<void> _resumeMac() async {
+    final plan = _plan;
+    final epoch = _epoch;
+    bool current() =>
+        !_disposed &&
+        !_paused &&
+        waiting &&
+        epoch == _epoch &&
+        identical(plan, _plan);
+    if (plan == null || !current()) return;
+    if (busy) return _retryMac('Waiting to resume hosting…');
+    try {
+      final ready = await hostPlatform.invokeMethod<bool>('hostingAvailable');
+      if (!current()) return;
+      if (ready != true) return _retryMac('Waiting for this Mac to unlock.');
+      permanently = plan.permanent;
+      await start(control: plan.control, remote: plan.remote, restoring: true);
+    } on SocketException {
+      if (identical(plan, _plan)) {
+        _retryMac('Waiting for the network or port $peerPort.');
+      }
+    } catch (e) {
+      if (!waiting || _disposed || _paused || !identical(plan, _plan)) return;
+      notice = e is Problem
+          ? e.message
+          : 'Hosting paused. Check Keychain and Screen Recording access.';
+      _update();
+    }
+  }
+
+  Future<void> networkChanged() async {
+    if (!running) return;
+    _relay?.networkChanged();
+    await _refreshAddresses();
+  }
+
+  Future<void> _nativeEvent(MethodCall call) async {
+    if (_disposed) return;
+    if (call.method == 'cursorShape') {
+      if (call.arguments case [final String id, final Uint8List packet]) {
+        _call?.cursorShape(id, packet);
+      }
+    } else if (call.method == 'captureEnded') {
+      if (call.arguments == _call?.pointerStream) _call?.finish();
+    } else if (call.method == 'networkChanged') {
+      await networkChanged();
+    } else if (call.method == 'pauseHosting') {
+      _paused = true;
+      _shutdown();
+    } else if (call.method == 'resumeHosting') {
+      _paused = false;
+      await _resumeMac();
+    } else if (call.method == 'stop') {
+      stop();
+      if (_source == portalDisplay) {
+        notice = 'Wayland sharing ended. Check your desktop permissions and PipeWire, then start hosting again.';
+        _update();
+      }
+    }
+  }
+
+  Future<void> start({
     required bool control,
     String? source,
     bool remote = true,
+    bool remember = false,
+    bool restoring = false,
   }) async {
-    if (!canHostDesktop ||
-        (!privateNetwork(address) && !(address.isLoopback && remote))) {
-      throw const Problem('Choose a private LAN or VPN address.');
-    }
+    if (!canHostDesktop) throw const Problem('Hosting is unavailable.');
     if (running || busy || _disposed) return;
+    final epoch = ++_epoch;
+    _retry?.cancel();
     _busy = true;
     final portal = Platform.isLinux && source == portalDisplay;
     notice = null;
@@ -201,7 +344,7 @@ class PeerHost extends ChangeNotifier {
         _source = source;
       } else {
         final access = await hostPlatform.invokeMapMethod<String, bool>(
-          'authorize',
+          restoring ? 'checkHostAccess' : 'authorize',
           control,
         );
         if (access?['screen'] != true) {
@@ -240,34 +383,26 @@ class PeerHost extends ChangeNotifier {
               ? <String, String>{}
               : Map<String, String>.from(jsonDecode(saved)),
         );
-      if (_disposed) return;
+      if (_disposed || epoch != _epoch) return;
       if (phoneHost) {
         final before = _epoch;
         await _startPhone(control);
         if (_epoch != before) return;
       }
-      if (_disposed) return;
+      if (_disposed || epoch != _epoch) return;
       _native = !phoneHost;
-      await _listen(address, peerPort, control);
+      await _listen(InternetAddress.anyIPv6, peerPort, control);
       if (!running) return;
-      if (_native) {
-        hostPlatform.setMethodCallHandler((call) async {
-          if (call.method == 'cursorShape') {
-            if (call.arguments case [final String id, final Uint8List packet]) {
-              _call?.cursorShape(id, packet);
-            }
-          } else if (call.method == 'captureEnded') {
-            if (call.arguments == _call?.pointerStream) _call?.finish();
-          } else if (call.method == 'stop') {
-            if (portal) {
-              notice = 'Wayland sharing ended. Check your desktop permissions and PipeWire, then start hosting again.';
-            }
-            stop();
-          }
-        });
-      }
+      if (_native) hostPlatform.setMethodCallHandler(_nativeEvent);
       if (remote) await _startRelay();
-      if (running) invite();
+      if (!running || epoch != _epoch) return;
+      if (!restoring) {
+        rememberHosting(remember);
+        invite();
+      }
+    } catch (_) {
+      if (running && epoch == _epoch) _shutdown();
+      rethrow;
     } finally {
       if (phoneHost && !running) await _releasePhone();
       if (portal && !running) {
@@ -281,25 +416,41 @@ class PeerHost extends ChangeNotifier {
   }
 
   @visibleForTesting
-  Future<void> bindTest(
+  Future<int> bindTest(
     PeerIdentity identity, {
     bool control = false,
     bool remote = false,
+    bool allInterfaces = false,
   }) async {
     _identity = identity;
-    await _listen(InternetAddress.loopbackIPv4, 0, control);
+    await _listen(
+      allInterfaces ? InternetAddress.anyIPv6 : InternetAddress.loopbackIPv4,
+      0,
+      control,
+    );
     if (remote) await _startRelay();
     invite();
+    return _server!.port;
   }
 
   Future<void> _listen(InternetAddress address, int port, bool control) async {
-    final server = await HttpServer.bindSecure(
-      address,
+    final epoch = _epoch;
+    Future<HttpServer> bind(InternetAddress ip) => HttpServer.bindSecure(
+      ip,
       port,
       _identity!.context,
       backlog: 8,
+      v6Only: false,
     );
-    if (_disposed) {
+    late final HttpServer server;
+    try {
+      server = await bind(address);
+    } on SocketException {
+      if (address != InternetAddress.anyIPv6) rethrow;
+      // Some kernels have IPv6 disabled.
+      server = await bind(InternetAddress.anyIPv4);
+    }
+    if (_disposed || epoch != _epoch) {
       await server.close(force: true);
       return;
     }
@@ -307,6 +458,15 @@ class PeerHost extends ChangeNotifier {
     _server = server;
     server.idleTimeout = const Duration(seconds: 15);
     server.listen((request) => _handle(request, server), onError: (_) {});
+    if (address.isLoopback) {
+      _endpoints = ['${address.address}:${server.port}'];
+    } else {
+      _addressesTimer = Timer.periodic(
+        const Duration(seconds: 8),
+        (_) => _refreshAddresses(),
+      );
+      unawaited(_refreshAddresses());
+    }
     _update();
   }
 
@@ -369,6 +529,7 @@ class PeerHost extends ChangeNotifier {
       await _save();
       if (server != _server) return;
       permanently = permanent ?? permanently;
+      if (_plan != null) rememberHosting(true);
       invite();
     } catch (_) {
       stop();
@@ -411,6 +572,14 @@ class PeerHost extends ChangeNotifier {
   }
 
   void stop() {
+    if (_plan != null) _savePlan(null);
+    _shutdown();
+  }
+
+  void _shutdown() {
+    _retry?.cancel();
+    _addressesTimer?.cancel();
+    _endpoints = const [];
     final server = _server;
     _server = null;
     ++_epoch;
@@ -425,7 +594,7 @@ class PeerHost extends ChangeNotifier {
     cancelInvite();
     disconnect();
     unawaited(server?.close(force: true));
-    if (_native) {
+    if (_native && (_preferences == null || _disposed)) {
       hostPlatform.setMethodCallHandler(null);
       _native = false;
     }
@@ -434,7 +603,7 @@ class PeerHost extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    stop();
+    _shutdown();
     super.dispose();
   }
 
@@ -453,12 +622,12 @@ class PeerHost extends ChangeNotifier {
     bool current() =>
         generation == _epoch && server == _server && !_disposed && !_renewing;
     try {
-      final ip = r.connectionInfo?.remoteAddress;
+      final ip = localPeerAddress(r.connectionInfo?.remoteAddress);
       if (!current() ||
           ip == null ||
           !(relayed || server.address.isLoopback
               ? ip.isLoopback
-              : privateNetwork(ip)) ||
+              : ip.isLoopback || privateNetwork(ip)) ||
           r.method != 'POST' ||
           r.headers.value('Origin') != null ||
           r.uri.hasQuery) {
