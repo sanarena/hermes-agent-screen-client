@@ -7,8 +7,21 @@ import WebRTC
 import UserNotifications
 
 class MainFlutterWindow: NSWindow, NSDraggingDestination {
-  // Mac viewer windows have independent Flutter engines. Switching viewers
-  // must never forward the previous viewer’s clipboard into another session.
+  // Ordinary local app changes belong to one window. Only revisions
+  // explicitly shared by an open viewer can follow a window switch.
+  private static weak var clipboardSource: MainFlutterWindow?
+  private func shareRevision(_ revision: Int?) {
+    if let revision {
+      guard Self.children[tabID] === self, revision == NSPasteboard.general.changeCount else { return }
+      Self.clipboardSource = self
+    } else {
+      guard Self.clipboardSource === self else { return }
+      Self.clipboardSource = nil
+    }
+    for window in Self.children.values where window !== self {
+      window.keys.invokeMethod("clipboardRevision", arguments: revision)
+    }
+  }
   private static weak var clipboardOwner: MainFlutterWindow?
   private var mode = "Connecting"
   private var statusItem: NSStatusItem?
@@ -199,6 +212,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     keys.setMethodCallHandler { [weak self] call, result in
       let enabled = call.arguments as? Bool ?? false
       switch call.method {
+      case "clipboardRevision": self?.shareRevision(call.arguments as? Int)
       case "editingLocalText": self?.editingLocalText = enabled
       case "zoomCursor": self?.zoomArea = enabled
       case "cursorShape":
@@ -485,6 +499,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     }
     saveFrame(usingName: frameKey)
     deviceFrame()
+    shareRevision(nil)
     Self.children.removeValue(forKey: tabID)
     Self.tabOrder.removeAll { $0 == tabID }
     Self.saveTabs()

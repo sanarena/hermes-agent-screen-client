@@ -269,7 +269,9 @@ The agent can access browser data under its Linux account. Lock the provider whe
 
 **Screen settings → Sync clipboard automatically** is on by default for each supported screen. A previously saved off setting is respected. Copy as usual on either side, including from an app’s context menu, then paste in the destination app. Sync updates the clipboard without typing or pressing Paste. The toolbar can still transfer an existing item on demand.
 
-Only the focused screen with control syncs. A first connection starts with the current clipboard as a baseline. If you switch to a local app to copy something, return to the same viewer while it still has control. Switching screens or handing back control starts a fresh baseline. Watch mode, background viewers and disconnected screens do not sync.
+**Copy across screens.** Open both connections and enable automatic sync on both. Copy a link on one screen, switch to the other window or tab, then use the destination desktop’s own **Paste** command. The switch updates the destination clipboard without typing. You can paste the same item on other connected screens by selecting them. This works even if the thumbnail strip is hidden.
+
+Only the focused screen with control receives the item. Screens opened after the copy start with a fresh baseline. Watch mode, disconnected screens and screens with sync disabled do not receive it. The source must stay connected. A later change to your device clipboard supersedes the copy. If you switch to another local app to copy, return to the same viewer while it still has control.
 
 **Use this only with trusted hosts.** Newly copied data can include passwords or private messages. Disable sync in that screen’s settings if you prefer manual transfers. The OS may ask for clipboard access. Selected files and folders still require an explicit transfer.
 

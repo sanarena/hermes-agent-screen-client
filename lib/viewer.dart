@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'clipboard_mirror.dart';
+import 'clipboard_switch.dart';
 
 import 'transfers.dart';
 
@@ -237,6 +238,23 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   void redraw(VoidCallback change) => setState(change);
   int generation = 0;
   bool mirror = false, transferring = false;
+  late final sharedClipboard = ClipboardSwitch(
+    notifyWindows: nativeWindow
+        ? (revision) => native.invokeMethod<void>('clipboardRevision', revision)
+        : null,
+  );
+  void updateClipboardMembership() {
+    final stream = session.rfb;
+    sharedClipboard.connected =
+        mirror &&
+        session.active &&
+        !session.ended &&
+        !leaving &&
+        !session.viewOnly &&
+        stream != null &&
+        (stream is! PeerStream || stream.supportsSync);
+  }
+
   late final clipboard = ClipboardMirror(
     session,
     () =>
@@ -250,8 +268,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         ModalRoute.of(context)?.isCurrent == true,
     () {
       mirror = false;
+      updateClipboardMembership();
       toast('Update Agent Screens to sync the clipboard.');
     },
+    screens: sharedClipboard,
   );
   late final Timer clipboardPulse;
   void resetSync({bool keepLocal = false}) {
@@ -276,6 +296,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     pad.sensitivity = p.getDouble('${pref}pointer') ?? 1;
     pad.scrollSpeed = p.getDouble('${pref}scroll') ?? 1;
     mirror = p.getBool('${pref}mirror') ?? true;
+    updateClipboardMembership();
     unawaited(clipboard.tick());
     stats = p.getBool('${pref}stats') ?? false;
     setState(() {});
@@ -389,6 +410,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             if (!session.active) pressed.clear();
           }
           pad.enabled = session.canSend;
+          updateClipboardMembership();
           if (!session.control) {
             typing = false;
             resetSync();
@@ -462,6 +484,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
             alt: data['alt'],
             ctrl: data['ctrl'],
           );
+        }
+        if (call.method == 'clipboardRevision') {
+          sharedClipboard.receive(call.arguments as int?);
+          if (foreground) unawaited(clipboard.tick());
         }
         if (call.method == 'close') await close();
         if (call.method == 'connect') session.requestControl();
@@ -645,6 +671,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     finishBackground();
     pulse.cancel();
     clipboardPulse.cancel();
+    sharedClipboard.connected = false;
     clipboard.stop();
     snapshotTimer?.cancel();
     cardTimer?.cancel();
@@ -669,6 +696,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     if (leaving) return;
     releaseKeys();
     setState(() => leaving = true);
+    updateClipboardMembership();
     if (widget.libraryPreview != null) await finishCard();
     String? issue;
     try {
@@ -742,6 +770,11 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           throw const Problem(
             'Select text or media on the remote screen first.',
           );
+        }
+        if (sharedClipboard.connected) {
+          final revision = await clipboard.board.count();
+          if (!mounted || !foreground || generation != gen) return;
+          if (revision != null) sharedClipboard.publish(revision);
         }
         toast('Copied to this device');
       } else {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'clipboard_sync.dart';
+import 'clipboard_switch.dart';
 import 'hermes.dart';
 import 'peer_stream.dart';
 import 'rdp.dart';
@@ -14,12 +15,14 @@ class ClipboardMirror {
     this.enabled,
     this.unavailable, {
     this.board = const ClipboardBoard(),
+    this.screens,
   });
 
   final Session session;
   final bool Function() enabled;
   final void Function() unavailable;
   final ClipboardBoard board;
+  final ClipboardSwitch? screens;
   final _poll = Stopwatch();
   DesktopStream? _stream;
   int _epoch = 0;
@@ -31,6 +34,7 @@ class ClipboardMirror {
 
   void stop({bool keepLocal = false}) {
     _epoch++;
+    screens?.beforeSwitch = null;
     if (session.device != null) _stream?.watchClipboard(null);
     _stream = null;
     _pending = false;
@@ -41,7 +45,7 @@ class ClipboardMirror {
     if (!keepLocal) _revision = null;
   }
 
-  Future<void> tick() async {
+  Future<void> tick({bool switching = false}) async {
     final stream = session.rfb;
     bool active() =>
         session.canSend && enabled() && identical(stream, session.rfb);
@@ -65,6 +69,9 @@ class ClipboardMirror {
         if (!valid() || sameWindow == null) return;
         if (!sameWindow) _revision = null;
         _stream = stream;
+        screens?.beforeSwitch = () {
+          if (valid()) unawaited(tick(switching: true));
+        };
         if (!hermes) {
           stream.watchClipboard((text) {
             if (!valid()) return;
@@ -77,12 +84,13 @@ class ClipboardMirror {
       final count = revision = await board.count();
       if (!valid() || count == null) return;
       _revision ??= count;
-      if (_revision != count) {
+      final switched = screens?.pending(count) == true;
+      if (_revision != count || switched) {
         // A newer local copy takes precedence over a queued remote update.
         _pending = false;
         _incoming = null;
         final item = await board.read(count, media: stream is PeerStream);
-        if (!valid()) return;
+        if (!valid() || (switched && !screens!.pending(count))) return;
         if (item == null || hermes && item.bytes.length > 262144) {
           _last = null;
         } else if (!item.isText || item.fingerprint != _last) {
@@ -99,13 +107,19 @@ class ClipboardMirror {
           }
           if (!valid()) return;
           _last = item.fingerprint;
+          if (!switched) screens?.publish(count);
         }
+        screens?.consume(count);
         _revision = count;
       } else {
         ClipboardItem? item;
         readingRemote = true;
         if (hermes) {
-          if (_poll.isRunning && _poll.elapsedMilliseconds < 1000) return;
+          if (!switching &&
+              _poll.isRunning &&
+              _poll.elapsedMilliseconds < 1000) {
+            return;
+          }
           _poll
             ..reset()
             ..start();
@@ -116,7 +130,7 @@ class ClipboardMirror {
             item = ClipboardItem.text(text);
           }
           _tag = reply['tag'];
-        } else if (_pending) {
+        } else if (_pending || (switching && stream is PeerStream)) {
           final text = _incoming;
           _pending = false;
           _incoming = null;
@@ -138,6 +152,7 @@ class ClipboardMirror {
           if (valid() && updated != null) {
             _revision = updated;
             _last = item.fingerprint;
+            screens?.publish(updated);
           }
         }
       }
@@ -151,6 +166,7 @@ class ClipboardMirror {
         if (readingRemote && stream is PeerStream) _pending = true;
       } else {
         // Do not repeatedly prompt for an inaccessible clipboard item.
+        if (revision != null) screens?.consume(revision);
         _revision = revision ?? _revision;
         _last = null;
       }

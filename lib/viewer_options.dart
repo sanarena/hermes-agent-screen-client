@@ -409,12 +409,13 @@ extension _Options on _ViewerState {
                     SwitchListTile(
                       title: const Text('Sync clipboard automatically'),
                       subtitle: Text(
-                        'Shares new ${session.rfb is PeerStream && !Platform.isAndroid ? "text and supported media" : "text"} both ways while you control this screen in the foreground. This can include private data.',
+                        'Shares new ${session.rfb is PeerStream && !Platform.isAndroid ? "text and supported media" : "text"} with this device and other connected screens when you switch. This can include private data.',
                       ),
                       value: mirror,
                       onChanged: (v) => change(() {
                         resetSync();
                         mirror = v;
+                        updateClipboardMembership();
                         prefs?.setBool('${pref}mirror', v);
                       }),
                     ),

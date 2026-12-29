@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'design.dart' as design;
+import 'clipboard_switch.dart';
 
 const noThumbnail = Center(
   child: Icon(Icons.desktop_windows_outlined, size: 16, color: design.muted),
@@ -59,11 +60,13 @@ class ScreenStrip extends StatelessWidget {
                       child: Row(
                         children: [
                           for (final e in entries)
-                            _Tile(
-                              e,
-                              width,
-                              e.id == selected,
+                            Listener(
                               key: ValueKey(e.id),
+                              onPointerDown:
+                                  selected == null || e.id == selected
+                                  ? null
+                                  : (_) => ClipboardSwitch.prepare(),
+                              child: _Tile(e, width, e.id == selected),
                             ),
                         ],
                       ),
@@ -83,7 +86,7 @@ class _Tile extends StatefulWidget {
   final ScreenTab item;
   final double width;
   final bool active;
-  const _Tile(this.item, this.width, this.active, {super.key});
+  const _Tile(this.item, this.width, this.active);
   @override
   State<_Tile> createState() => _TileState();
 }

@@ -69,12 +69,17 @@ class PeerClipboard {
       return;
     }
     if (r.uri.path == '/clipboard/read') {
-      if (count != _offered) return;
+      // A switch can race the periodic notification. Allow a fresh read
+      // between polls, but never offer the baseline or our own last write.
+      if (count != _offered && (_revision == null || count == _revision)) {
+        return;
+      }
       final item = await board.read(
         count,
         media: r.headers.value('X-Kind') != 'text',
       );
       if (!valid() || item == null) return;
+      _revision = count;
       _offered = null;
       out.headers.set('X-Kind', item.kind);
       out.add(item.bytes);

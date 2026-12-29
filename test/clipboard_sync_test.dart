@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/clipboard_mirror.dart';
 import 'package:hermes_screens/clipboard_sync.dart';
+import 'package:hermes_screens/clipboard_switch.dart';
 import 'package:hermes_screens/direct.dart';
 import 'package:hermes_screens/hermes.dart';
 import 'package:hermes_screens/peer_stream.dart';
@@ -350,6 +351,9 @@ void main() {
       await exchange(6, status: 409);
       expect(await exchange(7), 'new host copy');
       expect(await exchange(7), isEmpty);
+      board.copy('between polls');
+      expect(await exchange(7), 'between polls');
+      expect(await exchange(7), isEmpty);
       await exchange(7, write: 'from viewer');
       expect(board.item!.text, 'from viewer');
       await Future<void>.delayed(const Duration(milliseconds: 450));
@@ -358,6 +362,172 @@ void main() {
       clipboard.watch(0);
       await exchange(7, write: 'stale', status: 403);
       expect(board.item!.text, 'from viewer');
+    },
+  );
+  test('A copy reaches other open screens on selection, once each, without a paste key', () async {
+    final b = Board();
+    final workspaces = List.generate(3, (_) => Workspace());
+    final groups = List.generate(3, (_) => ClipboardSwitch()..connected = true);
+    final packets = <List<int>>[];
+    final link = Peer();
+    var selected = 0;
+    final streams = <Rfb>[
+      for (int i = 0; i < 3; i++)
+        Rfb(const Stream.empty(), packets.add, (_, _, _) {}),
+    ];
+    final sessions = [
+      for (int i = 0; i < 3; i++)
+        Session(
+            workspaces[i],
+            () => throw StateError('unexpected RPC'),
+            'test',
+            (_, _, _) {},
+            () {},
+            device: i == 0
+                ? link.device
+                : i == 1
+                ? device
+                : null,
+          )
+          ..active = true
+          ..control = true
+          ..rfb = i == 0 ? link : streams[i],
+    ];
+    final mirrors = [
+      for (int i = 0; i < 3; i++)
+        ClipboardMirror(
+          sessions[i],
+          () => selected == i,
+          () => fail('unavailable'),
+          board: b,
+          screens: groups[i],
+        ),
+    ];
+    addTearDown(() {
+      for (final m in mirrors) {
+        m.stop();
+      }
+      for (final g in groups) {
+        g.connected = false;
+      }
+      for (final api in workspaces) {
+        api.close();
+      }
+    });
+    Future<void> switchTo(int next) async {
+      mirrors[selected].stop();
+      selected = next;
+      await mirrors[next].tick();
+    }
+
+    await mirrors[0].tick();
+    expect(b.reads, 0);
+    const url = 'https://example.org/a?q=hello%20world&b=2#link';
+    link.received = ClipboardItem.text(url);
+    link.onClipboardChange!(null);
+    await settle();
+    expect(b.item!.text, url);
+    expect(packets, isEmpty);
+    expect(workspaces.last.calls, isEmpty);
+    await switchTo(1);
+    expect(packets.single.first, 6);
+    expect(latin1.decode(packets.single.skip(8).toList()), url);
+    expect(workspaces.last.calls, isEmpty);
+    await switchTo(2);
+    expect(workspaces.last.calls.single['op'], 'publish');
+    expect(workspaces.last.host, url);
+    await switchTo(1);
+    expect(packets, hasLength(1));
+    streams[1].onClipboardChange!('second');
+    await settle();
+    await switchTo(0);
+    expect(link.sent.single.text, 'second');
+    expect(packets, hasLength(1));
+  });
+  test('source disconnect, opt-out, stale revisions and newly opened tabs cannot transfer', () {
+    final a = ClipboardSwitch()..connected = true;
+    final b = ClipboardSwitch()..connected = true;
+    final c = ClipboardSwitch();
+    addTearDown(() {
+      for (final s in [a, b, c]) {
+        s.connected = false;
+      }
+    });
+    a.publish(42);
+    c.connected = true;
+    expect(c.pending(42), isFalse);
+    expect(b.pending(43), isFalse);
+    expect(b.pending(42), isTrue);
+    b.connected = false;
+    b.connected = true;
+    expect(b.pending(42), isFalse);
+    a.publish(43);
+    a.connected = false;
+    expect(b.pending(43), isFalse);
+    expect(c.pending(43), isFalse);
+  });
+  test('preflight captures a change made between Hermes polls', () async {
+    final from = ClipboardSwitch()..connected = true;
+    final to = ClipboardSwitch()..connected = true;
+    setup(hermes: true);
+    final source = ClipboardMirror(
+      session,
+      () => true,
+      () => fail('unavailable'),
+      board: board,
+      screens: from,
+    );
+    addTearDown(() {
+      source.stop();
+      from.connected = false;
+      to.connected = false;
+    });
+    await source.tick();
+    api.host = 'https://example.org/';
+    ClipboardSwitch.prepare();
+    await settle();
+    expect(board.item!.text, api.host);
+    expect(to.pending(board.revision), isTrue);
+    source.stop();
+    ClipboardSwitch.prepare();
+    await settle();
+    expect(api.calls.length, 2);
+  });
+  test(
+    'a switched screen retries a busy host and ignores a replaced item',
+    () async {
+      final from = ClipboardSwitch()..connected = true;
+      final to = ClipboardSwitch()..connected = true;
+      final peer = Peer()..busy = true;
+      setup(peer: peer);
+      final target = ClipboardMirror(
+        session,
+        () => true,
+        () => fail('unavailable'),
+        board: board,
+        screens: to,
+      );
+      addTearDown(() {
+        target.stop();
+        from.connected = false;
+        to.connected = false;
+      });
+      board.copy('first');
+      from.publish(board.revision);
+      session.control = false;
+      await target.tick();
+      expect(peer.sent, isEmpty);
+      session.control = true;
+      await target.tick();
+      peer.busy = false;
+      await target.tick();
+      expect(peer.sent.single.text, 'first');
+      target.stop();
+      board.copy('second');
+      from.publish(board.revision);
+      board.copy('new unrelated copy');
+      await target.tick();
+      expect(peer.sent, hasLength(1));
     },
   );
 }
