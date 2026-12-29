@@ -9,10 +9,15 @@
 #include <freerdp/gdi/gdi.h>
 #include <limits.h>
 #include <openssl/pem.h>
-#include <pthread.h>
+#include <winpr/synch.h>
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#define strcasecmp _stricmp
+#else
 #include <strings.h>
 
 #define EXPORT __attribute__((visibility("default"), used))
+#endif
 #define MAX_PIXELS (4096 * 2160)
 #define TEXT_LIMIT (2 * 1024 * 1024)
 extern VIRTUALCHANNELENTRYEX cliprdr_VirtualChannelEntryEx;
@@ -24,7 +29,7 @@ typedef struct {
   int left, top, right, bottom;
   int shape[4], cursor;
   BYTE *pointer;
-  pthread_mutex_t lock;
+  CRITICAL_SECTION lock;
   CliprdrClientContext *clip;
   BYTE *outgoing, *incoming, *delivered;
   UINT32 sent, received;
@@ -158,9 +163,9 @@ static UINT formats(CliprdrClientContext *c, const CLIPRDR_FORMAT_LIST *list) {
   for (UINT32 i = 0; i < list->numFormats; i++) {
     if (list->formats[i].formatId != CF_UNICODETEXT)
       continue;
-    pthread_mutex_lock(&s->lock);
+    EnterCriticalSection(&s->lock);
     BOOL want = s->request;
-    pthread_mutex_unlock(&s->lock);
+    LeaveCriticalSection(&s->lock);
     if (want) {
       CLIPRDR_FORMAT_DATA_REQUEST req = {.common.msgType =
                                              CB_FORMAT_DATA_REQUEST,
@@ -182,16 +187,16 @@ static UINT receive_text(CliprdrClientContext *c,
   if (!buf)
     return 0;
   memcpy(buf, r->requestedFormatData, len);
-  pthread_mutex_lock(&s->lock);
+  EnterCriticalSection(&s->lock);
   if (!s->request) {
-    pthread_mutex_unlock(&s->lock);
+    LeaveCriticalSection(&s->lock);
     free(buf);
     return 0;
   }
   free(s->incoming);
   s->incoming = buf;
   s->received = len;
-  pthread_mutex_unlock(&s->lock);
+  LeaveCriticalSection(&s->lock);
   return 0;
 }
 static UINT send_text(CliprdrClientContext *c,
@@ -199,14 +204,14 @@ static UINT send_text(CliprdrClientContext *c,
   Screen *s = c->custom;
   CLIPRDR_FORMAT_DATA_RESPONSE res = {.common.msgType = CB_FORMAT_DATA_RESPONSE,
                                       .common.msgFlags = CB_RESPONSE_FAIL};
-  pthread_mutex_lock(&s->lock);
+  EnterCriticalSection(&s->lock);
   if (req->requestedFormatId == CF_UNICODETEXT && s->outgoing) {
     res.common.msgFlags = CB_RESPONSE_OK;
     res.common.dataLen = s->sent;
     res.requestedFormatData = s->outgoing;
   }
   UINT rc = c->ClientFormatDataResponse(c, &res);
-  pthread_mutex_unlock(&s->lock);
+  LeaveCriticalSection(&s->lock);
   return rc;
 }
 static void channel(void *ctx, const ChannelConnectedEventArgs *ev) {
@@ -252,7 +257,7 @@ static Screen *attempt(const char *host, int port, const char *user,
     return NULL;
   }
   Screen *s = (Screen *)f->context;
-  pthread_mutex_init(&s->lock, NULL);
+  InitializeCriticalSection(&s->lock);
   s->error = "Could not configure Remote Desktop.";
   if (mode < NEGOTIATE || mode > WINDOWS_SCREEN || (*pin && strlen(pin) != 64))
     return s;
@@ -339,7 +344,7 @@ EXPORT void hs_close(Screen *s) {
   free(s->outgoing);
   free(s->incoming);
   free(s->delivered);
-  pthread_mutex_destroy(&s->lock);
+  DeleteCriticalSection(&s->lock);
   freerdp_context_free(f);
   freerdp_free(f);
 }
@@ -394,14 +399,14 @@ EXPORT int hs_input(Screen *s, int kind, int a, int b, int c) {
     return freerdp_input_send_unicode_keyboard_event(
         in, b ? 0 : KBD_FLAGS_RELEASE, a);
   case 3:
-    pthread_mutex_lock(&s->lock);
+    EnterCriticalSection(&s->lock);
     // The viewer disarms the subscription on blur or after a manual copy.
     s->request = a;
     if (!a) {
       free(s->incoming);
       s->incoming = NULL;
     }
-    pthread_mutex_unlock(&s->lock);
+    LeaveCriticalSection(&s->lock);
     return 1;
   default:
     return 0;
@@ -414,11 +419,11 @@ EXPORT int hs_paste(Screen *s, const BYTE *data, int n) {
   if (!buf)
     return 0;
   memcpy(buf, data, n);
-  pthread_mutex_lock(&s->lock);
+  EnterCriticalSection(&s->lock);
   free(s->outgoing);
   s->outgoing = buf;
   s->sent = n;
-  pthread_mutex_unlock(&s->lock);
+  LeaveCriticalSection(&s->lock);
   CLIPRDR_FORMAT fmt = {.formatId = CF_UNICODETEXT};
   CLIPRDR_FORMAT_LIST list = {
       .common.msgType = CB_FORMAT_LIST, .numFormats = 1, .formats = &fmt};
@@ -445,16 +450,16 @@ EXPORT int hs_poll(Screen *s, int wait, int paint, int *meta, BYTE **bytes) {
     *bytes = s->pointer;
     return k;
   }
-  pthread_mutex_lock(&s->lock);
+  EnterCriticalSection(&s->lock);
   if (s->incoming) {
     free(s->delivered);
     *bytes = s->delivered = s->incoming;
     s->incoming = NULL;
     meta[0] = s->received;
-    pthread_mutex_unlock(&s->lock);
+    LeaveCriticalSection(&s->lock);
     return 5;
   }
-  pthread_mutex_unlock(&s->lock);
+  LeaveCriticalSection(&s->lock);
   if (!paint || !s->right)
     return 0;
   rdpGdi *g = c->gdi;

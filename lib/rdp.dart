@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -9,13 +10,41 @@ import 'direct.dart';
 import 'hermes.dart';
 import 'rfb.dart';
 
-// The linked Apple binaries export only these entry points to Dart.
-// A test host can load the same bridge separately for loopback QA.
-const _testLibrary = String.fromEnvironment('RDP_TEST_LIBRARY');
-final _lib = _testLibrary.isEmpty
-    ? DynamicLibrary.process()
-    : DynamicLibrary.open(_testLibrary);
-bool get rdpAvailable => _lib.providesSymbol('hs_open');
+// Apple links the bridge into the app. Other platforms bundle a private
+// library alongside the executable or in Android's native library directory.
+DynamicLibrary _loadRdp() {
+  const override = String.fromEnvironment('RDP_TEST_LIBRARY');
+  if (override.isNotEmpty) return DynamicLibrary.open(override);
+  if (Platform.isAndroid) return DynamicLibrary.open('libscreenrobin_rdp.so');
+  if (Platform.isWindows || Platform.isLinux) {
+    final path = File(Platform.resolvedExecutable).parent.uri
+        .resolve(
+          Platform.isWindows
+              ? 'screenrobin_rdp.dll'
+              : 'lib/libscreenrobin_rdp.so',
+        )
+        .toFilePath();
+    if (File(path).existsSync()) return DynamicLibrary.open(path);
+  }
+  return DynamicLibrary.process();
+}
+
+final _lib = _loadRdp();
+bool get rdpAvailable {
+  try {
+    return const [
+      'hs_open',
+      'hs_close',
+      'hs_error',
+      'hs_poll',
+      'hs_input',
+      'hs_paste',
+    ].every(_lib.providesSymbol);
+  } on ArgumentError {
+    return false;
+  }
+}
+
 typedef _Text = Pointer<Utf8>;
 typedef _Handle = Pointer<Void>;
 final _open = _lib

@@ -45,3 +45,20 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+// Compile only Flutter's selected architectures for a single-device debug run.
+val rdpTargets = mapOf("android-arm" to "armeabi-v7a", "android-arm64" to "arm64-v8a", "android-x64" to "x86_64")
+val rdpAbis = providers.gradleProperty("target-platform").orNull?.split(",")
+    ?.map { rdpTargets.getValue(it) } ?: rdpTargets.values.toList()
+val rdpRoot = rootProject.file("../native/rdp")
+val rdpJni = rootProject.file("../build/rdp/android/jni")
+val rdpNdk = androidComponents.sdkComponents.ndkDirectory
+val rdpBridge = tasks.register<Exec>("buildRdpBridge") {
+    inputs.files(fileTree(rdpRoot) { include("*.cmake", "client.c", "android.sh") })
+    inputs.property("ndkVersion", android.ndkVersion!!)
+    inputs.property("abis", rdpAbis)
+    outputs.files(rdpAbis.map { rdpJni.resolve("$it/libscreenrobin_rdp.so") })
+    commandLine("bash", rdpRoot.resolve("android.sh"), rdpNdk.get().asFile, *rdpAbis.toTypedArray())
+}
+android.sourceSets["main"].jniLibs.srcDir(rdpJni)
+tasks.named("preBuild").configure { dependsOn(rdpBridge) }

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['native/desktop/**', 'lib/**', 'pubspec.*', 'linux/**', 'windows/**', '.github/workflows/desktop.yml']
+    paths: ['native/rdp/**', 'native/desktop/**', 'lib/**', 'pubspec.*', 'linux/**', 'windows/**', '.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:
@@ -33,7 +33,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libxtst-dev libpipewire-0.3-dev libyuv-dev xvfb xauth
+          sudo apt-get install -y clang cmake libssl-dev zlib1g-dev ninja-build pkg-config libgtk-3-dev libsecret-1-dev libxtst-dev libpipewire-0.3-dev libyuv-dev xvfb xauth
+      - if: runner.os == 'Windows'
+        run: |
+          echo "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+          vcpkg install openssl:x64-windows-static-md
       - name: Check desktop input
         run: |
           cmake -S native/desktop -B build/native-check
@@ -52,8 +56,16 @@ jobs:
           channel: stable
       - run: flutter pub get
       - run: flutter build ${{ matrix.platform }} --release
+      - name: Check packaged FreeRDP bridge
+        shell: bash
+        run: |
+          lib=lib/libscreenrobin_rdp.so
+          if [[ "$RUNNER_OS" == Windows ]]; then lib=screenrobin_rdp.dll; fi
+          flutter test "--dart-define=RDP_TEST_LIBRARY=$GITHUB_WORKSPACE/${{ matrix.output }}/$lib" test/rdp_test.dart
       - if: runner.os == 'Linux'
         run: |
+          ldd -r ${{ matrix.output }}/lib/libscreenrobin_rdp.so > build/rdp-libs.txt
+          if grep -E 'not found|undefined symbol' build/rdp-libs.txt; then exit 1; fi
           test -f ${{ matrix.output }}/lib/libhs_wayland.so
           ldd -r ${{ matrix.output }}/lib/libhs_wayland.so > build/wayland-libs.txt
           if grep -E 'not found|undefined symbol' build/wayland-libs.txt; then exit 1; fi

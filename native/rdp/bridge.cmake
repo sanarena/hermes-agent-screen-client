@@ -1,0 +1,8 @@
+add_library(screenrobin_rdp SHARED "${SCREENROBIN_DIR}/client.c")
+target_compile_features(screenrobin_rdp PRIVATE c_std_11)
+target_link_libraries(screenrobin_rdp PRIVATE freerdp-client freerdp winpr OpenSSL::Crypto)
+if(MSVC)
+  target_compile_options(screenrobin_rdp PRIVATE /utf-8)
+else()
+  target_link_options(screenrobin_rdp PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,defs)
+endif()

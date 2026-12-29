@@ -12,6 +12,11 @@ import 'package:hermes_screens/session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  if (const String.fromEnvironment('RDP_TEST_LIBRARY').isNotEmpty) {
+    test('packaged RDP bridge exports every entry point', () {
+      expect(rdpAvailable, isTrue);
+    });
+  }
   test('RDP endpoints cannot be misrouted to VNC or carry secrets', () {
     expect(
       deviceAddress('work.example', DeviceKind.rdp).toString(),
