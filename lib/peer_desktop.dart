@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -5,7 +6,74 @@ import 'package:flutter/services.dart';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 
 import 'hermes.dart';
-import 'transfers.dart' show fileBridge;
+
+const fileBridge = MethodChannel('dev.hermesscreens/files');
+bool get stagedFiles => Platform.isAndroid || Platform.isIOS;
+bool get separateFolderPicker => pcDesktop || Platform.isAndroid;
+
+Future<String?> chooseSshKey() async {
+  if (Platform.isAndroid) {
+    final bytes = await fileBridge.invokeMethod<Uint8List>('pickKeyBytes');
+    return bytes == null ? null : utf8.decode(bytes);
+  }
+  String? path;
+  if (pcDesktop) {
+    path = (await FileSelectorPlatform.instance.openFile(
+      confirmButtonText: 'Import key',
+    ))?.path;
+  } else {
+    final paths = await fileBridge.invokeListMethod<String>('pickKey');
+    if (paths == null || paths.isEmpty) return null;
+    path = paths.single;
+  }
+  if (path == null) return null;
+  final file = File(path);
+  try {
+    if (await file.length() > 256 * 1024) {
+      throw const Problem('Choose a private key smaller than 256 KiB.');
+    }
+    return await file.readAsString();
+  } finally {
+    await discardImports([path]);
+  }
+}
+
+Future<List<String>?> chooseWorkspace({bool folder = false}) async {
+  if (!separateFolderPicker) return fileBridge.invokeListMethod<String>('pick');
+  if (!folder) return choosePeerFiles();
+  if (Platform.isAndroid) {
+    return fileBridge.invokeListMethod<String>('pickFolder');
+  }
+  final dir = await FileSelectorPlatform.instance.getDirectoryPathWithOptions(
+    const FileDialogOptions(confirmButtonText: 'Send folder'),
+  );
+  return dir == null ? null : [dir];
+}
+
+// Only pass copies from the picker, never paths supplied by drag and drop.
+Future<void> discardImports(List<String> paths) async {
+  if (!stagedFiles || paths.isEmpty) return;
+  if (Platform.isAndroid) {
+    await fileBridge.invokeMethod<void>('discard', paths.first);
+    return;
+  }
+  for (final path in paths) {
+    try {
+      await File(path).delete(recursive: true);
+    } on FileSystemException {
+      // The OS may already have reclaimed a temporary import.
+    }
+  }
+}
+
+Future<void> finishDownload(String path) async {
+  if (!pcDesktop) {
+    await fileBridge.invokeMethod<void>(
+      stagedFiles ? 'export' : 'reveal',
+      path,
+    );
+  }
+}
 
 const hostPlatform = MethodChannel('dev.hermesscreens/host');
 bool get pcDesktop => Platform.isWindows || Platform.isLinux;

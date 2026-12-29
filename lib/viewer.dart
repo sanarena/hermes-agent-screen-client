@@ -760,7 +760,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       if (copy) {
         final result = await session.transfer(null, rich: true);
         if (!mounted || !foreground || generation != gen) return;
-        if (result is Media && pcDesktop && session.rfb is PeerStream) {
+        if (result is Media && pcDesktop) {
           await writeDesktopImage(
             result.bytes,
             allowed: () => mounted && foreground && generation == gen,
@@ -787,14 +787,14 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         Uint8List? media;
         if (!androidScreen &&
             pcDesktop &&
-            session.rfb is PeerStream &&
+            (!widget.server.direct || widget.server.device?.peer == true) &&
             text == null) {
           media = await readDesktopImage();
         } else if ((!widget.server.direct ||
                 widget.server.device?.peer == true) &&
             text == null &&
             !androidScreen &&
-            (Platform.isMacOS || Platform.isIOS)) {
+            !pcDesktop) {
           try {
             media = await native.invokeMethod<Uint8List>('readMedia');
           } on MissingPluginException {
@@ -964,7 +964,10 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       final embeddedCursor =
           peer != null && !peer.androidHost && !peer.separateCursor;
       final nativeCursor = Platform.isMacOS && widget.onClose == null;
-      pad.paintMouse = peer?.separateCursor == true && !nativeCursor;
+      pad.paintMouse =
+          !nativeCursor &&
+          (peer?.separateCursor == true ||
+              (peer == null && pcDesktop && session.canSend && foreground));
       final hideMouse =
           zoomed ||
           session.canSend && (embeddedCursor || pad.paintMouse && foreground);
@@ -1375,7 +1378,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                                 valueListenable: image,
                                 builder: (_, img, child) =>
                                     img == null ||
-                                        (img.owner != s.rfb && s.device?.openclaw != true)
+                                        (img.owner != s.rfb &&
+                                            s.device?.openclaw != true)
                                     ? const SizedBox()
                                     : surface(img),
                               ),

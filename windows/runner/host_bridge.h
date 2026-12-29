@@ -3,6 +3,7 @@
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
 #include <wtsapi32.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -16,6 +17,30 @@ class HostBridge {
   HWND window_;
   DesktopInput<WindowsInput> input_;
   bool hosting_ = false;
+  bool paused_ = false;
+  NOTIFYICONDATAW attention_{};
+
+  void alert() {
+    FLASHWINFO flash{sizeof(FLASHWINFO), window_, FLASHW_TRAY, 3, 0};
+    FlashWindowEx(&flash);
+    if (!attention_.cbSize) {
+      attention_.cbSize = sizeof(attention_);
+      attention_.hWnd = window_;
+      attention_.uID = 46;
+      attention_.uFlags = NIF_ICON | NIF_TIP;
+      attention_.hIcon = LoadIconW(nullptr, IDI_INFORMATION);
+      wcscpy_s(attention_.szTip, L"ScreenRobin");
+      if (!Shell_NotifyIconW(NIM_ADD, &attention_)) {
+        attention_ = {};
+        return;
+      }
+    }
+    attention_.uFlags = NIF_INFO;
+    attention_.dwInfoFlags = NIIF_INFO;
+    wcscpy_s(attention_.szInfoTitle, L"ScreenRobin");
+    wcscpy_s(attention_.szInfo, L"An agent needs your attention.");
+    Shell_NotifyIconW(NIM_MODIFY, &attention_);
+  }
   flutter::MethodChannel<Value> channel_;
 
   static BOOL CALLBACK monitor(HMONITOR, HDC, LPRECT rect, LPARAM data) {
@@ -91,7 +116,16 @@ class HostBridge {
       const Value* args = call.arguments();
       bool ok = true;
       Value response;
-      if (op == "loginItem") {
+      if (op == "hostingAvailable") {
+        HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+        bool ready = desktop && !paused_;
+        if (desktop) CloseDesktop(desktop);
+        response = Value(ready);
+      } else if (op == "allowAlerts") {
+        response = Value(true);
+      } else if (op == "alert") {
+        alert();
+      } else if (op == "loginItem") {
         response = Value(login_item::currentUser(args ? std::get_if<bool>(args) : nullptr));
       } else if (op == "status") {
         hosting_ = args && std::holds_alternative<std::string>(*args);
@@ -125,16 +159,29 @@ class HostBridge {
   }
   ~HostBridge() {
     input_.disarm();
+    if (attention_.cbSize) Shell_NotifyIconW(NIM_DELETE, &attention_);
     WTSUnRegisterSessionNotification(window_);
     channel_.SetMethodCallHandler(nullptr);
   }
   void message(UINT msg, WPARAM w) {
-    if (!hosting_) return;
+    if (msg == WM_WTSSESSION_CHANGE && w == WTS_SESSION_UNLOCK) {
+      paused_ = false;
+      channel_.InvokeMethod("resumeHosting", nullptr);
+      return;
+    }
+    if (msg == WM_WTSSESSION_CHANGE && w == WTS_SESSION_LOCK) {
+      input_.disarm();
+      hosting_ = false;
+      paused_ = true;
+      channel_.InvokeMethod("pauseHosting", nullptr);
+      return;
+    }
+    if (!hosting_ && !paused_) return;
     if (msg == WM_DISPLAYCHANGE ||
         (msg == WM_POWERBROADCAST && w == PBT_APMSUSPEND) ||
         (msg == WM_WTSSESSION_CHANGE &&
-         (w == WTS_SESSION_LOCK || w == WTS_CONSOLE_DISCONNECT ||
-          w == WTS_REMOTE_DISCONNECT || w == WTS_SESSION_LOGOFF))) {
+         (w == WTS_CONSOLE_DISCONNECT || w == WTS_REMOTE_DISCONNECT ||
+          w == WTS_SESSION_LOGOFF))) {
       input_.disarm();
       hosting_ = false;
       channel_.InvokeMethod("stop", nullptr);

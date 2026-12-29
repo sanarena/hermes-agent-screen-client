@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 
 import 'hermes.dart';
 import 'peer_desktop.dart';
-import 'transfers.dart' show fileBridge;
 
 /// Inline data only. Never resolve a clipboard file URL for automatic sync.
 class ClipboardItem {
@@ -73,7 +72,7 @@ class ClipboardBoard {
       return null;
     }
     ClipboardItem? item;
-    if (media && !Platform.isAndroid) {
+    if (media) {
       final image = pcDesktop
           ? await readDesktopImage()
           : await _media.invokeMethod<Uint8List>('readInline');
@@ -115,7 +114,7 @@ class ClipboardBoard {
     } else if (pcDesktop) {
       if (!['png', 'jpg', 'gif', 'webp'].contains(item.kind)) return null;
       await writeDesktopImage(item.bytes, allowed: active);
-    } else if (Platform.isMacOS || Platform.isIOS) {
+    } else if (Platform.isMacOS || stagedFiles) {
       return _media.invokeMethod<int>('writeInline', {
         'count': revision,
         'viewer': viewer,

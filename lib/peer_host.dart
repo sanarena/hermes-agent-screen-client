@@ -123,7 +123,8 @@ class PeerHost extends ChangeNotifier {
   bool get allowControl => _control;
   bool _control = false;
   bool _native = false;
-  String? _source;
+  String? _source, _displayLabel;
+  String? get selectedDisplay => running ? _source : _plan?.source;
   String? _lastStatus;
   void _publishStatus() {
     if (!_native) return;
@@ -185,7 +186,15 @@ class PeerHost extends ChangeNotifier {
   void rememberHosting(bool enabled) {
     if (!running || _preferences == null) return;
     _savePlan(
-      enabled ? MacHostPlan(_control, remoteEnabled, permanently) : null,
+      enabled && _source != portalDisplay
+          ? MacHostPlan(
+              _control,
+              remoteEnabled,
+              permanently,
+              source: _source,
+              label: _displayLabel,
+            )
+          : null,
     );
     _update();
   }
@@ -196,12 +205,18 @@ class PeerHost extends ChangeNotifier {
   bool get waiting => _plan != null && !running;
 
   // Keep the library's channel alive during sleep to receive wake notifications.
-  void initializeMac(SharedPreferences preferences) {
+  String get _planKey => _useDisplay ? MacHostPlan.displayKey : MacHostPlan.key;
+  bool _useDisplay = false;
+  void initializeDesktop(SharedPreferences preferences, {bool? display}) {
+    _useDisplay = display ?? pcDesktop;
     _preferences = preferences;
-    _plan = MacHostPlan.read(preferences.getString(MacHostPlan.key));
+    _plan = MacHostPlan.read(
+      preferences.getString(_planKey),
+      display: _useDisplay,
+    );
     _native = true;
     hostPlatform.setMethodCallHandler(_nativeEvent);
-    unawaited(_resumeMac());
+    unawaited(_resumeDesktop());
   }
 
   void _savePlan(MacHostPlan? plan) {
@@ -209,8 +224,8 @@ class PeerHost extends ChangeNotifier {
     if (prefs == null) return;
     _plan = plan;
     final write = plan == null
-        ? prefs.remove(MacHostPlan.key)
-        : prefs.setString(MacHostPlan.key, plan.encode());
+        ? prefs.remove(_planKey)
+        : prefs.setString(_planKey, plan.encode());
     unawaited(
       write.catchError((_) => false).then((ok) {
         if (!ok && !_disposed && identical(_plan, plan)) {
@@ -221,15 +236,15 @@ class PeerHost extends ChangeNotifier {
     );
   }
 
-  void _retryMac(String reason) {
+  void _retryDesktop(String reason) {
     if (!waiting || _paused || _disposed) return;
     notice = reason;
     _retry?.cancel();
-    _retry = Timer(const Duration(seconds: 5), _resumeMac);
+    _retry = Timer(const Duration(seconds: 5), _resumeDesktop);
     _update();
   }
 
-  Future<void> _resumeMac() async {
+  Future<void> _resumeDesktop() async {
     final plan = _plan;
     final epoch = _epoch;
     bool current() =>
@@ -239,21 +254,33 @@ class PeerHost extends ChangeNotifier {
         epoch == _epoch &&
         identical(plan, _plan);
     if (plan == null || !current()) return;
-    if (busy) return _retryMac('Waiting to resume hosting…');
+    if (busy) return _retryDesktop('Waiting to resume hosting…');
     try {
+      if (_useDisplay && plan.source == portalDisplay) {
+        throw const Problem('Start hosting again to choose a display.');
+      }
       final ready = await hostPlatform.invokeMethod<bool>('hostingAvailable');
       if (!current()) return;
-      if (ready != true) return _retryMac('Waiting for this Mac to unlock.');
+      if (ready != true) {
+        return _retryDesktop('Waiting for this computer to unlock.');
+      }
       permanently = plan.permanent;
-      await start(control: plan.control, remote: plan.remote, restoring: true);
+      await start(
+        control: plan.control,
+        remote: plan.remote,
+        source: plan.source,
+        restoring: true,
+      );
     } on SocketException {
       if (identical(plan, _plan)) {
-        _retryMac('Waiting for the network or port $peerPort.');
+        _retryDesktop('Waiting for the network or port $peerPort.');
       }
     } catch (e) {
       if (!waiting || _disposed || _paused || !identical(plan, _plan)) return;
       notice = e is Problem
           ? e.message
+          : _useDisplay
+          ? 'Hosting paused. Check secure storage and desktop access.'
           : 'Hosting paused. Check Keychain and Screen Recording access.';
       _update();
     }
@@ -280,7 +307,7 @@ class PeerHost extends ChangeNotifier {
       _shutdown();
     } else if (call.method == 'resumeHosting') {
       _paused = false;
-      await _resumeMac();
+      await _resumeDesktop();
     } else if (call.method == 'stop') {
       stop();
       if (_source == portalDisplay) {
@@ -310,6 +337,11 @@ class PeerHost extends ChangeNotifier {
         if (!Platform.isAndroid) control = false;
       } else if (!Platform.isMacOS) {
         final displays = await hostDisplays();
+        if (restoring && _plan?.matches(displays) != true) {
+          throw const Problem(
+            'The saved display changed. Stop hosting and choose your display again.',
+          );
+        }
         if (source == null || !displays.containsKey(source)) {
           throw const Problem('Select an available display first.');
         }
@@ -342,6 +374,7 @@ class PeerHost extends ChangeNotifier {
           }
         }
         _source = source;
+        _displayLabel = displays[source];
       } else {
         final access = await hostPlatform.invokeMapMethod<String, bool>(
           restoring ? 'checkHostAccess' : 'authorize',

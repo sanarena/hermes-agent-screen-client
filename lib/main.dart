@@ -12,7 +12,7 @@ import 'peer_signal.dart';
 import 'relay.dart';
 import 'pairing_widgets.dart';
 import 'ssh_viewer.dart';
-import 'transfers.dart' show fileBridge;
+import 'peer_desktop.dart';
 import 'vnc_transport.dart';
 
 import 'package:flutter/material.dart';
@@ -205,14 +205,16 @@ class _HomeState extends State<Home> {
   late bool restore = lib.prefs.getBool('restoreOpen') ?? true;
   late bool alerts = lib.prefs.getBool('agentAlerts') ?? false;
   bool get native => widget.trackWindow || Platform.isIOS;
+  MethodChannel get notifications => native ? windows : hostPlatform;
   int releaseRevision = 0;
   final pending = <String>{};
   final alerted = <String>{};
   String? lastStars, requested;
   void saveTabs() {
-    if (!Platform.isIOS) return;
+    if (widget.trackWindow) return;
     lib.prefs.setStringList('openScreens', [
-      for (final t in tabs) '${t.server.key}/${t.profile}',
+      for (final t in tabs)
+        if (!t.server.direct) '${t.server.key}/${t.profile}',
     ]);
   }
 
@@ -233,7 +235,8 @@ class _HomeState extends State<Home> {
         }
         if (s.locked || !s.fresh) continue;
         final explicit = requested == id && s.stars.contains(n);
-        if (explicit || pending.contains(id) && s.running.contains(n)) {
+        if (explicit ||
+            !s.direct && pending.contains(id) && s.running.contains(n)) {
           if (explicit) requested = null;
           pending.remove(id);
           unawaited(open(s, n, watch: !explicit, restoring: !explicit));
@@ -248,7 +251,9 @@ class _HomeState extends State<Home> {
       for (final n in s.api.waiting) {
         if (!alerts || !alerted.add('${s.key}/$n')) continue;
         final msg = '${s.names[n] ?? n} · ${source(s)}';
-        if (native) unawaited(windows.invokeMethod<void>('alert', msg));
+        unawaited(
+          notifications.invokeMethod<void>('alert', msg).catchError((_) {}),
+        );
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('$msg needs your attention'),
@@ -343,8 +348,10 @@ class _HomeState extends State<Home> {
       if (key == 'alerts') {
         final ok =
             !alerts &&
-            native &&
-            await windows.invokeMethod<bool>('allowAlerts') == true;
+            await notifications
+                    .invokeMethod<bool>('allowAlerts')
+                    .catchError((_) => false) ==
+                true;
         if (!mounted) return;
         if (!ok && !alerts) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -362,18 +369,16 @@ class _HomeState extends State<Home> {
       const PopupMenuItem(value: 'pair', child: Text('Enter a code')),
       if (lib.servers.isNotEmpty)
         const PopupMenuItem(value: 'manage', child: Text('Edit connections')),
-      if (native)
-        CheckedPopupMenuItem(
-          value: 'restore',
-          checked: restore,
-          child: const Text('Reopen screens in Watch'),
-        ),
-      if (native)
-        CheckedPopupMenuItem(
-          value: 'alerts',
-          checked: alerts,
-          child: const Text('Agent attention alerts'),
-        ),
+      CheckedPopupMenuItem(
+        value: 'restore',
+        checked: restore,
+        child: const Text('Reopen screens in Watch'),
+      ),
+      CheckedPopupMenuItem(
+        value: 'alerts',
+        checked: alerts,
+        child: const Text('Agent attention alerts'),
+      ),
       if (canHostDesktop && activeShare == null)
         PopupMenuItem(value: 'host', child: Text(hostTitle)),
       if (Platform.isIOS && activeShare == null && !phoneSharing)
@@ -512,19 +517,20 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     if (phoneHost) hostService.addListener(updatePhoneSharing);
-    if (widget.trackWindow && Platform.isMacOS) {
-      hostService.initializeMac(lib.prefs);
+    if (widget.trackWindow || pcDesktop) {
+      hostService.initializeDesktop(lib.prefs);
     }
-    if (Platform.isIOS && restore) {
+    if (!widget.trackWindow && restore) {
       pending.addAll(lib.prefs.getStringList('openScreens') ?? []);
     }
     if (native) unawaited(watchVisibility());
     lib.addListener(monitor);
+    WidgetsBinding.instance.addPostFrameCallback((_) => monitor());
     trackPreviews();
     lib.addListener(trackPreviews);
     timer = Timer.periodic(const Duration(seconds: 25), (_) {
       if ((libraryVisible || alerts) &&
-          (Platform.isMacOS ||
+          (!phoneHost ||
               WidgetsBinding.instance.lifecycleState ==
                   AppLifecycleState.resumed) &&
           (!viewing || alerts)) {
@@ -2526,17 +2532,8 @@ class _LoginState extends State<Login> {
       error = null;
     });
     try {
-      final paths = await fileBridge.invokeListMethod<String>('pickKey');
-      if (paths == null || paths.isEmpty) return;
-      final file = File(paths.single);
-      try {
-        if (await file.length() > 256 * 1024) {
-          throw const Problem('Choose a private key smaller than 256 KiB.');
-        }
-        privateKey = await file.readAsString();
-      } finally {
-        if (Platform.isIOS) await file.delete();
-      }
+      final key = await chooseSshKey();
+      if (key != null) privateKey = key;
     } catch (_) {
       error = 'Unable to read this private key file.';
     } finally {
@@ -3213,11 +3210,7 @@ class _LoginState extends State<Login> {
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
-                        child: Text(
-                          Platform.isIOS || Platform.isMacOS
-                              ? 'SSH · Terminal & SFTP'
-                              : 'SSH · Terminal',
-                        ),
+                        child: Text('SSH · Terminal & SFTP'),
                       ),
                     ),
                     const DropdownMenuItem(
@@ -3504,7 +3497,7 @@ class _LoginState extends State<Login> {
                   const SizedBox(height: 16),
                 ],
                 if (!needsPin) ...[
-                  if (ssh && (Platform.isIOS || Platform.isMacOS)) ...[
+                  if (ssh) ...[
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Use SSH private key'),

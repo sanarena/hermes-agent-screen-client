@@ -63,7 +63,7 @@ void main() {
     'Pause and quit preserve preferences. Menu Stop cancels future restoration',
     () async {
       final prefs = await SharedPreferences.getInstance();
-      final host = _Host()..initializeMac(prefs);
+      final host = _Host()..initializeDesktop(prefs, display: false);
       await Future<void>.delayed(Duration.zero);
       expect(host.starts, [(true, false, true)]);
       expect(host.permanently, isFalse);
@@ -73,7 +73,7 @@ void main() {
       await event('resumeHosting');
       expect(host.starts, hasLength(2));
       host.dispose();
-      final again = _Host()..initializeMac(prefs);
+      final again = _Host()..initializeDesktop(prefs, display: false);
       addTearDown(again.dispose);
       await Future<void>.delayed(Duration.zero);
       expect(again.starts, hasLength(1));
@@ -86,7 +86,11 @@ void main() {
   test('Stop wins over a delayed availability check', () async {
     final ready = Completer<bool>();
     messenger.setMockMethodCallHandler(hostPlatform, (_) => ready.future);
-    final host = _Host()..initializeMac(await SharedPreferences.getInstance());
+    final host = _Host()
+      ..initializeDesktop(
+        await SharedPreferences.getInstance(),
+        display: false,
+      );
     addTearDown(host.dispose);
     host.stop();
     ready.complete(true);
@@ -98,7 +102,11 @@ void main() {
     t,
   ) async {
     messenger.setMockMethodCallHandler(hostPlatform, (_) async => false);
-    final host = _Host()..initializeMac(await SharedPreferences.getInstance());
+    final host = _Host()
+      ..initializeDesktop(
+        await SharedPreferences.getInstance(),
+        display: false,
+      );
     addTearDown(host.dispose);
     await t.pumpWidget(
       MaterialApp(home: Scaffold(body: HostingBar(host, () {}))),

@@ -76,7 +76,10 @@ class _HostPanelState extends State<HostPanel> {
   final _login = GlobalKey<DesktopLoginItemState>();
   String? error, source, hostname;
   Map<String, String> displays = {};
-  bool control = false, loading = true, remote = true, remember = true;
+  bool control = false,
+      loading = true,
+      remote = true,
+      remember = Platform.isMacOS;
   AppLifecycleListener? _life;
   bool _waitingForAccess = false;
   Future<void> _checkAccess() async {
@@ -160,6 +163,7 @@ class _HostPanelState extends State<HostPanel> {
   void initState() {
     super.initState();
     if (host.savedHost case final plan?) {
+      remember = true;
       control = plan.control;
       remote = plan.remote;
     }
@@ -183,6 +187,9 @@ class _HostPanelState extends State<HostPanel> {
       try {
         displays = await hostDisplays();
         if (displays.length == 1) source = displays.keys.single;
+        if (displays.containsKey(host.selectedDisplay)) {
+          source = host.selectedDisplay;
+        }
       } catch (_) {
         error = 'Cannot list displays. Check your screen sharing permissions.';
       }
@@ -194,7 +201,7 @@ class _HostPanelState extends State<HostPanel> {
     setState(() => error = null);
     try {
       await host.start(
-        remember: Platform.isMacOS && remember,
+        remember: !phoneHost && source != portalDisplay && remember,
         remote: remote,
         control: control,
         source: source,
@@ -491,12 +498,15 @@ class _HostPanelState extends State<HostPanel> {
             ],
             if (!phoneHost) ...[
               const Divider(height: 24),
-              if (Platform.isMacOS)
+              if (Platform.isMacOS ||
+                  (!loading && source != portalDisplay && displays.isNotEmpty))
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Resume hosting automatically'),
-                  subtitle: const Text(
-                    'Resume when the app reopens or this Mac unlocks. Stop hosting turns this off.',
+                  subtitle: Text(
+                    Platform.isMacOS
+                        ? 'Resume when the app reopens or this Mac unlocks. Stop hosting turns this off.'
+                        : 'Resume sharing this display when the app reopens or you unlock. Stop hosting turns this off.',
                   ),
                   value: host.running ? host.savedHost != null : remember,
                   onChanged: host.busy || host.waiting

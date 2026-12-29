@@ -10,7 +10,7 @@ extension _Options on _ViewerState {
       builder: (c) => AlertDialog(
         title: Text('Send to ${widget.server.label} · ${widget.name}?'),
         content: Text(
-          files.take(5).map((e) => e.split('/').last).join('\n') +
+          files.take(5).map((e) => localName(e)).join('\n') +
               (files.length > 5 ? '\n+ ${files.length - 5} more' : ''),
         ),
         actions: [
@@ -30,6 +30,7 @@ extension _Options on _ViewerState {
 
   Future<void> filesAction(String op, [List<String>? files]) async {
     if (!session.canSend || transferring) return;
+    List<String>? picked;
     transferring = true;
     try {
       if (session.rfb case PeerStream stream) {
@@ -49,13 +50,13 @@ extension _Options on _ViewerState {
         return;
       }
       String? destination;
-      if (op == 'send') {
-        files ??= await fileBridge.invokeListMethod<String>('pick');
+      if (op == 'send' || op == 'sendFolder') {
+        files ??= picked = await chooseWorkspace(folder: op == 'sendFolder');
         if (files == null || files.isEmpty) return;
       } else {
-        destination = Platform.isIOS
+        destination = stagedFiles
             ? Directory.systemTemp.path
-            : await fileBridge.invokeMethod<String>('destination');
+            : await peerDestination();
         if (destination == null) return;
       }
       if (!mounted) return;
@@ -74,6 +75,7 @@ extension _Options on _ViewerState {
       if (mounted) toast(explain(e));
     } finally {
       transferring = false;
+      if (picked != null) await discardImports(picked);
     }
   }
 
@@ -385,9 +387,7 @@ extension _Options on _ViewerState {
                     (v) => pad.scrollSpeed = v,
                   ),
                 ],
-                if (session.rfb is PeerStream &&
-                    phoneStream == null &&
-                    (Platform.isMacOS || Platform.isIOS || pcDesktop)) ...[
+                if (session.rfb is PeerStream && phoneStream == null) ...[
                   section(Icons.swap_vert_rounded, 'File transfer'),
                   for (final send in [true, false])
                     ListTile(
@@ -413,7 +413,7 @@ extension _Options on _ViewerState {
                     SwitchListTile(
                       title: const Text('Sync clipboard automatically'),
                       subtitle: Text(
-                        'Shares new ${session.rfb is PeerStream && !Platform.isAndroid ? "text and supported media" : "text"} with this device and other connected screens when you switch. This can include private data.',
+                        'Shares new ${session.rfb is PeerStream ? "text and supported media" : "text"} with this device and other connected screens when you switch. This can include private data.',
                       ),
                       value: mirror,
                       onChanged: (v) => change(() {
@@ -426,7 +426,11 @@ extension _Options on _ViewerState {
                 ],
                 if (!widget.server.direct) ...[
                   ListTile(
-                    title: const Text('Send files and folders'),
+                    title: Text(
+                      separateFolderPicker
+                          ? 'Send files'
+                          : 'Send files and folders',
+                    ),
                     subtitle: Text(
                       session.canSend
                           ? 'Up to 512 MiB · hidden files skipped'
@@ -436,6 +440,13 @@ extension _Options on _ViewerState {
                     leading: const Icon(Icons.upload_file),
                     onTap: () => Navigator.pop(c, 'send'),
                   ),
+                  if (separateFolderPicker)
+                    ListTile(
+                      title: const Text('Send folder'),
+                      leading: const Icon(Icons.drive_folder_upload_outlined),
+                      enabled: session.canSend,
+                      onTap: () => Navigator.pop(c, 'sendFolder'),
+                    ),
                   ListTile(
                     title: const Text('Open remote Outbox'),
                     subtitle: const Text(

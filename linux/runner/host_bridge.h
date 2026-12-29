@@ -53,7 +53,7 @@ class HostBridge {
               if (!g_variant_is_of_type(args, G_VARIANT_TYPE("(b)"))) return;
               gboolean active = FALSE;
               g_variant_get(args, "(b)", &active);
-              if (active) static_cast<HostBridge*>(data)->stop();
+              static_cast<HostBridge*>(data)->lockChanged(active != FALSE);
             },
             this, nullptr));
       }
@@ -123,9 +123,24 @@ class HostBridge {
   bool hosting_ = false;
   GDBusConnection* bus_ = nullptr;
   std::vector<guint> watches_;
+  bool paused_ = false;
+  void lockChanged(bool active) {
+    if (wayland_) {
+      if (active) stop();
+      return;
+    }
+    if (active == paused_) return;
+    paused_ = active;
+    if (active) {
+      shutdown();
+      hosting_ = false;
+    }
+    fl_method_channel_invoke_method(channel_, active ? "pauseHosting" : "resumeHosting",
+                                    nullptr, nullptr, nullptr, nullptr);
+  }
   void stop() {
     shutdown();
-    if (!hosting_) return;
+    if (!hosting_ && !paused_) return;
     hosting_ = false;
     fl_method_channel_invoke_method(channel_, "stop", nullptr, nullptr, nullptr,
                                     nullptr);
@@ -175,7 +190,22 @@ class HostBridge {
     g_autoptr(FlValue) result = nullptr;
     bool ok = true;
     auto& device = input_.device;
-    if (name == "loginItem") {
+    if (name == "hostingAvailable") {
+      result = fl_value_new_bool(!paused_ && !wayland_);
+    } else if (name == "allowAlerts") {
+      result = fl_value_new_bool(bus_ != nullptr);
+    } else if (name == "alert") {
+      if (bus_) {
+        g_dbus_connection_call(
+            bus_, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications", "Notify",
+            g_variant_new("(susssasa{sv}i)", "ScreenRobin", 0u, "",
+                          "ScreenRobin", "An agent needs your attention.",
+                          nullptr, nullptr, -1),
+            nullptr, G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, nullptr, nullptr);
+      }
+      result = fl_value_new_null();
+    } else if (name == "loginItem") {
       const bool change = args && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL;
       const bool enabled = change && fl_value_get_bool(args);
       result = fl_value_new_string(login_item::currentUser(change ? &enabled : nullptr));

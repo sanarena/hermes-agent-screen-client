@@ -5,12 +5,18 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'peer_desktop.dart';
+
 import 'hermes.dart';
 import 'session.dart';
 
-const fileBridge = MethodChannel('dev.hermesscreens/files');
+export 'peer_desktop.dart' show fileBridge;
+
 const chunkSize = 512 * 1024, batchMax = 512 * 1024 * 1024;
-bool validRelativeName(String name) {
+String localName(String path, {bool? windows}) =>
+    File(path).path.split((windows ?? Platform.isWindows) ? '\\' : '/').last;
+
+bool validRelativeName(String name, {bool? windows}) {
   final parts = name.split('/');
   return parts.length <= 32 &&
       utf8.encode(name).length <= 2048 &&
@@ -18,6 +24,12 @@ bool validRelativeName(String name) {
         (p) =>
             p.isNotEmpty &&
             !p.startsWith('.') &&
+            (!(windows ?? Platform.isWindows) ||
+                (!RegExp(r'[<>"|?*]|[. ]$').hasMatch(p) &&
+                    !RegExp(
+                      r'^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)',
+                      caseSensitive: false,
+                    ).hasMatch(p))) &&
             !RegExp(r'[\\:\x00-\x1f]').hasMatch(p) &&
             utf8.encode(p).length <= 255,
       );
@@ -82,7 +94,7 @@ class TransferBatch {
         add(relative, -1);
         local[relative.toLowerCase()] = path;
         await for (final child in Directory(path).list(followLinks: false)) {
-          final name = child.path.split('/').last;
+          final name = localName(child.path);
           if (!name.startsWith('.') && child is! Link) {
             await scan(child.path, '$relative/$name');
           }
@@ -99,7 +111,7 @@ class TransferBatch {
     try {
       if (upload) {
         for (final path in sources!) {
-          await scan(path, path.split('/').last);
+          await scan(path, localName(path));
         }
         await call('send', {'entries': manifest});
       } else {
@@ -167,7 +179,7 @@ class TransferBatch {
           '$destination/ScreenRobin ${DateTime.now().millisecondsSinceEpoch}',
         );
         partial = null;
-        if (Platform.isIOS) {
+        if (stagedFiles) {
           try {
             await fileBridge.invokeMethod('export', folder.path);
           } on PlatformException catch (e) {

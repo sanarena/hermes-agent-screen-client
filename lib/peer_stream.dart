@@ -16,7 +16,7 @@ import 'relay.dart';
 import 'peer_desktop.dart';
 import 'rfb.dart';
 import 'streaming.dart';
-import 'transfers.dart' show fileBridge, validRelativeName;
+import 'transfers.dart' show validRelativeName;
 
 enum AndroidNavigation { back, home, recent }
 
@@ -90,7 +90,7 @@ class PeerStream extends DesktopStream {
       item == null ? '/clipboard/read' : '/clipboard/write',
       token: _ticket,
       data: item?.bytes,
-      type: item?.kind ?? (Platform.isAndroid ? 'text' : null),
+      type: item?.kind,
       subscription: id,
     );
     final bytes = await bounded(response, maxMedia);
@@ -477,14 +477,10 @@ class PeerStream extends DesktopStream {
           await bounded(res, 1024);
         }
       } finally {
-        if (Platform.isIOS) {
-          for (final path in paths) {
-            await File(path).delete();
-          }
-        }
+        await discardImports(paths);
       }
     } else {
-      final temp = Platform.isIOS
+      final temp = stagedFiles
           ? await Directory.systemTemp.createTemp('receive-')
           : null;
       try {
@@ -499,12 +495,7 @@ class PeerStream extends DesktopStream {
         }
         final file = File('$folder/$name');
         await savePeerFile(file, res, res.contentLength, () => _enabled);
-        if (!pcDesktop) {
-          await fileBridge.invokeMethod(
-            Platform.isIOS ? 'export' : 'reveal',
-            file.path,
-          );
-        }
+        await finishDownload(file.path);
       } finally {
         await temp?.delete(recursive: true);
       }

@@ -15,7 +15,7 @@ import 'hermes.dart';
 import 'library.dart';
 import 'ssh.dart';
 import 'sftp.dart';
-import 'transfers.dart' show fileBridge;
+import 'peer_desktop.dart';
 
 class SshViewer extends StatefulWidget {
   final Server server;
@@ -195,7 +195,7 @@ class _SshViewerState extends State<SshViewer> {
         connecting = false;
         issue =
             'Shell unavailable. Check that the host allows terminal access.';
-        files = Platform.isIOS || Platform.isMacOS;
+        files = true;
         hasOpenedFiles = files;
       });
       widget.status('SFTP');
@@ -352,27 +352,24 @@ class _SshViewerState extends State<SshViewer> {
                     icon: const Icon(Icons.paste_rounded, size: 19),
                   ),
                 ],
-                if (Platform.isIOS || Platform.isMacOS)
-                  IconButton(
-                    tooltip: files ? 'Terminal' : 'SFTP files',
-                    onPressed: connection == null || connecting
-                        ? null
-                        : () {
-                            focus.unfocus();
-                            setState(() {
-                              files = !files;
-                              hasOpenedFiles = true;
-                              ctrl = alt = false;
-                            });
-                            if (!files && !mobile) focus.requestFocus();
-                          },
-                    icon: Icon(
-                      files
-                          ? Icons.terminal_rounded
-                          : Icons.folder_open_rounded,
-                      color: design.iris,
-                    ),
+                IconButton(
+                  tooltip: files ? 'Terminal' : 'SFTP files',
+                  onPressed: connection == null || connecting
+                      ? null
+                      : () {
+                          focus.unfocus();
+                          setState(() {
+                            files = !files;
+                            hasOpenedFiles = true;
+                            ctrl = alt = false;
+                          });
+                          if (!files && !mobile) focus.requestFocus();
+                        },
+                  icon: Icon(
+                    files ? Icons.terminal_rounded : Icons.folder_open_rounded,
+                    color: design.iris,
                   ),
+                ),
                 IconButton(
                   tooltip: 'Toggle switcher',
                   onPressed: widget.toggleSwitcher,
@@ -552,7 +549,7 @@ class _FilesState extends State<_Files> {
   }
 
   Future<void> upload() async {
-    final paths = await fileBridge.invokeListMethod<String>('pickFiles');
+    final paths = await choosePeerFiles();
     if (paths == null || paths.isEmpty) return;
     try {
       if (!mounted) return;
@@ -562,32 +559,22 @@ class _FilesState extends State<_Files> {
         await task.upload(File(file), path);
       }
     } finally {
-      if (Platform.isIOS) {
-        for (final name in paths) {
-          try {
-            await File(name).delete();
-          } catch (_) {}
-        }
-      }
+      await discardImports(paths);
       if (mounted) await load(path);
     }
     message = 'Upload complete.';
   }
 
   Future<void> download(String name) async {
-    final folder = Platform.isIOS
+    final folder = stagedFiles
         ? await Directory.systemTemp.createTemp('sftp-')
         : null;
     try {
-      final destination =
-          folder?.path ?? await fileBridge.invokeMethod<String>('destination');
+      final destination = folder?.path ?? await peerDestination();
       if (!mounted || destination == null) return;
       final file = await start().download(path, name, Directory(destination));
       if (!mounted) return;
-      await fileBridge.invokeMethod(
-        Platform.isIOS ? 'export' : 'reveal',
-        file.path,
-      );
+      await finishDownload(file.path);
     } finally {
       await folder?.delete(recursive: true);
     }

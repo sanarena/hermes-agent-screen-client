@@ -70,7 +70,7 @@ class DesktopLoginItemState extends State<DesktopLoginItem> {
           width: 380,
           child: Text(
             'ScreenRobin can open whenever you sign in. '
-            '${resumesHosting ? 'With automatic resume on, this Mac will also start hosting again.' : 'You’ll still choose when to start hosting.'}'
+            '${resumesHosting ? 'With automatic resume on, this computer will also start hosting again.' : 'You’ll still choose when to start hosting.'}'
             '\n\nYou can change this anytime in the hosting panel.',
           ),
         ),
