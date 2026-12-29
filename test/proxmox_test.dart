@@ -196,8 +196,12 @@ class Fixture {
   bool sent = false;
   void record(List<int> data) {
     frames.add(data);
-    if (data.length == 6 && data[0] == 5 && data[1] == 1 && !input.isCompleted)
+    if (data.length == 6 &&
+        data[0] == 5 &&
+        data[1] == 1 &&
+        !input.isCompleted) {
       input.complete();
+    }
   }
 }
 

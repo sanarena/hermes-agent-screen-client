@@ -35,6 +35,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        // WinPR needs a home directory even for a certificate-only probe.
+        // Android does not normally set HOME for app processes.
+        if (System.getenv("HOME").isNullOrEmpty()) {
+            android.system.Os.setenv("HOME", filesDir.absolutePath, true)
+        }
         super.configureFlutterEngine(flutterEngine)
         clipboard.addPrimaryClipChangedListener(changed)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/host")

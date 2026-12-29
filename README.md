@@ -2,7 +2,7 @@
 
 **Every screen within reach.**
 
-A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Keep computers, SSH terminals, Hermes Agent Screens, [OpenClaw](#connect-with-openclaw) and [Agent Zero](#connect-with-agent-zero) in one library. The library starts empty.
+A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Keep computers, SSH terminals, [Proxmox VE consoles](#connect-to-proxmox-ve), Hermes Agent Screens, [OpenClaw](#connect-with-openclaw) and [Agent Zero](#connect-with-agent-zero) in one library. The library starts empty.
 
 ### Upgrading from Hermes Screens
 
@@ -101,17 +101,30 @@ SSH protects the connection up to the gateway. If a classic VNC server is on ano
 
 ## Connect by RDP
 
-On Mac, iPhone or iPad, choose **Add server → RDP · Windows / xrdp**. Enter the computer’s IP address or hostname. The port defaults to 3389. For a different port, enter `desktop.example.com:3390`. Use a private LAN or VPN.
+On Windows, Linux, macOS, Android, iPhone or iPad, choose **Add server → RDP · Windows / xrdp**. Enter the computer’s IP address or hostname. The port defaults to 3389. For a different port, enter `desktop.example.com:3390`. Use a private LAN or VPN.
 
 1. Enable Remote Desktop on the Windows host, or configure [xrdp](https://github.com/neutrinolabs/xrdp) with TLS on Linux. Use an account allowed to sign in remotely.
 2. Select **Continue**. Compare the displayed SHA-256 certificate fingerprint with the one supplied by the administrator through a trusted channel. Cancel if you cannot verify it.
-3. Enter your username, `DOMAIN\user` or `user@domain` and your account password. **Remember password** is optional and uses Keychain. Select **Save & connect**. The app checks the pinned certificate on every connection. If it changes, verify the replacement before removing and adding the server again.
+3. Enter your username, `DOMAIN\user` or `user@domain` and your account password. **Remember password** is optional and uses the device’s secure storage. Select **Save & connect**. The app checks the pinned certificate on every connection. If it changes, verify the replacement before removing and adding the server again.
 
 ScreenRobin chooses the sign-in method automatically. It normally negotiates Network Level Authentication (NLA). For `AzureAD\user` accounts and saved TLS profiles it first offers certificate-verified TLS, then negotiates NLA if required. If Windows rejects the login, the app can open the remote sign-in screen without sending the password again. To start at that screen on a compatible PC, leave both fields blank.
 
 The [FreeRDP](https://github.com/FreeRDP/FreeRDP) client connects directly inside the viewer. It supports TLS, password-based NLA, the app’s keyboard and touchpad, open-screen switching, and Unicode text clipboard when the host permits it. The initial desktop request is 1600 × 1000. Remote Desktop can start a separate desktop or lock the physical console according to the host configuration. Watch mode suppresses local input but still starts an RDP login.
 
-This first RDP integration covers macOS and physical iOS devices. It excludes RD Gateway, Microsoft Entra web sign-in, smart cards, audio, drives and file or image redirection. Windows, Linux and Android clients still offer Hermes and VNC.
+The supported RDP features are the same across platforms. RD Gateway, Microsoft Entra web sign-in, smart cards, audio, drive mapping, file transfer and image redirection are outside this client’s RDP feature set. Use a physical device for iOS RDP sessions.
+
+## Connect to Proxmox VE
+
+Use the VM console to see firmware, operating system setup and the login screen, even without a guest network connection. ScreenRobin uses the [Proxmox VE API](https://pve.proxmox.com/wiki/Proxmox_VE_API) and its [QEMU console proxy](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm). You don't need a VNC or RDP service in the guest.
+
+1. Choose **Add server → Proxmox VE · VM consoles**. Enter a node hostname or IP (default port 8006), an address like `pve.example.com:8006`, or a full HTTPS origin. A reverse proxy must pass binary WebSocket upgrades.
+2. Select **Continue**. Compare the SHA-256 fingerprint with the node certificate through a trusted channel before entering credentials. If the certificate changes, verify the new one before adding the server again.
+3. Enter `user@realm` and a password, or `user@realm!token-name` and the API token secret. For accounts with two-factor authentication, use a scoped API token. Grant `VM.Audit` for discovery and `VM.Console` for access on the intended guests. Check the user and token permissions when using privilege separation.
+4. Choose **Find VMs** and search by VM name, node or ID. Select one or more running VMs. **Save & connect** opens the first selection and adds separate cards for the others. **Remember credentials** saves the password or token in secure storage. Login tickets and console passwords are temporary.
+
+Each card looks up the current node by VM ID on every connection. A migrated VM must still be reachable through the saved cluster endpoint. Remove obsolete cards before reusing a VM ID. Watch disables local input. A guest console is shared with other viewers and any keyboard input affects the guest directly.
+
+Stopped guests are listed for reference. Start them in Proxmox VE. This integration is for QEMU VM consoles. LXC containers, templates, host shells, SPICE and VM power controls are excluded.
 
 ## Connect by VNC
 
@@ -373,6 +386,10 @@ For previews, copy `plugin/screen-previews` to `~/.hermes/plugins/screen-preview
 ## Build and verification
 
 Use Flutter 3.47.6 or a compatible newer version. Build Windows on Windows with Visual Studio Desktop development with C++. For Linux, install the Flutter desktop build dependencies, GTK 3, libsecret, X11, XTEST, PipeWire and libyuv development packages. On Ubuntu install `libgtk-3-dev libsecret-1-dev libxtst-dev libpipewire-0.3-dev libyuv-dev`. The desktop workflow builds Windows x64, Linux x64 and Linux ARM64 archives and checks that each client launches. Android requires the Android SDK and Java. The Android Gradle project uses local debug signing for test APKs. Configure your own signing key before distribution.
+
+The Windows and Linux builds use CMake 3.20 or newer to download and verify FreeRDP and build the native bridge automatically. On Ubuntu add `libssl-dev libicu-dev zlib1g-dev`. On Windows set `VCPKG_ROOT` to the vcpkg directory and run `vcpkg install openssl:x64-windows-static-md` before building. Use the x64 Visual Studio toolchain.
+
+Build Android on macOS or Linux with Bash, CMake 3.20+, Perl, Make, curl, shasum and the Flutter-selected Android NDK installed. Gradle builds OpenSSL and FreeRDP for the requested ABIs (ARM64, ARMv7 and x86_64 by default) under `build/rdp/android`. Allow extra time for the first build.
 
 On Apple platforms use Xcode, CocoaPods and a development team able to sign for the destination device. Building the optional iPhone broadcast host requires the iOS 27 SDK and Swift 6.4 or newer. Choose your signing team and a unique bundle identifier for your iOS target in Xcode. You can set `DEVELOPMENT_TEAM` in the ignored `ios/Flutter/LocalSigning.xcconfig`. The clients load servers only from on-device preferences.
 

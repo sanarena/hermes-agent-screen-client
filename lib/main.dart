@@ -2148,7 +2148,9 @@ class _HomeState extends State<Home> {
                 : kind == DeviceKind.rdp
                 ? 'RDP'
                 : kind == DeviceKind.proxmox
-                ? 'Proxmox VE · VM ${s.url.pathSegments.single}'
+                ? (s.url.path.isEmpty
+                      ? kind.label
+                      : 'Proxmox VE · VM ${s.url.pathSegments.single}')
                 : s.device!.agentDesktop
                 ? kind.label
                 : kind.viewOnly

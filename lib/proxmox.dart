@@ -209,6 +209,11 @@ class Proxmox {
   }
 
   Future<(WebSocket, String)> _connect() async {
+    if (device.address.pathSegments.length != 1) {
+      throw const Problem(
+        'Add a Proxmox VE connection and select a virtual machine.',
+      );
+    }
     final id = int.tryParse(device.address.pathSegments.single);
     final vm = (await _machines()).where((vm) => vm.id == id).firstOrNull;
     if (vm == null) {
