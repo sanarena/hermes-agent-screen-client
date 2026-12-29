@@ -15,6 +15,10 @@ enum DeviceKind {
     'SSH',
     'Open a terminal and transfer files using SFTP. Verify the host key fingerprint with the administrator before signing in.',
   ),
+  proxmox(
+    'Proxmox VE',
+    'Connect over HTTPS to a Proxmox VE node. Use an account or API token with VM.Audit and VM.Console on the virtual machines you want to open. No software is needed inside the VM.',
+  ),
   rdp(
     'Remote Desktop',
     'Enable Remote Desktop on Windows or use xrdp on Linux. Connect over a trusted LAN or VPN. TLS is required.',
@@ -57,6 +61,8 @@ enum DeviceKind {
       ? 18789
       : this == ssh || this == agentZero
       ? 22
+      : this == proxmox
+      ? 8006
       : this == rdp
       ? 3389
       : viewOnly
@@ -69,6 +75,31 @@ bool isLoopbackHost(String host) =>
 
 Uri deviceAddress(String input, DeviceKind kind) {
   final text = input.trim();
+  if (kind == DeviceKind.proxmox) {
+    final u = Uri.tryParse(text.contains('://') ? text : 'proxmox://$text');
+    if (u == null ||
+        !{'proxmox', 'https'}.contains(u.scheme) ||
+        u.host.isEmpty ||
+        u.host.contains('%') ||
+        u.userInfo.isNotEmpty ||
+        u.hasQuery ||
+        u.hasFragment ||
+        (!['', '/'].contains(u.path) &&
+            !(u.scheme == 'proxmox' &&
+                RegExp(r'^/[1-9]\d{2,8}$').hasMatch(u.path))) ||
+        RegExp(r':0*/?$').hasMatch(text) ||
+        (u.hasPort && (u.port < 1 || u.port > 65535))) {
+      throw const Problem(
+        'Enter the Proxmox host and HTTPS port without credentials or a web interface path.',
+      );
+    }
+    return Uri(
+      scheme: 'proxmox',
+      host: u.host,
+      port: u.hasPort || u.scheme == 'https' ? u.port : kind.port,
+      path: u.path == '/' ? '' : u.path,
+    );
+  }
   if (kind == DeviceKind.openclaw) {
     final explicit = text.contains('://');
     final u = Uri.tryParse(explicit ? text : 'openclaw://$text');

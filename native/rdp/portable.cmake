@@ -34,12 +34,14 @@ foreach(feature CLIENT SERVER SAMPLE FFMPEG SWSCALE X11 WAYLAND MANPAGES CUPS PC
 endforeach()
 list(APPEND opts -DCHANNEL_URBDRC=OFF)
 if(ABI)
-  list(APPEND opts "-DCMAKE_TOOLCHAIN_FILE=$ENV{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake"
+  # Dart loads this library with dlopen. WinPR's JNI converter requires
+  # JNI_OnLoad, so use its native Unicode converter on worker isolates.
+  list(APPEND opts -DWITH_UNICODE_BUILTIN=ON "-DCMAKE_TOOLCHAIN_FILE=$ENV{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake"
     "-DANDROID_ABI=${ABI}" -DANDROID_PLATFORM=android-24 -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
     "-DOPENSSL_SSL_LIBRARY=${OUT}/ssl/lib/libssl.a" "-DOPENSSL_CRYPTO_LIBRARY=${OUT}/ssl/lib/libcrypto.a"
     "-DOPENSSL_INCLUDE_DIR=${OUT}/ssl/include" -DOPENSSL_USE_STATIC_LIBS=ON)
 elseif(WIN32)
-  list(APPEND opts -A x64 -DOPENSSL_USE_STATIC_LIBS=ON
+  list(APPEND opts -A x64 -DOPENSSL_USE_STATIC_LIBS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
     "-DCMAKE_TOOLCHAIN_FILE=$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
     -DVCPKG_TARGET_TRIPLET=x64-windows-static-md)
 endif()

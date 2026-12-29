@@ -19,22 +19,31 @@ String checkedPin(X509Certificate? cert) {
   return fingerprint(cert);
 }
 
+HttpClient pinnedDesktopClient(Uri uri, String pin) {
+  return HttpClient(context: SecurityContext(withTrustedRoots: false))
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = _timeout
+    ..badCertificateCallback = (cert, host, port) =>
+        host == uri.host &&
+        port == uri.port &&
+        DateTime.now().isAfter(cert.startValidity) &&
+        DateTime.now().isBefore(cert.endValidity) &&
+        fingerprint(cert) == pin;
+}
+
 // Upgrade the exact pinned endpoint without following redirects or using
 // ambient proxy settings. Binary websockify carries a normal RFB stream.
 Future<WebSocket> desktopSocket(
   Uri uri,
   String pin, {
   bool binary = true,
+  Map<String, String> headers = const {},
 }) async {
   final secure = uri.scheme == 'wss';
   if (secure ? pin.isEmpty : uri.scheme != 'ws' || !isLoopbackHost(uri.host)) {
     throw const Problem('Use TLS or a loopback connection.');
   }
-  final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
-    ..findProxy = ((_) => 'DIRECT')
-    ..connectionTimeout = _timeout
-    ..badCertificateCallback = (cert, host, port) =>
-        host == uri.host && port == uri.port && fingerprint(cert) == pin;
+  final client = pinnedDesktopClient(uri, pin);
   Future<WebSocket> upgrade() async {
     final random = Random.secure();
     final key = base64.encode(List.generate(16, (_) => random.nextInt(256)));
@@ -42,6 +51,7 @@ Future<WebSocket> desktopSocket(
       uri.replace(scheme: secure ? 'https' : 'http', port: uri.port),
     );
     request.followRedirects = false;
+    headers.forEach(request.headers.set);
     request.headers
       ..set('Connection', 'Upgrade')
       ..set('Upgrade', 'websocket')

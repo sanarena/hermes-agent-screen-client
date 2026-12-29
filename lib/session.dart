@@ -448,7 +448,9 @@ class Session {
     unawaited(
       stream
           .run(
-            password: device?.agentDesktop == true
+            password:
+                device?.agentDesktop == true ||
+                    device?.kind == DeviceKind.proxmox
                 ? _directSocket?.observerPassword
                 : device?.password,
           )

@@ -24,6 +24,7 @@ class Server extends ChangeNotifier {
       : device!.username;
   static bool supportsAccounts(Uri url) => const {
     'rdp',
+    'proxmox',
     'ssh',
     'vencrypt',
     'https',
@@ -243,6 +244,7 @@ class Server extends ChangeNotifier {
     if (device?.kind == DeviceKind.rdp ||
         ssh ||
         device?.agentDesktop == true ||
+        device?.kind == DeviceKind.proxmox ||
         url.scheme == 'vencrypt')
       'username': device!.username,
     if (device?.kind == DeviceKind.rdp) ...{'rdpSignIn': device!.signIn.name},

@@ -4,6 +4,8 @@ import 'dart:convert';
 
 import 'ssh.dart';
 import 'openclaw.dart';
+import 'proxmox.dart';
+import 'proxmox_picker.dart';
 import 'host_panel.dart';
 import 'peer_host.dart';
 import 'peer_signal.dart';
@@ -2082,7 +2084,7 @@ class _HomeState extends State<Home> {
           value: 'remember',
           checked: s.remembersPassword,
           child: Text(
-            s.device?.usesSshLogin == true
+            s.device?.usesSshLogin == true || kind == DeviceKind.proxmox
                 ? 'Remember credentials'
                 : kind == DeviceKind.rdp
                 ? 'Remember password'
@@ -2145,6 +2147,8 @@ class _HomeState extends State<Home> {
                 ? 'WebRTC'
                 : kind == DeviceKind.rdp
                 ? 'RDP'
+                : kind == DeviceKind.proxmox
+                ? 'Proxmox VE · VM ${s.url.pathSegments.single}'
                 : s.device!.agentDesktop
                 ? kind.label
                 : kind.viewOnly
@@ -2240,6 +2244,8 @@ class _HomeState extends State<Home> {
                                         children: [
                                           Icon(
                                             switch (kind) {
+                                              DeviceKind.proxmox =>
+                                                Icons.dns_outlined,
                                               DeviceKind.openclaw ||
                                               DeviceKind.agentZero =>
                                                 Icons.smart_toy_outlined,
@@ -2481,6 +2487,7 @@ class _LoginState extends State<Login> {
       user = TextEditingController(text: 'admin'),
       password = TextEditingController();
   String? pin, error;
+  bool get proxmox => kind == DeviceKind.proxmox;
   bool get rdp => kind == DeviceKind.rdp;
   bool get agentZero => kind == DeviceKind.agentZero;
   bool get claw => kind == DeviceKind.openclaw;
@@ -2496,14 +2503,20 @@ class _LoginState extends State<Login> {
   }
 
   bool get peer => kind == DeviceKind.rtc;
-  bool get vnc => kind != null && !rdp && !ssh && !peer && !claw;
+  bool get vnc => kind != null && !rdp && !ssh && !peer && !claw && !proxmox;
   late String transport = vnc ? widget.server?.url.scheme ?? 'vnc' : 'vnc';
   late String? via = widget.server?.device?.via;
   late bool keyAuth = widget.server?.device?.keyAuth ?? false;
   String? privateKey;
   bool get ve => vnc && transport == 'vencrypt';
   bool get pinTransport =>
-      peer || ssh || rdp || clawTls || ve || (vnc && transport == 'wss');
+      peer ||
+      ssh ||
+      rdp ||
+      proxmox ||
+      clawTls ||
+      ve ||
+      (vnc && transport == 'wss');
   bool get editing => widget.editing;
   Future<void> pickKey() async {
     setState(() {
@@ -2571,6 +2584,13 @@ class _LoginState extends State<Login> {
       vnc && !input.contains('://') ? '$transport://$input' : input,
       kind!,
     );
+    if (proxmox) {
+      final old = widget.server?.url;
+      if (url.path.isNotEmpty && url != old) {
+        throw const Problem('Enter the Proxmox address, then choose a VM.');
+      }
+      if (old != null && url.authority == old.authority) return old;
+    }
     if (vnc && url.scheme != transport) {
       throw const Problem(
         'Select the matching VNC transport for this address.',
@@ -2584,7 +2604,7 @@ class _LoginState extends State<Login> {
       (widget.server == null || moved) &&
       pin == null;
   bool get sameAccount =>
-      !(rdp || ssh || ve) ||
+      !(rdp || ssh || ve || proxmox) ||
       (user.text.trim() == widget.server?.device?.username &&
           keyAuth == widget.server?.device?.keyAuth);
   bool get hasPassword =>
@@ -2607,7 +2627,7 @@ class _LoginState extends State<Login> {
           ? '${old.url.authority}:443'
           : old.url.authority;
       name.text = old.label;
-      if (rdp || ssh || ve) {
+      if (rdp || ssh || ve || proxmox) {
         user.text = old.device!.interactive ? '' : old.device!.username;
       } else if (!old.direct && old.hermesUsername.isNotEmpty) {
         user.text = old.hermesUsername;
@@ -2764,6 +2784,90 @@ class _LoginState extends State<Login> {
     if (mounted) Navigator.pop(context, card);
   }
 
+  Future<void> submitProxmox(Uri url) async {
+    final old = widget.server;
+    final username = user.text.trim();
+    final existing = moved ? null : old;
+    if (widget.active && (moved || username != initialUser)) {
+      throw const Problem(
+        'Disconnect before changing this VM’s address or account.',
+      );
+    }
+    if (existing != null &&
+        widget.lib.alreadySaved(url, null, username, except: old)) {
+      throw const Problem('This VM is already saved for that account.');
+    }
+    final fingerprint = existing?.pin ?? pin!;
+    final secret = password.text.isEmpty && hasPassword
+        ? existing!.device!.password!
+        : password.text;
+    final label = name.text.trim();
+    if (existing != null &&
+        editing &&
+        sameAccount &&
+        secret.isEmpty &&
+        !remember) {
+      existing.rename(label.isEmpty ? existing.label : label);
+      if (mounted) Navigator.pop(context, existing);
+      return;
+    }
+    DirectDevice profile(Uri address) => DirectDevice(
+      DeviceKind.proxmox,
+      address,
+      fingerprint: fingerprint,
+      username: username,
+      password: secret,
+    );
+    final machines = await Proxmox.discover(profile(url));
+    if (!mounted || old?.removed == true) return;
+    if (machines.isEmpty) {
+      throw const Problem(
+        'No QEMU virtual machines are visible. Check VM.Audit permissions. Containers and templates are excluded.',
+      );
+    }
+    if (existing != null) {
+      if (!machines.any((vm) => vm.address(url) == url)) {
+        throw const Problem('This VM is no longer visible to that account.');
+      }
+      await existing.unlockDevice(
+        secret,
+        remember: remember,
+        account: username,
+      );
+      existing.rename(label.isEmpty ? existing.label : label);
+      if (mounted) Navigator.pop(context, existing);
+      return;
+    }
+    final selected = await showDialog<List<ProxmoxVm>>(
+      context: context,
+      builder: (_) => ProxmoxPicker(machines, {
+        for (final vm in machines)
+          if (widget.lib.alreadySaved(vm.address(url), null, username)) vm.id,
+      }, single: editing),
+    );
+    if (!mounted || selected == null || old?.removed == true) return;
+    Server? first;
+    for (final vm in selected) {
+      final target = vm.address(url);
+      final title = label.isEmpty
+          ? vm.name
+          : selected.length == 1
+          ? label
+          : '$label · ${vm.name}';
+      final card = Server(
+        title,
+        target,
+        fingerprint,
+        widget.lib.cache,
+        device: profile(target),
+      );
+      await card.unlockDevice(secret, remember: remember);
+      widget.lib.install(card, replacing: old);
+      first ??= card;
+    }
+    if (mounted) Navigator.pop(context, first);
+  }
+
   Future<void> submit() async {
     if (busy) return;
     setState(() {
@@ -2779,12 +2883,16 @@ class _LoginState extends State<Login> {
           'Change the SSH gateway on dependent desktops first.',
         );
       }
-      if (claw) {
+      if (claw || proxmox) {
         if (needsPin) {
           pin = await probe(url);
           return;
         }
-        await submitClaw(url);
+        if (proxmox) {
+          await submitProxmox(url);
+        } else {
+          await submitClaw(url);
+        }
         return;
       }
       final label = name.text.trim().isEmpty ? url.host : name.text.trim();
@@ -3010,7 +3118,9 @@ class _LoginState extends State<Login> {
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   style: Theme.of(context).textTheme.bodyMedium,
-                  initialValue: claw
+                  initialValue: proxmox
+                      ? 'proxmox'
+                      : claw
                       ? 'openclaw'
                       : agentZero
                       ? 'agentZero'
@@ -3031,7 +3141,9 @@ class _LoginState extends State<Login> {
                             MediaQuery.textScalerOf(context).scale(16) > 18
                         ? null
                         : Icon(
-                            claw || agentZero
+                            proxmox
+                                ? Icons.dns_outlined
+                                : claw || agentZero
                                 ? Icons.smart_toy_outlined
                                 : peer
                                 ? Icons.screen_share_outlined
@@ -3078,6 +3190,13 @@ class _LoginState extends State<Login> {
                         child: Text('ScreenRobin · WebRTC'),
                       ),
                     ),
+                    const DropdownMenuItem(
+                      value: 'proxmox',
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('Proxmox VE · VM consoles'),
+                      ),
+                    ),
                     if (rdpAvailable)
                       const DropdownMenuItem(
                         value: 'rdp',
@@ -3115,6 +3234,7 @@ class _LoginState extends State<Login> {
                             'openclaw' => DeviceKind.openclaw,
                             'agentZero' => DeviceKind.agentZero,
                             'rtc' => DeviceKind.rtc,
+                            'proxmox' => DeviceKind.proxmox,
                             'rdp' => DeviceKind.rdp,
                             'vnc' => DeviceKind.mac,
                             'ssh' => DeviceKind.ssh,
@@ -3141,7 +3261,8 @@ class _LoginState extends State<Login> {
                     ),
                     items: [
                       for (final k in DeviceKind.values)
-                        if (k != DeviceKind.openclaw &&
+                        if (k != DeviceKind.proxmox &&
+                            k != DeviceKind.openclaw &&
                             k != DeviceKind.agentZero &&
                             k != DeviceKind.rdp &&
                             k != DeviceKind.ssh &&
@@ -3291,6 +3412,8 @@ class _LoginState extends State<Login> {
                         ? 'Hermes IP or host'
                         : claw
                         ? 'OpenClaw Gateway'
+                        : proxmox
+                        ? 'Proxmox VE host'
                         : agentZero
                         ? 'Docker host SSH address'
                         : vnc && transport == 'wss'
@@ -3353,7 +3476,7 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if ((rdp || ssh || ve) && !needsPin) ...[
+                if ((rdp || ssh || ve || proxmox) && !needsPin) ...[
                   TextField(
                     controller: user,
                     enabled: !busy,
@@ -3362,10 +3485,16 @@ class _LoginState extends State<Login> {
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: ve
+                      labelText: proxmox
+                          ? 'User or API token ID'
+                          : ve
                           ? 'Username for X509Plain (optional)'
                           : 'Username',
-                      hintText: rdp ? r'DOMAIN\user or user@domain' : null,
+                      hintText: proxmox
+                          ? 'user@realm or user@realm!token'
+                          : rdp
+                          ? r'DOMAIN\user or user@domain'
+                          : null,
                       helperText: ve ? 'Leave blank for X509Vnc.' : null,
                     ),
                     textInputAction: TextInputAction.next,
@@ -3414,7 +3543,11 @@ class _LoginState extends State<Login> {
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: claw
+                      labelText: proxmox
+                          ? (user.text.contains('!')
+                                ? 'API token secret'
+                                : 'Password')
+                          : claw
                           ? 'Gateway token'
                           : peer
                           ? "Pairing code"
@@ -3427,7 +3560,11 @@ class _LoginState extends State<Login> {
                           : 'VNC password',
                       suffixIcon: visibilityButton(),
                       helperMaxLines: 3,
-                      helperText: claw
+                      helperText: proxmox
+                          ? (hasPassword
+                                ? 'Leave blank to keep these credentials.'
+                                : 'For two-factor accounts, use a scoped API token.')
+                          : claw
                           ? (hasPassword
                                 ? 'Leave blank to keep this pairing.'
                                 : pairedGateway != null
@@ -3458,6 +3595,8 @@ class _LoginState extends State<Login> {
                       title: Text(
                         ssh && keyAuth
                             ? 'Remember key and passphrase'
+                            : proxmox
+                            ? 'Remember credentials'
                             : ssh || rdp || ve
                             ? 'Remember password'
                             : kind == DeviceKind.rtc || claw
@@ -3552,6 +3691,8 @@ class _LoginState extends State<Login> {
           child: Text(
             busy
                 ? 'Connecting…'
+                : proxmox && !needsPin && (widget.server == null || moved)
+                ? 'Find VMs'
                 : claw && !editing && !needsPin
                 ? 'Find desktops'
                 : editing

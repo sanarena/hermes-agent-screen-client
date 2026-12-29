@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'agent_zero_control.dart';
 import 'desktop_socket.dart';
 import 'openclaw.dart';
+import 'proxmox.dart';
 import 'direct.dart';
 import 'ssh.dart';
 import 'hermes.dart';
@@ -239,8 +240,10 @@ class VncConnection {
         throw const Problem('The SSH gateway could not reach the VNC desktop.');
       }
     }
-    if (uri.scheme == 'wss') {
-      final ws = await desktopSocket(uri, device.fingerprint);
+    if (uri.scheme == 'wss' || device.kind == DeviceKind.proxmox) {
+      final (ws, password) = device.kind == DeviceKind.proxmox
+          ? await Proxmox.console(device)
+          : (await desktopSocket(uri, device.fingerprint), null);
       unawaited(ws.done.catchError((_) {}));
       return VncConnection._(
         ws.map((data) {
@@ -253,6 +256,7 @@ class VncConnection {
         () {
           ws.close();
         },
+        observerPassword: password,
       );
     }
     final Socket socket;
