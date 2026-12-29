@@ -473,7 +473,7 @@ packages:
     source: hosted
     version: "2.3.1"
   pinenacl:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: pinenacl
       sha256: "75c313c8887b91e993e055740c865a25486db38e701aef9887a752a1ea2a19af"

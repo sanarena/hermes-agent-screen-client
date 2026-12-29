@@ -71,7 +71,7 @@ abstract class DesktopStream {
   void typeKeys(Iterable<int> keys);
 }
 
-// RFB 3.8 inside Hermes' authenticated, single-use display socket.
+// RFB 3.8 inside an authenticated agent stream or direct VNC transport.
 // The TCP byte stream can be split anywhere across WebSocket frames.
 class Rfb extends DesktopStream {
   final StreamIterator<dynamic> _stream;
@@ -465,14 +465,14 @@ class Rfb extends DesktopStream {
         ),
       };
       send(ascii.encode('RFB 003.00$version\n'));
-      // Only the authenticated Hermes WebSocket uses the None security type.
+      // Only already-authenticated agent transports omit a VNC password.
       final required = password == null ? 1 : 2;
       final types = version == 3
           ? [(await _data(4)).getUint32(0)]
           : await _read((await _read(1)).first);
       if (!types.contains(required)) {
         throw Problem(
-          password == null ? 'Unsupported Hermes screen handshake.' : 'This server must offer VNC password authentication. Check its security settings.',
+          password == null ? 'Unsupported agent screen handshake.' : 'This server must offer VNC password authentication. Check its security settings.',
         );
       }
       if (version != 3) send([required]);

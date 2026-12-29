@@ -46,7 +46,7 @@ Future<String> inspectSsh(Uri url) async {
 
 Future<SSHClient> connectSsh(DirectDevice profile) async {
   final secret = profile.password;
-  if (!profile.ssh ||
+  if (!profile.usesSshLogin ||
       profile.via != null ||
       profile.fingerprint.isEmpty ||
       profile.username.isEmpty ||
@@ -89,7 +89,7 @@ Future<SSHClient> connectSsh(DirectDevice profile) async {
   }
 }
 
-// Only the selected RDP desktop is reachable via this session's ephemeral port.
+// Only the selected desktop is reachable via this session's ephemeral port.
 class DesktopTunnel {
   final SSHClient _client;
   final SSHPortForward _forward;
@@ -97,7 +97,7 @@ class DesktopTunnel {
   DesktopTunnel._(this._client, this._forward, this.endpoint);
 
   static Future<DesktopTunnel> open(DirectDevice? gateway, Uri target) async {
-    if (gateway == null || target.scheme != 'rdp') {
+    if (gateway == null || !{'rdp', 'openclaw+local'}.contains(target.scheme)) {
       throw const Problem('Select a saved SSH gateway for this desktop.');
     }
     final client = await connectSsh(gateway);

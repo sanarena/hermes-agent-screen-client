@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Share only the active Agent Zero Desktop over this SSH channel."""
+
+import os
+from pathlib import Path
+import re
+import sys
+
+# No client-provided command, container, display number, or listening port.
+if sys.argv[1:] not in ([], ["--clipboard"]) or sys.stdin.isatty():
+    sys.exit("Run this helper from ScreenRobin over SSH.")
+config = Path.home() / ".config/screenrobin/agent-zero"
+container = config.read_text().strip() if config.exists() else "agent-zero"
+if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", container):
+    sys.exit("Invalid Agent Zero container name.")
+
+bridge = r"""
+import json, os, re, shutil, socket, subprocess, sys, threading
+from pathlib import Path
+
+def active_display():
+    manifest = Path('/a0/usr/plugins/_desktop/sessions/agent-zero-desktop.json')
+    data = json.loads(manifest.read_text())
+    display = ':' + str(data['display']).removeprefix(':')
+    if data['session_id'] != 'agent-zero-desktop' or not re.fullmatch(r':[0-9]+', display):
+        raise ValueError()
+    args = Path('/proc', str(int(data['pids']['xvfb'])), 'cmdline').read_bytes().split(b'\0')
+    if Path(os.fsdecode(args[0])).name != 'Xvfb' or display.encode() not in args:
+        raise ValueError()
+    return display
+
+try:
+    desktop = active_display()
+except (OSError, KeyError, ValueError, TypeError):
+    sys.exit('Open Desktop in Agent Zero first.')
+if sys.argv[1:] == ["--clipboard"]:
+    # x11vnc delays remote selection events at startup. Bridge changes only
+    # during this period, without polling or reading the initial selection.
+    os.environ["DISPLAY"] = desktop
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    def changed(board, event):
+        def send(board, text, data):
+            if text and len(text.encode()) <= 1024 * 1024:
+                print(json.dumps(text), flush=True)
+        board.request_text(send, None)
+
+    board = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    board.connect("owner-change", changed)
+    GLib.io_add_watch(0, GLib.IO_HUP | GLib.IO_IN, lambda *_: Gtk.main_quit())
+    GLib.timeout_add_seconds(16, Gtk.main_quit)
+    Gtk.main()
+    sys.exit(0)
+
+if not shutil.which('x11vnc'):
+    sys.exit('Install x11vnc inside the Agent Zero container.')
+
+# inetd expects one full-duplex socket. Docker exec provides separate pipes.
+# The manifest identifies a running desktop with no display manager startup.
+os.environ["X11VNC_AVOID_WINDOWS"] = "never"
+parent, child = socket.socketpair()
+p = subprocess.Popen(['x11vnc', '-inetd', '-q', '-display', desktop,
+                      '-nopw', '-shared', '-once', '-noremote', '-norc',
+                      '-nothreads', '-noprimary', '-nosetprimary', '-cursor', 'most'],
+                     stdin=child, stdout=child, stderr=subprocess.DEVNULL)
+child.close()
+def input_loop():
+    try:
+        while chunk := os.read(0, 65536):
+            parent.sendall(chunk)
+    finally:
+        try:
+            parent.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+threading.Thread(target=input_loop, daemon=True).start()
+try:
+    while chunk := parent.recv(65536):
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+except BrokenPipeError:
+    pass
+finally:
+    parent.close()
+    if p.poll() is None:
+        p.terminate()
+    try:
+        p.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+"""
+os.execvp("docker", ["docker", "exec", "-i", container, "python3", "-c", bridge, *sys.argv[1:]])

@@ -171,7 +171,7 @@ class LibraryStart extends StatelessWidget {
       option(
         Icons.add_to_queue_rounded,
         'Add your first server',
-        'Use an address for Hermes, RDP, VNC, WebRTC or SSH.',
+        'Connect to Hermes, OpenClaw, Agent Zero, RDP, VNC, WebRTC or SSH.',
         sky,
         add,
       ),

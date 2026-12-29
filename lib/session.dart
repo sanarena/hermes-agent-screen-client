@@ -45,6 +45,7 @@ class Session {
       ? !(rfb as PeerStream).allowControl
       : device?.kind.viewOnly ?? false;
   bool _directControl = false;
+  bool _observerControl = false;
 
   final meter = StreamMeter()..mode = StreamMode.saved(null);
   final _hostCpu = CpuLoad();
@@ -425,7 +426,11 @@ class Session {
     stream.visible = _visible;
     unawaited(
       stream
-          .run(password: device?.password)
+          .run(
+            password: device?.agentDesktop == true
+                ? _directSocket?.observerPassword
+                : device?.password,
+          )
           .catchError((Object error) {
             if (valid() && !first.isCompleted) {
               first.completeError(
@@ -496,12 +501,14 @@ class Session {
         if (direct.peer || direct.kind == DeviceKind.rdp) {
           await _receive(serial);
         } else {
-          final socket = await VncConnection.open(direct);
+          final take = !_manualRelease && (_wantsControl || _directControl);
+          final socket = await VncConnection.open(direct, control: take);
           if (!valid()) {
             socket.destroy();
             return;
           }
           _directSocket = socket;
+          _observerControl = take;
 
           await _receive(serial, socket.stream, socket.add);
         }
@@ -709,8 +716,26 @@ class Session {
     _wantsControl = false;
     if (busy || ended || !active) return;
     if (device != null) {
+      // OpenClaw enforces Watch on the Gateway. A local toggle cannot
+      // upgrade a read-only observer, or revoke a control ticket.
+      if (device!.openclaw && take != _observerControl) {
+        _directControl = take;
+        ++_serial;
+        _disconnect();
+        await connect(automatic: take);
+        return;
+      }
       control = _directControl = take && !viewOnly;
       rfb?.localPointer(control);
+      final stream = rfb;
+      if (control && stream != null) {
+        unawaited(
+          _directSocket?.earlyClipboard?.call((text) {
+            if (!canSend || !identical(stream, rfb)) return;
+            (stream.onClipboard ?? stream.onClipboardChange)?.call(text);
+          }),
+        );
+      }
       _changed();
       return;
     }

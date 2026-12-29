@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'ssh.dart';
+import 'openclaw.dart';
 import 'host_panel.dart';
 import 'peer_host.dart';
 import 'peer_signal.dart';
@@ -661,7 +662,7 @@ class _HomeState extends State<Home> {
           if (s.direct) 'device': s.device!.kind.name,
           if (s.direct) 'deviceUser': s.device!.username,
           if (s.direct && !s.ssh) 'previewID': s.previewId,
-          if (s.ssh) 'keyAuth': s.device!.keyAuth,
+          if (s.device?.usesSshLogin == true) 'keyAuth': s.device!.keyAuth,
           if (s.device?.via != null) ...{
             'via': s.device!.via,
             'gateway': s.device!.gateway!.gatewayParams(),
@@ -2081,11 +2082,11 @@ class _HomeState extends State<Home> {
           value: 'remember',
           checked: s.remembersPassword,
           child: Text(
-            s.ssh
+            s.device?.usesSshLogin == true
                 ? 'Remember credentials'
                 : kind == DeviceKind.rdp
                 ? 'Remember password'
-                : kind == DeviceKind.rtc
+                : kind == DeviceKind.rtc || kind == DeviceKind.openclaw
                 ? 'Remember pairing'
                 : 'Remember VNC password',
           ),
@@ -2144,6 +2145,8 @@ class _HomeState extends State<Home> {
                 ? 'WebRTC'
                 : kind == DeviceKind.rdp
                 ? 'RDP'
+                : s.device!.agentDesktop
+                ? kind.label
                 : kind.viewOnly
                 ? 'View only'
                 : '${s.url.scheme.toUpperCase()} · ${kind.label}',
@@ -2237,6 +2240,9 @@ class _HomeState extends State<Home> {
                                         children: [
                                           Icon(
                                             switch (kind) {
+                                              DeviceKind.openclaw ||
+                                              DeviceKind.agentZero =>
+                                                Icons.smart_toy_outlined,
                                               DeviceKind.ios =>
                                                 Icons.phone_iphone_rounded,
                                               DeviceKind.android =>
@@ -2476,16 +2482,28 @@ class _LoginState extends State<Login> {
       password = TextEditingController();
   String? pin, error;
   bool get rdp => kind == DeviceKind.rdp;
-  bool get ssh => kind == DeviceKind.ssh;
+  bool get agentZero => kind == DeviceKind.agentZero;
+  bool get claw => kind == DeviceKind.openclaw;
+  bool get ssh => kind == DeviceKind.ssh || agentZero;
+  ClawIdentity? identity;
+  bool get clawTls {
+    if (!claw || via != null) return false;
+    try {
+      return destination.scheme == 'openclaw';
+    } on Problem {
+      return true;
+    }
+  }
+
   bool get peer => kind == DeviceKind.rtc;
-  bool get vnc => kind != null && !rdp && !ssh && !peer;
+  bool get vnc => kind != null && !rdp && !ssh && !peer && !claw;
   late String transport = vnc ? widget.server?.url.scheme ?? 'vnc' : 'vnc';
   late String? via = widget.server?.device?.via;
   late bool keyAuth = widget.server?.device?.keyAuth ?? false;
   String? privateKey;
   bool get ve => vnc && transport == 'vencrypt';
   bool get pinTransport =>
-      peer || ssh || rdp || ve || (vnc && transport == 'wss');
+      peer || ssh || rdp || clawTls || ve || (vnc && transport == 'wss');
   bool get editing => widget.editing;
   Future<void> pickKey() async {
     setState(() {
@@ -2579,7 +2597,11 @@ class _LoginState extends State<Login> {
     super.initState();
     final old = widget.server;
     if (old != null) {
-      host.text = old.url.scheme == 'wss'
+      host.text = claw
+          ? (old.url.scheme == 'openclaw'
+                ? 'wss://${old.url.authority}'
+                : 'ws://${old.url.authority}')
+          : old.url.scheme == 'wss'
           ? old.endpoint
           : old.url.scheme == 'https' && old.url.port == 443
           ? '${old.url.authority}:443'
@@ -2605,6 +2627,143 @@ class _LoginState extends State<Login> {
     super.dispose();
   }
 
+  Server? get pairedGateway {
+    if (!claw || widget.server != null || needsPin) return null;
+    try {
+      final url = destination;
+      return widget.lib.servers
+          .where(
+            (s) =>
+                s.device?.openclaw == true &&
+                !s.locked &&
+                !s.removed &&
+                s.remembersPassword &&
+                s.url == url &&
+                s.pin == (pin ?? '') &&
+                s.device?.via == via,
+          )
+          .firstOrNull;
+    } on Problem {
+      return null;
+    }
+  }
+
+  Future<void> submitClaw(Uri url) async {
+    final old = widget.server;
+    final existing = moved ? null : old;
+    final token = password.text.trim();
+    if (widget.active && (moved || token.isNotEmpty)) {
+      throw const Problem(
+        'Disconnect this desktop before changing its Gateway or pairing.',
+      );
+    }
+    if (existing != null && editing && token.isEmpty) {
+      if (remember != existing.remembersPassword) {
+        final saved = existing.device!.password;
+        if (saved == null) {
+          throw const Problem('Enter the Gateway token to pair.');
+        }
+        await existing.unlockDevice(saved, remember: remember);
+      }
+      existing.rename(name.text.trim().isEmpty ? url.host : name.text.trim());
+      if (mounted) Navigator.pop(context, existing);
+      return;
+    }
+    final saved = token.isEmpty ? pairedGateway?.device?.password : null;
+    if (token.isEmpty && saved == null) {
+      throw const Problem('Enter your OpenClaw Gateway token.');
+    }
+    final jump = widget.lib.gateway(via);
+    if (via != null) {
+      if (jump == null || url.scheme != 'openclaw+local') {
+        throw const Problem(
+          'Use 127.0.0.1 and the Gateway port on the SSH host.',
+        );
+      }
+      await jump.restoringPassword;
+      if (!mounted) return;
+      if (jump.locked &&
+          await showDialog<Server>(
+                context: context,
+                builder: (_) => Login(widget.lib, jump),
+              ) ==
+              null) {
+        return;
+      }
+      if (!mounted || jump.removed) return;
+    }
+    final fingerprint = existing?.pin ?? pin ?? '';
+    final device = DirectDevice(
+      DeviceKind.openclaw,
+      url,
+      password: saved ?? token,
+      fingerprint: fingerprint,
+      via: via,
+      gateway: jump?.device,
+    );
+    final client = await OpenClaw.open(
+      device,
+      identity: saved == null ? (identity ??= ClawIdentity()) : null,
+    );
+    final List<ClawTarget> targets;
+    try {
+      targets = await client.desktops();
+      device.password = client.pairing;
+    } finally {
+      client.close();
+    }
+    if (!mounted) return;
+    final available = targets
+        .where(
+          (t) => existing != null
+              ? t.id == existing.account
+              : !widget.lib.alreadySaved(url, via, t.id, except: old),
+        )
+        .toList();
+    if (available.isEmpty) {
+      throw Problem(
+        existing == null
+            ? 'All available OpenClaw desktops are already saved.'
+            : 'This desktop is no longer available on the Gateway.',
+      );
+    }
+    final choice = available.length == 1
+        ? available.single
+        : await showDialog<ClawTarget>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: const Text('Choose an OpenClaw desktop'),
+              children: [
+                for (final target in available)
+                  ListTile(
+                    leading: const Icon(Icons.desktop_windows_outlined),
+                    title: Text(target.label),
+                    subtitle: Text(target.id),
+                    onTap: () => Navigator.pop(ctx, target),
+                  ),
+              ],
+            ),
+          );
+    if (choice == null || !mounted || old?.removed == true) return;
+    final label = name.text.trim().isNotEmpty
+        ? name.text.trim()
+        : '${choice.label} · ${url.host}';
+    final card =
+        existing ??
+        Server(label, url, fingerprint, widget.lib.cache, device: device);
+    await card.unlockDevice(
+      client.pairing,
+      remember: remember,
+      account: choice.id,
+    );
+    if (existing == null) {
+      widget.lib.install(card, replacing: old);
+    } else if (editing) {
+      card.rename(label);
+    }
+    if (mounted) Navigator.pop(context, card);
+  }
+
   Future<void> submit() async {
     if (busy) return;
     setState(() {
@@ -2619,6 +2778,14 @@ class _LoginState extends State<Login> {
         throw const Problem(
           'Change the SSH gateway on dependent desktops first.',
         );
+      }
+      if (claw) {
+        if (needsPin) {
+          pin = await probe(url);
+          return;
+        }
+        await submitClaw(url);
+        return;
       }
       final label = name.text.trim().isEmpty ? url.host : name.text.trim();
       final username = user.text.trim();
@@ -2777,7 +2944,9 @@ class _LoginState extends State<Login> {
         if (mounted) Navigator.pop(context, server);
       }
     } catch (e) {
-      error = explain(e);
+      error = claw && e is TimeoutException
+          ? 'OpenClaw took too long to respond.'
+          : explain(e);
     } finally {
       if (mounted) {
         setState(() {
@@ -2841,7 +3010,11 @@ class _LoginState extends State<Login> {
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   style: Theme.of(context).textTheme.bodyMedium,
-                  initialValue: peer
+                  initialValue: claw
+                      ? 'openclaw'
+                      : agentZero
+                      ? 'agentZero'
+                      : peer
                       ? 'rtc'
                       : ssh
                       ? 'ssh'
@@ -2858,7 +3031,9 @@ class _LoginState extends State<Login> {
                             MediaQuery.textScalerOf(context).scale(16) > 18
                         ? null
                         : Icon(
-                            peer
+                            claw || agentZero
+                                ? Icons.smart_toy_outlined
+                                : peer
                                 ? Icons.screen_share_outlined
                                 : ssh
                                 ? Icons.terminal_rounded
@@ -2879,6 +3054,22 @@ class _LoginState extends State<Login> {
                         child: Text('Hermes Agent Screens'),
                       ),
                     ),
+                    for (final agent in [
+                      DeviceKind.openclaw,
+                      DeviceKind.agentZero,
+                    ])
+                      DropdownMenuItem(
+                        value: agent.name,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            agent == DeviceKind.openclaw
+                                ? 'OpenClaw · Gateway'
+                                : 'Agent Zero · Desktop over SSH',
+                          ),
+                        ),
+                      ),
                     const DropdownMenuItem(
                       value: 'rtc',
                       child: FittedBox(
@@ -2921,6 +3112,8 @@ class _LoginState extends State<Login> {
                       ? null
                       : (value) => setState(() {
                           kind = switch (value) {
+                            'openclaw' => DeviceKind.openclaw,
+                            'agentZero' => DeviceKind.agentZero,
                             'rtc' => DeviceKind.rtc,
                             'rdp' => DeviceKind.rdp,
                             'vnc' => DeviceKind.mac,
@@ -2934,7 +3127,8 @@ class _LoginState extends State<Login> {
                           keyAuth = false;
                           password.clear();
                           error = null;
-                          remember = peer;
+                          identity = null;
+                          remember = peer || claw;
                         }),
                 ),
                 const SizedBox(height: 16),
@@ -2947,7 +3141,9 @@ class _LoginState extends State<Login> {
                     ),
                     items: [
                       for (final k in DeviceKind.values)
-                        if (k != DeviceKind.rdp &&
+                        if (k != DeviceKind.openclaw &&
+                            k != DeviceKind.agentZero &&
+                            k != DeviceKind.rdp &&
                             k != DeviceKind.ssh &&
                             k != DeviceKind.rtc)
                           DropdownMenuItem(value: k, child: Text(k.label)),
@@ -3010,7 +3206,9 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if ((rdp || (vnc && transport == 'vnc' && !kind!.viewOnly)) &&
+                if ((claw ||
+                        rdp ||
+                        (vnc && transport == 'vnc' && !kind!.viewOnly)) &&
                     (widget.lib.servers.any((s) => s.ssh) || via != null)) ...[
                   DropdownButtonFormField<String>(
                     initialValue: via ?? '',
@@ -3038,6 +3236,10 @@ class _LoginState extends State<Login> {
                         ? null
                         : (v) => setState(() {
                             via = v!.isEmpty ? null : v;
+                            identity = null;
+                            if (claw && via != null) {
+                              host.text = '127.0.0.1:18789';
+                            }
                             pin = null;
                             password.clear();
                             error = null;
@@ -3056,9 +3258,10 @@ class _LoginState extends State<Login> {
                   enableSuggestions: false,
                   autocorrect: false,
                   controller: host,
-                  onChanged: editing || vnc
+                  onChanged: editing || vnc || claw
                       ? (_) => setState(() {
                           pin = null;
+                          identity = null;
                           if (vnc &&
                               !kind!.viewOnly &&
                               host.text.contains('://')) {
@@ -3086,11 +3289,17 @@ class _LoginState extends State<Login> {
                   decoration: InputDecoration(
                     labelText: kind == null
                         ? 'Hermes IP or host'
+                        : claw
+                        ? 'OpenClaw Gateway'
+                        : agentZero
+                        ? 'Docker host SSH address'
                         : vnc && transport == 'wss'
                         ? 'Secure WebSocket address'
                         : 'Device IP or hostname',
                     hintText: kind == null
                         ? 'hermes.example.com:9120'
+                        : claw
+                        ? 'wss://gateway.example.com'
                         : vnc && transport == 'wss'
                         ? 'wss://host.example/websockify'
                         : 'device.local:${kind!.port}',
@@ -3205,7 +3414,9 @@ class _LoginState extends State<Login> {
                     autocorrect: false,
                     enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: peer
+                      labelText: claw
+                          ? 'Gateway token'
+                          : peer
                           ? "Pairing code"
                           : ssh && keyAuth
                           ? "Key passphrase (optional)"
@@ -3216,7 +3427,13 @@ class _LoginState extends State<Login> {
                           : 'VNC password',
                       suffixIcon: visibilityButton(),
                       helperMaxLines: 3,
-                      helperText: peer
+                      helperText: claw
+                          ? (hasPassword
+                                ? 'Leave blank to keep this pairing.'
+                                : pairedGateway != null
+                                ? 'Leave blank to use the pairing from ${pairedGateway!.label}.'
+                                : 'Approve ScreenRobin in OpenClaw Devices if prompted, then retry.')
+                          : peer
                           ? (hasPassword
                                 ? "Leave blank to keep this pairing."
                                 : "Enter the one-time code from the host.")
@@ -3243,7 +3460,7 @@ class _LoginState extends State<Login> {
                             ? 'Remember key and passphrase'
                             : ssh || rdp || ve
                             ? 'Remember password'
-                            : kind == DeviceKind.rtc
+                            : kind == DeviceKind.rtc || claw
                             ? 'Remember pairing'
                             : 'Remember VNC password',
                       ),
@@ -3258,7 +3475,7 @@ class _LoginState extends State<Login> {
                     ),
                   const SizedBox(height: 12),
                 ],
-                if (initial) Text(kind!.guide),
+                if (initial || claw && !editing) Text(kind!.guide),
                 if (vnc && transport == "vnc") ...[
                   const SizedBox(height: 12),
                   const Text(
@@ -3335,6 +3552,8 @@ class _LoginState extends State<Login> {
           child: Text(
             busy
                 ? 'Connecting…'
+                : claw && !editing && !needsPin
+                ? 'Find desktops'
                 : editing
                 ? (needsPin ? 'Continue' : 'Save')
                 : pinTransport

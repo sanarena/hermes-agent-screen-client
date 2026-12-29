@@ -38,6 +38,14 @@ enum DeviceKind {
   ios(
     'iPhone or iPad',
     'On iOS 27 or later, open this app and choose Local iOS broadcast. Enter the address and temporary password shown there. The owner approves the broadcast. Viewing only.',
+  ),
+  openclaw(
+    'OpenClaw',
+    'Enable Host Desktop in OpenClaw Settings → Labs, or share a paired node. Use the Gateway’s secure WebSocket address or a local SSH tunnel. Only pair with a trusted Gateway. Even Watch requires an administrator-level pairing (operator.admin).',
+  ),
+  agentZero(
+    'Agent Zero',
+    'Open Desktop in Agent Zero. Connect to its Docker host over SSH. Install the ScreenRobin helper on that host and x11vnc in the container. See the Agent Zero setup guide in the README.',
   );
 
   const DeviceKind(this.label, this.guide);
@@ -45,7 +53,9 @@ enum DeviceKind {
   bool get viewOnly => this == ios;
   int get port => this == rtc
       ? 5943
-      : this == ssh
+      : this == openclaw
+      ? 18789
+      : this == ssh || this == agentZero
       ? 22
       : this == rdp
       ? 3389
@@ -54,8 +64,62 @@ enum DeviceKind {
       : 5900;
 }
 
+bool isLoopbackHost(String host) =>
+    host == 'localhost' || host == '127.0.0.1' || host == '::1';
+
 Uri deviceAddress(String input, DeviceKind kind) {
   final text = input.trim();
+  if (kind == DeviceKind.openclaw) {
+    final explicit = text.contains('://');
+    final u = Uri.tryParse(explicit ? text : 'openclaw://$text');
+    if (u == null ||
+        !{
+          'openclaw',
+          'openclaw+local',
+          'ws',
+          'wss',
+          'https',
+          'http',
+        }.contains(u.scheme) ||
+        u.host.isEmpty ||
+        u.host.contains('%') ||
+        u.hasQuery ||
+        u.hasFragment ||
+        u.userInfo.isNotEmpty ||
+        !['', '/'].contains(u.path) ||
+        RegExp(r':0*/?$').hasMatch(text) ||
+        (u.hasPort && (u.port < 1 || u.port > 65535))) {
+      throw const Problem(
+        'Enter the Gateway host and port without a token, path or query.',
+      );
+    }
+    final plain =
+        ['openclaw+local', 'ws', 'http'].contains(u.scheme) ||
+        !explicit && isLoopbackHost(u.host);
+    if (plain && !isLoopbackHost(u.host)) {
+      throw const Problem(
+        'Use wss:// for a remote Gateway or connect through an SSH tunnel to loopback.',
+      );
+    }
+    return Uri(
+      scheme: plain ? 'openclaw+local' : 'openclaw',
+      host: u.host,
+      port: u.hasPort
+          ? u.port
+          : ['wss', 'https'].contains(u.scheme)
+          ? 443
+          : ['ws', 'http'].contains(u.scheme)
+          ? 80
+          : kind.port,
+    );
+  }
+  if (kind == DeviceKind.agentZero) {
+    final uri = deviceAddress(
+      text.replaceFirst(RegExp(r'^agentzero://'), 'ssh://'),
+      DeviceKind.ssh,
+    );
+    return uri.replace(scheme: 'agentzero');
+  }
   final rdp = kind == DeviceKind.rdp;
   final ssh = kind == DeviceKind.ssh;
   final scheme = kind == DeviceKind.rtc
@@ -131,6 +195,9 @@ class DirectDevice {
   DirectDevice? gateway;
   bool get peer => kind == DeviceKind.rtc;
   bool get ssh => kind == DeviceKind.ssh;
+  bool get usesSshLogin => ssh || kind == DeviceKind.agentZero;
+  bool get openclaw => kind == DeviceKind.openclaw;
+  bool get agentDesktop => openclaw || kind == DeviceKind.agentZero;
   Map<String, dynamic> gatewayParams() => {
     'address': address.toString(),
     'pin': fingerprint,

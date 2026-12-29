@@ -1,30 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
-
+import 'desktop_socket.dart';
+import 'openclaw.dart';
 import 'direct.dart';
 import 'ssh.dart';
 import 'hermes.dart';
 
 const _timeout = Duration(seconds: 9);
-String _checkedPin(X509Certificate? cert) {
-  final now = DateTime.now();
-  if (cert == null ||
-      now.isBefore(cert.startValidity) ||
-      now.isAfter(cert.endValidity)) {
-    throw const Problem('Check the VNC certificate and its validity dates.');
-  }
-  return fingerprint(cert);
-}
-
 Future<String> inspectVeNCrypt(Uri uri) async {
   final socket = await _negotiate(uri, null);
   try {
-    return _checkedPin(socket.peerCertificate);
+    return checkedPin(socket.peerCertificate);
   } finally {
     socket.destroy();
   }
@@ -106,70 +95,118 @@ Future<SecureSocket> _negotiate(Uri uri, String? username) async {
   }
 }
 
-// Upgrade the exact pinned endpoint without following redirects or using
-// ambient proxy settings. Binary websockify carries a normal RFB stream.
-Future<WebSocket> _webSocket(DirectDevice profile) async {
-  final uri = profile.address;
-  final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
-    ..findProxy = ((_) => 'DIRECT')
-    ..connectionTimeout = _timeout
-    ..badCertificateCallback = (cert, host, port) =>
-        host == uri.host &&
-        port == uri.port &&
-        fingerprint(cert) == profile.fingerprint;
-  Future<WebSocket> upgrade() async {
-    final random = Random.secure();
-    final key = base64.encode(List.generate(16, (_) => random.nextInt(256)));
-    final request = await client.getUrl(uri.replace(scheme: 'https'));
-    request.followRedirects = false;
-    request.headers
-      ..set('Connection', 'Upgrade')
-      ..set('Upgrade', 'websocket')
-      ..set('Sec-WebSocket-Version', '13')
-      ..set('Sec-WebSocket-Key', key)
-      ..set('Sec-WebSocket-Protocol', 'binary');
-    final response = await request.close();
-    if (_checkedPin(response.certificate) != profile.fingerprint) {
-      throw const Problem('The WebSocket certificate changed.');
-    }
-    final protocol = response.headers.value('sec-websocket-protocol');
-    final expected = base64.encode(
-      sha1
-          .convert(ascii.encode('${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11'))
-          .bytes,
-    );
-    if (response.statusCode != 101 ||
-        response.headers.value('upgrade')?.toLowerCase() != 'websocket' ||
-        response.headers.value('sec-websocket-accept') != expected ||
-        (protocol != null && protocol != 'binary')) {
-      throw const Problem(
-        'Use the binary websockify endpoint, including its path.',
-      );
-    }
-    return WebSocket.fromUpgradedSocket(
-      await response.detachSocket(),
-      serverSide: false,
-      protocol: protocol,
-      compression: CompressionOptions.compressionOff,
-    );
-  }
-
-  try {
-    return await upgrade().timeout(_timeout);
-  } on HandshakeException {
-    throw const Problem('Could not verify the WebSocket server certificate.');
-  } finally {
-    client.close(force: true);
-  }
-}
-
 class VncConnection {
   final Stream<dynamic> stream;
   final void Function(List<int>) add;
   final void Function() destroy;
-  VncConnection._(this.stream, this.add, this.destroy);
+  final String? observerPassword;
+  final Future<void> Function(void Function(String))? earlyClipboard;
+  VncConnection._(
+    this.stream,
+    this.add,
+    this.destroy, {
+    this.observerPassword,
+    this.earlyClipboard,
+  });
 
-  static Future<VncConnection> open(DirectDevice device) async {
+  static Future<VncConnection> open(
+    DirectDevice device, {
+    bool control = false,
+  }) async {
+    if (device.openclaw) {
+      final client = await OpenClaw.open(device);
+      try {
+        final observer = await client.observe(
+          device.username,
+          control: control,
+        );
+        final socket = observer.socket;
+        unawaited(socket.done.catchError((_) {}));
+        return VncConnection._(
+          socket.map((packet) {
+            if (packet is! List<int>) {
+              throw const Problem('Invalid OpenClaw desktop stream.');
+            }
+            return packet;
+          }),
+          (data) => socket.add(Uint8List.fromList(data)),
+          client.close,
+          observerPassword: observer.password,
+        );
+      } catch (_) {
+        client.close();
+        rethrow;
+      }
+    }
+    if (device.kind == DeviceKind.agentZero) {
+      final client = await connectSsh(device);
+      try {
+        final session = await client
+            .execute(r'$HOME/.local/bin/screenrobin-agent-zero')
+            .timeout(_timeout);
+        unawaited(session.stderr.drain<void>().catchError((_) {}));
+        final age = Stopwatch()..start();
+        bool startedClipboard = false;
+        Stream<Uint8List> frames() async* {
+          var started = false;
+          await for (final bytes in session.stdout) {
+            started = true;
+            yield bytes;
+          }
+          if (!started) {
+            throw const Problem(
+              'Open Desktop in Agent Zero. Check that the ScreenRobin SSH helper and x11vnc are installed.',
+            );
+          }
+        }
+
+        return VncConnection._(
+          frames(),
+          (bytes) => session.write(Uint8List.fromList(bytes)),
+          () {
+            session.close();
+            client.close();
+          },
+          earlyClipboard: (receive) async {
+            if (startedClipboard || age.elapsed.inSeconds >= 16) return;
+            startedClipboard = true;
+            // x11vnc defers remote clipboard updates during startup. The
+            // optional helper exits when native RFB selection events begin.
+            try {
+              final channel = await client
+                  .execute(
+                    r'$HOME/.local/bin/screenrobin-agent-zero --clipboard',
+                  )
+                  .timeout(_timeout);
+              unawaited(channel.stderr.drain<void>().catchError((_) {}));
+              final timer = Timer(const Duration(seconds: 19), channel.close);
+              try {
+                await for (final line
+                    in channel.stdout
+                        .cast<List<int>>()
+                        .transform(utf8.decoder)
+                        .transform(const LineSplitter())) {
+                  final text = jsonDecode(line);
+                  if (text is String &&
+                      text.isNotEmpty &&
+                      text.length <= 1024 * 1024) {
+                    receive(text);
+                  }
+                }
+              } finally {
+                timer.cancel();
+                channel.close();
+              }
+            } catch (_) {
+              // Older helpers and images without GTK still have normal RFB.
+            }
+          },
+        );
+      } catch (_) {
+        client.close();
+        rethrow;
+      }
+    }
     if (device.password == null) throw const Problem('Enter the VNC password.');
     final uri = device.address;
     if (device.via != null) {
@@ -190,7 +227,7 @@ class VncConnection {
       }
     }
     if (uri.scheme == 'wss') {
-      final ws = await _webSocket(device);
+      final ws = await desktopSocket(uri, device.fingerprint);
       unawaited(ws.done.catchError((_) {}));
       return VncConnection._(
         ws.map((data) {
@@ -209,7 +246,7 @@ class VncConnection {
     if (uri.scheme == 'vencrypt') {
       final tls = await _negotiate(uri, device.username);
       try {
-        if (_checkedPin(tls.peerCertificate) != device.fingerprint) {
+        if (checkedPin(tls.peerCertificate) != device.fingerprint) {
           throw const Problem(
             'The VeNCrypt certificate changed. Verify the server.',
           );

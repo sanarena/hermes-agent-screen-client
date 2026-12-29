@@ -2,7 +2,7 @@
 
 **Every screen within reach.**
 
-A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Connect to a desktop or SSH terminal by IP or hostname and keep Hermes Agent Screens in the same library. The library starts empty.
+A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Keep computers, SSH terminals, Hermes Agent Screens, [OpenClaw](#connect-with-openclaw) and [Agent Zero](#connect-with-agent-zero) in one library. The library starts empty.
 
 ### Upgrading from Hermes Screens
 
@@ -146,6 +146,34 @@ After capture starts, choose **Continue in app** to show the viewer your library
 Each iPhone invitation accepts one viewer, expires after two minutes without a connection, and closes after three wrong passwords. The next broadcast requires a fresh invitation. The iPhone client can still control other supported hosts. No system-wide iPhone input is sent.
 
 The app connects to a saved direct device only when requested. Watch disables local input. VNC control shares the existing desktop with the person at that device, subject to the host’s permissions. For macOS Screen Sharing, Copy requests plain UTF-8 text from the Mac’s pasteboard, including its current contents if the selection does not change. Paste sends UTF-8 text. Transfers require control and support up to 1 MiB of text in a pasteboard archive up to 16 MiB. Other VNC servers can share Latin-1 text when they support clipboard exchange. Some apps need their own copy or paste shortcut. File transfer, media clipboard, agent ownership, idle server previews and alerts use Hermes plugins. The library and switcher take their previews from the open viewer. Browsing the library never opens a VNC or RDP connection. Optional remembered passwords use platform secure storage. Invitations are never saved.
+
+## Connect with OpenClaw
+
+1. Enable **Settings → Labs → Host Desktop** on the Gateway or share a paired node. On Linux, managed mode can start a private XFCE desktop on demand. See the [OpenClaw desktop guide](https://docs.openclaw.ai/gateway/config-browser-ui-desktop#desktop) for package requirements. Allowing an AI agent to interact with this desktop is a separate OpenClaw setting.
+2. In ScreenRobin, choose **Add server → OpenClaw · Gateway**. Enter the secure Gateway address, such as `wss://gateway.example.com`, and verify the SHA-256 certificate fingerprint. A bare hostname defaults to TLS on port 18789. For a private Gateway, save its SSH host first, choose it under **SSH gateway**, and enter `127.0.0.1:18789` as seen from that host. Plain WebSockets work only on loopback.
+3. Enter the Gateway token in its own field and choose **Find desktops**. Keep the dialog open. If prompted, review the request in OpenClaw Devices, approve ScreenRobin and retry. The [Gateway requires operator.admin for desktop access](https://github.com/openclaw/openclaw/blob/main/src/gateway/methods/core-descriptors.ts), including Watch. This permission grants broader Gateway access. Approve only devices you trust.
+4. Choose a desktop if several are available. ScreenRobin opens the only available desktop automatically. Repeat **Add server** at the same address for another desktop. Leave the token blank when ScreenRobin offers to use an existing pairing. Each card has its own preview, settings and connection.
+
+**Remember pairing** saves a device key and device token in secure storage. The original Gateway token stays out of the saved profile. To revoke access, remove the device in OpenClaw. To pair again, edit the card and enter a new Gateway token.
+
+Tested with OpenClaw 2026.12.23, Gateway protocol 4 and a managed Linux desktop. The picker also recognizes available node and worker desktops advertised by the Gateway. Use a managed or preauthenticated desktop, or configure the desktop password file in OpenClaw. Separate interactive desktop login prompts, desktop audio and browser-only sandboxes are outside this integration. Watch requests a read-only stream. Changing modes obtains a fresh stream from the Gateway.
+
+## Connect with Agent Zero
+
+ScreenRobin connects to the existing [Agent Zero Desktop](https://github.com/agent0ai/agent-zero/blob/main/docs/guides/desktop.md) over SSH. The helper uses the desktop's X display and leaves Agent Zero's Xpra viewer in place. It does not publish a VNC port.
+
+1. On the Docker host, use an existing authorized SSH account with Docker access. From this repository, run the following as that account. Replace `agent-zero` with the container name. The helper supports one configured instance per SSH account.
+
+   ```sh
+   install -Dm755 plugin/agent-zero/screenrobin-agent-zero "$HOME/.local/bin/screenrobin-agent-zero"
+   mkdir -p "$HOME/.config/screenrobin"
+   printf '%s\n' agent-zero > "$HOME/.config/screenrobin/agent-zero"
+   ```
+
+2. Install `x11vnc` inside the Agent Zero container. For a Debian or Kali based image, run `docker exec -u root agent-zero sh -c 'apt-get update && apt-get install -y --no-install-recommends x11vnc'` or add that package to a derived image so it survives container replacement. The helper uses Python 3 on the host and in the container. The standard desktop image includes GTK 3 Python bindings for immediate text clipboard updates. Without these, remote clipboard changes can take about 15 seconds to start.
+3. Open **Desktop** in Agent Zero. In ScreenRobin choose **Add server → Agent Zero · Desktop over SSH**, enter the Docker host and SSH port, verify the host key and sign in with your SSH account. Keep the desktop running while connected. The helper checks the active desktop manifest and Xvfb process on each connection. Closing the viewer stops its bridge.
+
+Both integrations use the in-app viewer, keyboard, touchpad, session switcher and cached previews. They support standard VNC text clipboard transfers. Agent Zero Watch disables local input. Both share the desktop with other users and agents. Only the Hermes integration coordinates an agent control lease.
 
 ## Connect with Hermes
 

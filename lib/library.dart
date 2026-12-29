@@ -22,8 +22,15 @@ class Server extends ChangeNotifier {
       : device!.interactive
       ? ''
       : device!.username;
-  static bool supportsAccounts(Uri url) =>
-      const {'rdp', 'ssh', 'vencrypt', 'https'}.contains(url.scheme);
+  static bool supportsAccounts(Uri url) => const {
+    'rdp',
+    'ssh',
+    'vencrypt',
+    'https',
+    'agentzero',
+    'openclaw',
+    'openclaw+local',
+  }.contains(url.scheme);
 
   // Persist the card identity independently of editable usernames and labels.
   // Legacy cards keep their original keys, including SSH gateway references.
@@ -62,7 +69,7 @@ class Server extends ChangeNotifier {
     try {
       if (save) {
         // A stale card must never interpret a private key as a password.
-        final stored = ssh
+        final stored = d.usesSshLogin
             ? jsonEncode({
                 'user': username,
                 'keyAuth': useKey,
@@ -232,8 +239,11 @@ class Server extends ChangeNotifier {
     if (direct) 'device': device!.kind.name,
     if (!direct && hermesUsername.isNotEmpty) 'hermesUsername': hermesUsername,
     if (device?.via != null) 'via': device!.via,
-    if (ssh) 'keyAuth': device!.keyAuth,
-    if (device?.kind == DeviceKind.rdp || ssh || url.scheme == 'vencrypt')
+    if (device?.usesSshLogin == true) 'keyAuth': device!.keyAuth,
+    if (device?.kind == DeviceKind.rdp ||
+        ssh ||
+        device?.agentDesktop == true ||
+        url.scheme == 'vencrypt')
       'username': device!.username,
     if (device?.kind == DeviceKind.rdp) ...{'rdpSignIn': device!.signIn.name},
     'pin': pin,
@@ -251,7 +261,7 @@ class Server extends ChangeNotifier {
               (locked || device!.interactive) &&
               saved != null &&
               saved.isNotEmpty) {
-            if (ssh) {
+            if (device!.usesSshLogin) {
               final entry = jsonDecode(saved);
               if (entry['user'] != device!.username ||
                   entry['keyAuth'] != device!.keyAuth) {

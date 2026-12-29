@@ -160,6 +160,10 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final library = Library(prefs);
+      // Keep every protocol card inside the lazily built gallery.
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1600, 1500);
+      addTearDown(t.view.reset);
       for (final kind in DeviceKind.values) {
         final url = deviceAddress('${kind.name}.test', kind);
         library.add(
@@ -173,6 +177,8 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('No screens running'), findsNothing);
       expect(find.text('My Mac'), findsOneWidget);
+      expect(find.text('My OpenClaw'), findsOneWidget);
+      expect(find.text('My Agent Zero'), findsOneWidget);
       expect(find.textContaining('View only'), findsOneWidget);
       expect(prefs.getString('servers'), isNot(contains('sample')));
       expect(
