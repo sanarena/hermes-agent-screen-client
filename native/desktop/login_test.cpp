@@ -28,7 +28,20 @@ int main() {
   using login_item::configure;
   CHECK(configure(dir, copy, nullptr) == "disabled");
   CHECK(configure(dir, copy, &on) == "enabled");
-  CHECK(configure(dir, copy, nullptr) == "enabled");
+  auto saved = configure(dir, copy, nullptr);
+  if (saved != "enabled") {
+    std::fprintf(stderr, "Reading back the new shortcut returned %s\n", saved.c_str());
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    Microsoft::WRL::ComPtr<IPersistFile> persisted;
+    CHECK(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(link.GetAddressOf()))));
+    CHECK(SUCCEEDED(link.As(&persisted)));
+    CHECK(SUCCEEDED(persisted->Load(file.c_str(), STGM_READ)));
+    wchar_t path[MAX_PATH] = {};
+    CHECK(SUCCEEDED(link->GetPath(path, MAX_PATH, nullptr, 0)));
+    std::fprintf(stderr, "Shortcut target %ls, expected %ls\n", path, copy.c_str());
+    return 1;
+  }
   CHECK(configure(dir, copy, &on) == "enabled");
   CHECK(configure(dir, exe, nullptr) == "moved");
   CHECK(configure(dir, exe, &on) == "enabled");

@@ -37,9 +37,15 @@ inline std::string configure(const std::wstring& directory,
     if (enable && !*enable)
       return DeleteFileW(file.c_str()) ? "disabled" : "error";
     wchar_t target[MAX_PATH] = {};
-    if (link->GetPath(target, MAX_PATH, nullptr, SLGP_RAWPATH) == S_OK &&
-        _wcsicmp(target, exe.c_str()) == 0)
-      return "enabled";
+    // The shell can store an environment-relative path and expand 8.3
+    // names. Compare the resolved path with both forms of our executable.
+    if (SUCCEEDED(link->GetPath(target, MAX_PATH, nullptr, 0))) {
+      wchar_t expanded[MAX_PATH] = {};
+      const DWORD n = GetLongPathNameW(exe.c_str(), expanded, MAX_PATH);
+      if (_wcsicmp(target, exe.c_str()) == 0 ||
+          (n && n < MAX_PATH && _wcsicmp(target, expanded) == 0))
+        return "enabled";
+    }
     if (!enable) return "moved";
   }
   const auto folder = exe.substr(0, exe.find_last_of(L'\\'));
