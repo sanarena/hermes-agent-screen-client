@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
@@ -304,6 +305,32 @@ class RelayHost {
   }
 }
 
+// The adapter only talks to this device's own WebRTC engine. The WSS
+// connection independently follows the OS network policy (including VPN).
+// A tunnel address can be advertised by ICE yet never route back to itself.
+int relayRouteRank(
+  InternetAddress ip,
+  String network,
+  InternetAddress? preferred,
+) {
+  final v6 = ip.type == InternetAddressType.IPv6 ? 1 : 0;
+  if (ip.isLoopback) return v6;
+  if (RegExp(
+    r'^(utun|tun|tap|wg|ppp|ipsec|tailscale|awdl|llw|bridge|veth|docker|vmnet)',
+    caseSensitive: false,
+  ).hasMatch(network)) {
+    return 10 + v6;
+  }
+  if (ip == preferred) return 2;
+  if (RegExp(
+    r'^(en|eth|wlan|wl|wi-fi|ethernet)',
+    caseSensitive: false,
+  ).hasMatch(network)) {
+    return 3 + v6;
+  }
+  return 6 + v6;
+}
+
 // WebRTC still negotiates DTLS-SRTP and SCTP between the two devices. A
 // single bundled local ICE socket exchanges encrypted datagrams over WSS.
 // Only the local WebRTC engine's own candidate can be the UDP destination.
@@ -313,6 +340,7 @@ class RelayMedia {
   static final _random = Random.secure();
   final key = _hash('media:${List.generate(32, (_) => _random.nextInt(256))}');
   RawDatagramSocket? _udp;
+  final _earlyChecks = <Uint8List>[];
   InternetAddress? _address;
   int? _port;
   _Pipe? _pipe;
@@ -333,19 +361,29 @@ class RelayMedia {
       if (ip == null || ip.isLinkLocal || !all.contains(ip)) continue;
       ports.putIfAbsent(ip, () => int.parse(c[2]!));
     }
-    final addr =
-        ports.keys.where((ip) => ip == preferred).firstOrNull ??
-        ports.keys
-            .where(
-              (ip) => !ip.isLoopback && ip.type == InternetAddressType.IPv4,
-            )
-            .firstOrNull ??
-        ports.keys.firstOrNull;
-    if (addr == null) {
+    int rank(InternetAddress ip) => relayRouteRank(
+      ip,
+      interfaces.firstWhere((i) => i.addresses.contains(ip)).name,
+      preferred,
+    );
+    final choices = ports.keys.toList()
+      ..sort((a, b) => rank(a).compareTo(rank(b)));
+    RawDatagramSocket? bound;
+    for (final ip in choices) {
+      if (_closed) throw const SocketException('Closed');
+      try {
+        bound = await RawDatagramSocket.bind(ip, 0);
+        break;
+      } on SocketException {
+        // The interface may have vanished during gathering.
+      }
+    }
+    if (bound == null) {
       throw const Problem('No usable WebRTC network. Check your connection.');
     }
-    _port = ports[addr];
-    final udp = await RawDatagramSocket.bind(addr, 0);
+    final udp = bound;
+    final addr = udp.address;
+    _port = ports[addr]!;
     if (_closed) {
       udp.close();
       throw const SocketException('Closed');
@@ -359,7 +397,13 @@ class RelayMedia {
         if (d.address.address == addr.address &&
             d.port == _port &&
             d.data.length <= 4096) {
-          _pipe?.ws.add(d.data);
+          final link = _pipe;
+          if (link != null) {
+            link.ws.add(d.data);
+          } else if (_earlyChecks.length < 8 && !_closed) {
+            // The host can start ICE before the viewer joins the media pipe.
+            _earlyChecks.add(d.data);
+          }
         }
       }
     }, onError: (_) => close());
@@ -402,6 +446,10 @@ class RelayMedia {
     }
     _pipe = pipe;
     try {
+      for (final packet in _earlyChecks) {
+        pipe.ws.add(packet);
+      }
+      _earlyChecks.clear();
       while (!_closed && await pipe.messages.moveNext()) {
         final bytes = pipe.messages.current as List<int>;
         if (_port != null && bytes.isNotEmpty && bytes.length <= 4096) {
@@ -417,6 +465,7 @@ class RelayMedia {
   void close() {
     if (_closed) return;
     _closed = true;
+    _earlyChecks.clear();
     _udp?.close();
     _pipe?.close();
     onDisconnect?.call();

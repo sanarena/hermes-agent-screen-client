@@ -338,9 +338,12 @@ class PeerStream extends DesktopStream {
       }
       await _done.future;
       if (width == 0) {
-        throw const Problem(
-          'WebRTC disconnected before the first frame. Check your LAN or VPN.',
-          502,
+        throw Problem(
+          route == null
+              ? 'WebRTC disconnected before the first frame. Check your LAN or VPN.'
+              : 'Paired, but the video link failed. Check the internet connection on both devices and try again.',
+          // A new call would reopen the system sharing prompt.
+          route == null ? 502 : 503,
         );
       }
     } finally {

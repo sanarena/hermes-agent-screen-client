@@ -116,7 +116,7 @@ class PeerHost extends ChangeNotifier {
   Timer? _expiry;
   DateTime? expires;
   bool _disposed = false, _busy = false, _writing = false;
-  bool get busy => _busy;
+  bool get busy => _busy || _preparing;
   bool get running => _server != null;
   String? get connected => _call?.name;
   bool get streaming => _call?.streaming ?? false;
@@ -193,6 +193,7 @@ class PeerHost extends ChangeNotifier {
               permanently,
               source: _source,
               label: _displayLabel,
+              keepReady: captureReady,
             )
           : null,
     );
@@ -270,6 +271,7 @@ class PeerHost extends ChangeNotifier {
         remote: plan.remote,
         source: plan.source,
         restoring: true,
+        keepReady: plan.keepReady,
       );
     } on SocketException {
       if (identical(plan, _plan)) {
@@ -299,7 +301,13 @@ class PeerHost extends ChangeNotifier {
         _call?.cursorShape(id, packet);
       }
     } else if (call.method == 'captureEnded') {
-      if (call.arguments == _call?.pointerStream) _call?.finish();
+      if (_ready != null && call.arguments == _ready!.id) {
+        stop();
+        notice = 'Screen capture ended. Start hosting again to share.';
+        _update();
+      } else if (call.arguments == _call?.pointerStream) {
+        _call?.finish();
+      }
     } else if (call.method == 'networkChanged') {
       await networkChanged();
     } else if (call.method == 'pauseHosting') {
@@ -322,6 +330,7 @@ class PeerHost extends ChangeNotifier {
     String? source,
     bool remote = true,
     bool remember = false,
+    bool keepReady = false,
     bool restoring = false,
   }) async {
     if (!canHostDesktop) throw const Problem('Hosting is unavailable.');
@@ -427,6 +436,8 @@ class PeerHost extends ChangeNotifier {
       await _listen(InternetAddress.anyIPv6, peerPort, control);
       if (!running) return;
       if (_native) hostPlatform.setMethodCallHandler(_nativeEvent);
+      if (keepReady && Platform.isMacOS) await setKeepReady(true);
+      if (!running || epoch != _epoch) return;
       if (remote) await _startRelay();
       if (!running || epoch != _epoch) return;
       if (!restoring) {
@@ -446,6 +457,58 @@ class PeerHost extends ChangeNotifier {
       _busy = false;
       _update();
     }
+  }
+
+  // A single, explicitly approved display capture belongs to the host.
+  // Viewers borrow it only after authentication. Stop/lock always releases it.
+  MediaStream? _ready;
+  bool _preparing = false;
+  bool get captureReady => _ready != null;
+
+  Future<void> setKeepReady(bool enable) async {
+    if (!Platform.isMacOS ||
+        !running ||
+        _call != null ||
+        _preparing ||
+        enable == captureReady) {
+      return;
+    }
+    final epoch = _epoch;
+    _preparing = true;
+    _update();
+    try {
+      if (enable) {
+        final stream = await _HostCall._pointerCapture();
+        if (stream == null) {
+          throw const Problem(
+            'Keep capture ready requires macOS 13 or later and Screen Recording permission.',
+          );
+        }
+        try {
+          if (!running || _epoch != epoch) return;
+          await _HostCall._idle(stream, true);
+          if (!running || _epoch != epoch) return;
+          _ready = stream;
+          stream.getVideoTracks().single.onEnded = () {
+            if (identical(_ready, stream)) stop();
+          };
+        } finally {
+          if (_ready != stream) await _HostCall._stop(stream);
+        }
+      } else {
+        await _releaseReady();
+      }
+      if (_plan != null && _epoch == epoch && running) rememberHosting(true);
+    } finally {
+      _preparing = false;
+      _update();
+    }
+  }
+
+  Future<void> _releaseReady() async {
+    final stream = _ready;
+    _ready = null;
+    if (stream != null) await _HostCall._stop(stream).catchError((_) {});
   }
 
   @visibleForTesting
@@ -621,6 +684,7 @@ class PeerHost extends ChangeNotifier {
     unawaited(_remote?.close(force: true));
     _remote = null;
     _once.clear();
+    unawaited(_releaseReady());
     if (phoneHost) unawaited(_releasePhone());
 
     _control = false;
@@ -719,11 +783,11 @@ class PeerHost extends ChangeNotifier {
       final id = digest(auth.substring(7));
       if (path == '/connect') {
         if (!devices.containsKey(id)) return deny(401);
-        if (_call != null) return deny(409);
+        if (_call != null || _preparing) return deny(409);
         final data =
             jsonDecode(utf8.decode(await bounded(r, maxSignal))) as Json;
         if (!current() || !devices.containsKey(id)) return deny(401);
-        if (_call != null) return deny(409);
+        if (_call != null || _preparing) return deny(409);
         final resume = data['resume'];
         if (resume != null &&
             (resume is! String ||
@@ -767,10 +831,11 @@ class PeerHost extends ChangeNotifier {
                 separateCursor: data['cursorShape'] == 1,
                 compact: data['compact'] == true,
                 phone: _phone,
+                ready: _ready,
                 relayed: relayed,
                 address: server.address,
               )
-              .timeout(const Duration(seconds: 18));
+              .timeout(Duration(seconds: Platform.isMacOS ? 50 : 18));
           if (!current() || _call != call) return deny(403);
           out.write(
             jsonEncode({
@@ -861,8 +926,9 @@ class _HostCall {
     required bool relayed,
     required InternetAddress address,
     MediaStream? phone,
+    MediaStream? ready,
   }) async {
-    _deadline = Timer(const Duration(seconds: 30), end);
+    _deadline = Timer(Duration(seconds: Platform.isMacOS ? 60 : 30), end);
     final peer = await newPeer();
     if (closed) {
       await peer.close();
@@ -993,7 +1059,12 @@ class _HostCall {
       throw const Problem('The selected display is no longer available.');
     }
     if (closed) throw StateError('closed');
-    final local = separateCursor && control && Platform.isMacOS
+    if (ready != null) {
+      _borrowed = ready;
+      await _idle(ready, false);
+      if (closed) throw StateError('closed');
+    }
+    final local = ready == null && separateCursor && control && Platform.isMacOS
         ? await _pointerCapture()
         : null;
     if (closed) {
@@ -1002,6 +1073,7 @@ class _HostCall {
     }
     final stream =
         phone ??
+        ready ??
         local ??
         await navigator.mediaDevices.getDisplayMedia({
           'audio': false,
@@ -1012,12 +1084,13 @@ class _HostCall {
           },
         });
     if (closed) {
-      if (phone == null) await _stop(stream);
+      if (phone == null && ready == null) await _stop(stream);
       throw StateError('closed');
     }
-    if (phone == null) _capture = stream;
+    if (phone == null && ready == null) _capture = stream;
+    if (separateCursor && control) pointerStream = (local ?? ready)?.id;
     final track = stream.getVideoTracks().single;
-    if (phone == null) track.onEnded = finish;
+    if (_capture != null) track.onEnded = finish;
     _sender = await peer.addTrack(track, stream);
     if (closed) throw StateError('closed');
     final answer = await localDescription(
@@ -1103,26 +1176,31 @@ class _HostCall {
 
   String? pointerStream;
 
-  Future<MediaStream?> _pointerCapture() async {
+  MediaStream? _borrowed;
+  static Future<void> _idle(MediaStream stream, bool idle) =>
+      hostPlatform.invokeMethod<void>('idleCapture', [stream.id, idle]);
+
+  static Future<MediaStream?> _pointerCapture() async {
     final stream = await createLocalMediaStream('desktop');
     try {
-      if (!closed &&
-          await hostPlatform.invokeMethod<bool>(
-                'startPointerCapture',
-                stream.id,
-              ) ==
-              true) {
+      if (await hostPlatform.invokeMethod<bool>(
+            'startPointerCapture',
+            stream.id,
+          ) ==
+          true) {
         // flutter_webrtc registers a track added by the native capturer
         // only when refreshing the stream. getTracks() is a cached snapshot.
         // ignore: deprecated_member_use
         await stream.getMediaTracks();
         if (stream.getVideoTracks().length == 1) {
-          pointerStream = stream.id;
           return stream;
         }
       }
+    } on MissingPluginException {
+      // Retain the standard display capturer on older plugin builds.
     } catch (_) {
-      // Retain the standard display capturer on older macOS / plugin builds.
+      await _stop(stream);
+      throw const Problem('Screen capture was stopped or denied on the Mac.');
     }
     await _stop(stream);
     return null;
@@ -1172,7 +1250,7 @@ class _HostCall {
     }
   }
 
-  Future<void> _stop(MediaStream stream) async {
+  static Future<void> _stop(MediaStream stream) async {
     if (Platform.isMacOS) {
       await hostPlatform
           .invokeMethod<void>('stopPointerCapture', stream.id)
@@ -1196,6 +1274,10 @@ class _HostCall {
     _deadline?.cancel();
     _throttle?.cancel();
     _release();
+    if (_borrowed case final stream?) {
+      _borrowed = null;
+      unawaited(_idle(stream, true).catchError((_) {}));
+    }
     if (control || _portal) {
       unawaited(hostPlatform.invokeMethod<void>('disarm').catchError((_) {}));
     }

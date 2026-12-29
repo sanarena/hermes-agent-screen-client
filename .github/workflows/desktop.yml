@@ -25,7 +25,7 @@ jobs:
             arch: x64
             output: build/windows/x64/runner/Release
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -33,11 +33,27 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake libssl-dev libicu-dev zlib1g-dev ninja-build pkg-config libgtk-3-dev libsecret-1-dev libxtst-dev libpipewire-0.3-dev libyuv-dev xvfb xauth
+          sudo apt-get install -y clang cmake libssl-dev libavcodec-dev libavutil-dev libva-dev libicu-dev zlib1g-dev ninja-build pkg-config libgtk-3-dev libsecret-1-dev libxtst-dev libpipewire-0.3-dev libyuv-dev xvfb xauth
       - if: runner.os == 'Windows'
         run: |
           echo "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
           vcpkg install openssl:x64-windows-static-md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Build only the H.264 decoder and DXVA2 using the runner's vcpkg port.
+          $overlay = "$env:RUNNER_TEMP/ports"
+          New-Item -ItemType Directory -Force $overlay | Out-Null
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/ports/ffmpeg" "$overlay/ffmpeg" -Recurse
+          $port = "$overlay/ffmpeg/portfile.cmake"
+          $source = Get-Content $port -Raw
+          if (!$source.Contains('--enable-avcodec')) { throw 'Unexpected FFmpeg port' }
+          $source = $source.Replace('--enable-avcodec','--enable-avcodec --disable-everything --enable-decoder=h264 --enable-parser=h264 --enable-hwaccel=h264_dxva2')
+          Set-Content $port ("set(VCPKG_BUILD_TYPE release)`n" + $source)
+          vcpkg install 'ffmpeg[core,avcodec]:x64-windows' "--overlay-ports=$overlay"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Include matching source and the build recipe for the LGPL DLLs.
+          $src = Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT/buildtrees/ffmpeg/src" -Directory | Select-Object -First 1
+          if (!$src) { throw 'FFmpeg sources missing' }
+          tar -czf "$env:RUNNER_TEMP/FFmpeg-source.tar.gz" -C $src.FullName . -C $overlay ffmpeg
       - name: Check desktop input
         run: |
           cmake -S native/desktop -B build/native-check
@@ -67,6 +83,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build $obj --config Release --target sfreerdp-server --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH = "$env:VCPKG_ROOT/installed/x64-windows/bin;$env:PATH"
           $dir = "$obj/server/Sample"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$dir/fixture.key" -out "$dir/fixture.crt" -subj "/CN=localhost"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -98,6 +115,7 @@ jobs:
           Start-Sleep 8
           if ($client.HasExited) { throw 'Desktop client exited during startup' }
           Stop-Process -InputObject $client
+          Copy-Item "$env:RUNNER_TEMP/FFmpeg-source.tar.gz" "${{ matrix.output }}/"
           Compress-Archive -Path "${{ matrix.output }}/*" -DestinationPath ScreenRobin-windows-x64.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

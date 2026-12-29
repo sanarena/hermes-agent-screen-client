@@ -39,6 +39,7 @@ enum HostPointer {
 protocol MacScreenCapture: AnyObject {
   var id: String { get }
   func control(_ enabled: Bool)
+  func idle(_ enabled: Bool)
   func pointerMoved()
   func stop()
 }
@@ -58,6 +59,9 @@ final class MacPointerCapture: NSObject, MacScreenCapture, SCStreamOutput, SCStr
   private var previous: Data?
   private var activeTicks = 0
   private var controlling = false
+  private var idleMode = false
+  private let samples = DispatchQueue(label: "dev.hermesscreens.capture", qos: .userInteractive)
+  private var forwardFrames = true  // Owned by samples.
   private var updating = false
   private var stopped = false
 
@@ -90,8 +94,7 @@ final class MacPointerCapture: NSObject, MacScreenCapture, SCStreamOutput, SCStr
     let capture = SCStream(filter: filter, configuration: config, delegate: self)
     try capture.addStreamOutput(
       self, type: .screen,
-      sampleHandlerQueue:
-        DispatchQueue(label: "dev.hermesscreens.capture", qos: .userInteractive))
+      sampleHandlerQueue: samples)
     stream = capture
     try await capture.startCapture()
     if stopped { try? await capture.stopCapture() }
@@ -101,7 +104,7 @@ final class MacPointerCapture: NSObject, MacScreenCapture, SCStreamOutput, SCStr
   func stream(
     _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
   ) {
-    guard type == .screen, let pixels = sample.imageBuffer else { return }
+    guard forwardFrames, type == .screen, let pixels = sample.imageBuffer else { return }
     let frame = RTCVideoFrame(
       buffer: RTCCVPixelBuffer(pixelBuffer: pixels), rotation: ._0,
       timeStampNs: Int64(sample.presentationTimeStamp.seconds * 1e9))
@@ -136,9 +139,20 @@ final class MacPointerCapture: NSObject, MacScreenCapture, SCStreamOutput, SCStr
     }
   }
 
+  func idle(_ enabled: Bool) {
+    guard !stopped, idleMode != enabled else { return }
+    idleMode = enabled
+    samples.async { [weak self] in self?.forwardFrames = !enabled }
+    if enabled { control(false) }
+    updateCursorMode()
+  }
+
   // Serialize configuration changes, including rapid hand-back/takeovers.
   private func updateCursorMode() {
-    guard let stream, !updating, config.showsCursor == controlling else { return }
+    let interval = CMTime(value: 1, timescale: idleMode ? 1 : 60)
+    guard let stream, !updating, !stopped,
+      config.showsCursor == controlling || config.minimumFrameInterval != interval else { return }
+    config.minimumFrameInterval = interval
     updating = true
     config.showsCursor = !controlling
     stream.updateConfiguration(config) { [weak self] error in

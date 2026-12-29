@@ -1,6 +1,6 @@
 // Link only matching device slices. Keep the FFI entry points after stripping.
 RDP_LIB = "$(SRCROOT)/../build/rdp/$(PLATFORM_NAME)/libHermesRDP.a"
-RDP_EXPORTS = -Wl,-u,_hs_open,-u,_hs_error,-u,_hs_close,-u,_hs_input,-u,_hs_paste,-u,_hs_poll,-u,_hs_wake_new,-u,_hs_wake_set,-u,_hs_wake_free
+RDP_EXPORTS = -Wl,-u,_hs_open,-u,_hs_error,-u,_hs_close,-u,_hs_input,-u,_hs_paste,-u,_hs_poll,-u,_hs_wake_new,-u,_hs_wake_set,-u,_hs_wake_free -framework VideoToolbox -framework CoreVideo -framework CoreMedia -framework CoreFoundation
 OTHER_LDFLAGS[sdk=macosx*][arch=arm64] = $(inherited) $(RDP_EXPORTS) $(RDP_LIB) -framework Carbon -framework IOKit
 OTHER_LDFLAGS[sdk=macosx*][arch=x86_64] = $(inherited) $(RDP_EXPORTS) "$(SRCROOT)/../build/rdp/macosx-intel/libHermesRDP.a" -framework Carbon -framework IOKit
 OTHER_LDFLAGS[sdk=iphoneos*][arch=arm64] = $(inherited) $(RDP_EXPORTS) $(RDP_LIB)

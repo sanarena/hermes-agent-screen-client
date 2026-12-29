@@ -7,6 +7,7 @@ class MacHostPlan {
     this.control,
     this.remote,
     this.permanent, {
+    this.keepReady = false,
     this.source,
     this.label,
   });
@@ -14,14 +15,14 @@ class MacHostPlan {
   static const displayKey = 'desktopHostPlan.v1';
   bool matches(Map<String, String> displays) =>
       source != null && label != null && displays[source] == label;
-  final bool control, remote, permanent;
+  final bool control, remote, permanent, keepReady;
   static const key = 'macHostPlan.v1';
 
   String encode() => jsonEncode([
     control,
     remote,
     permanent,
-    if (source != null) ...[source, label],
+    if (source != null) ...[source, label] else if (keepReady) true,
   ]);
 
   static MacHostPlan? read(String? value, {bool display = false}) {
@@ -47,6 +48,14 @@ class MacHostPlan {
           );
         }
         return null;
+      }
+      if (data case [
+        final bool control,
+        final bool remote,
+        final bool permanent,
+        final bool ready,
+      ]) {
+        return MacHostPlan(control, remote, permanent, keepReady: ready);
       }
       if (data case [
         final bool control,

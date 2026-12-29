@@ -1,3 +1,10 @@
+Windows builds use shared FFmpeg libraries (libavcodec and libavutil)
+under the GNU Lesser General Public License, version 2.1 or later.
+See FFmpeg-LICENSE.txt and FFmpeg-source.tar.gz in the Windows distribution
+for copyright, license, corresponding source and vcpkg build recipe. The
+DLLs can be replaced with compatible builds. Linux uses system libraries.
+https://ffmpeg.org/
+
 FreeRDP 3.35.0 and WinPR
 https://github.com/FreeRDP/FreeRDP
 

@@ -1200,9 +1200,18 @@ final class MacScreenHost {
       Task { @MainActor in
         let started = (try? await next.start()) == true
         if !started { next.stop() }
-        result(started)
+        if started {
+          result(true)
+        } else {
+          result(FlutterError(code: "capture", message: "Screen capture unavailable.", details: nil))
+        }
       }
       return
+    case "idleCapture":
+      guard let args = call.arguments as? [Any], args.count == 2,
+        args[0] as? String == capture?.id, let idle = args[1] as? Bool,
+        available, status != nil else { result(error); return }
+      capture?.idle(idle)
     case "controlPointer":
       if let args = call.arguments as? [Any], args.count == 2,
         args[0] as? String == capture?.id, let enabled = args[1] as? Bool {

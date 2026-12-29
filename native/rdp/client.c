@@ -1,6 +1,11 @@
 // Each session is owned by a Dart worker isolate. FreeRDP runs the clipboard
 // channel on a separate thread. The clipboard and wake event share a lock.
+#include <freerdp/addin.h>
 #include <freerdp/channels/channels.h>
+#include <freerdp/client/rdpgfx.h>
+#include <freerdp/config.h>
+#include <freerdp/dvc.h>
+#include <freerdp/gdi/gfx.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/codec/color.h>
 #include <freerdp/error.h>
@@ -23,6 +28,22 @@
 #define MAX_PIXELS (4096 * 2160)
 #define TEXT_LIMIT (2 * 1024 * 1024)
 extern VIRTUALCHANNELENTRYEX cliprdr_VirtualChannelEntryEx;
+extern VIRTUALCHANNELENTRYEX drdynvc_VirtualChannelEntryEx;
+extern UINT VCAPITYPE rdpgfx_DVCPluginEntry(IDRDYNVC_ENTRY_POINTS *entry);
+
+// Resolve only the graphics plugin we link. The generic provider pulls every
+// unrelated static FreeRDP channel (audio, drives, printers, etc.) into the app.
+static PVIRTUALCHANNELENTRY gfx_plugin(LPCSTR name, LPCSTR subsystem,
+                                       LPCSTR type, DWORD flags) {
+  if (!name || strcmp(name, RDPGFX_CHANNEL_NAME) ||
+      !(flags & FREERDP_ADDIN_CHANNEL_DYNAMIC))
+    return NULL;
+  return WINPR_FUNC_PTR_CAST(&rdpgfx_DVCPluginEntry, PVIRTUALCHANNELENTRY);
+}
+static INIT_ONCE provider_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK register_gfx(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  return freerdp_register_addin_provider(gfx_plugin, 0) == 0;
+}
 #define MAX_AREAS 8
 typedef struct {
   int left, top, right, bottom;
@@ -282,6 +303,13 @@ static UINT send_text(CliprdrClientContext *c,
   return rc;
 }
 static void channel(void *ctx, const ChannelConnectedEventArgs *ev) {
+  if (!strcmp(ev->name, RDPGFX_DVC_CHANNEL_NAME)) {
+    rdpContext *c = ctx;
+    if (ev->pInterface && c->gdi &&
+        !gdi_graphics_pipeline_init(c->gdi, ev->pInterface))
+      freerdp_set_last_error(c, FREERDP_ERROR_POST_CONNECT_FAILED);
+    return;
+  }
   if (strcmp(ev->name, "cliprdr") || !ev->pInterface)
     return;
   Screen *s = ctx;
@@ -294,11 +322,29 @@ static void channel(void *ctx, const ChannelConnectedEventArgs *ev) {
   c->ServerFormatDataRequest = send_text;
 }
 static void unchannel(void *ctx, const ChannelDisconnectedEventArgs *ev) {
+  if (!strcmp(ev->name, RDPGFX_DVC_CHANNEL_NAME)) {
+    rdpContext *c = ctx;
+    if (ev->pInterface && c->gdi)
+      gdi_graphics_pipeline_uninit(c->gdi, ev->pInterface);
+  }
   if (!strcmp(ev->name, "cliprdr"))
     ((Screen *)ctx)->clip = NULL;
 }
 static BOOL channels(freerdp *f) {
   rdpContext *c = f->context;
+  if (freerdp_settings_get_bool(c->settings, FreeRDP_SupportGraphicsPipeline)) {
+    const char *args[] = {RDPGFX_CHANNEL_NAME};
+    ADDIN_ARGV *plugin = freerdp_addin_argv_new(1, args);
+    if (!plugin)
+      return FALSE;
+    if (!freerdp_dynamic_channel_collection_add(c->settings, plugin)) {
+      freerdp_addin_argv_free(plugin);
+      return FALSE;
+    }
+    if (freerdp_channels_client_load_ex(c->channels, c->settings,
+                                        drdynvc_VirtualChannelEntryEx, c->settings))
+      return FALSE;
+  }
   return freerdp_channels_client_load_ex(c->channels, c->settings,
                                          cliprdr_VirtualChannelEntryEx,
                                          c->settings) == 0;
@@ -355,8 +401,24 @@ static Screen *attempt(const char *host, int port, const char *user,
   BOOL_OPT(NlaSecurity, mode == NEGOTIATE);
   BOOL_OPT(ExtSecurity, mode == NEGOTIATE);
   BOOL_OPT(AutoLogonEnabled, mode != WINDOWS_SCREEN);
-  BOOL_OPT(SoftwareGdi, TRUE);
-  BOOL_OPT(SupportGraphicsPipeline, FALSE);
+  if (!InitOnceExecuteOnce(&provider_once, register_gfx, NULL, NULL))
+    return s;
+  // FreeRDP uses SoftwareGdi to select the decoder. Keep the final RGBA
+  // surface in gdi_init for classic bitmap updates and the Flutter renderer.
+  // Run graphics callbacks on the poll worker so the borrowed buffer cannot
+  // be overwritten by drdynvc while Dart snapshots its dirty regions.
+  BOOL_OPT(SynchronousDynamicChannels, TRUE);
+  BOOL_OPT(SupportDynamicChannels, TRUE);
+  BOOL_OPT(SupportGraphicsPipeline, TRUE);
+  BOOL_OPT(SoftwareGdi, FALSE);
+#ifdef WITH_GFX_H264
+  BOOL_OPT(GfxH264, TRUE);
+  BOOL_OPT(GfxAVC444, TRUE);
+  BOOL_OPT(GfxAVC444v2, TRUE);
+#endif
+  BOOL_OPT(GfxCodecAV1, FALSE);
+  BOOL_OPT(GfxCodecAV2, FALSE);
+  BOOL_OPT(GfxCodecHEVC, FALSE);
   BOOL_OPT(RemoteFxCodec, TRUE);
   BOOL_OPT(NSCodec, TRUE);
   BOOL_OPT(RedirectClipboard, TRUE);

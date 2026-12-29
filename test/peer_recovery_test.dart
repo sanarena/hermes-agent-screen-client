@@ -113,6 +113,22 @@ void main() {
       health.close();
     },
   );
+  testWidgets('a failed media setup does not reopen capture in a loop', (
+    t,
+  ) async {
+    final call = Call();
+    await call.connect();
+    call.show(false);
+    call.current.interrupt();
+    await t.pump();
+    call.errors.add(const Problem('Video link failed.', 503));
+    call.show(true);
+    await t.pump();
+    await t.pump(const Duration(minutes: 2));
+    expect(call.attempts, [null, 'call']);
+    expect(call.failure, isNotNull);
+    await call.close();
+  });
   for (final control in [true, false]) {
     testWidgets(
       'background loss waits for return and restores control = $control',

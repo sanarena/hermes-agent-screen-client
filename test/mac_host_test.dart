@@ -18,6 +18,7 @@ class _Host extends PeerHost {
     String? source,
     bool remote = true,
     bool remember = false,
+    bool keepReady = false,
     bool restoring = false,
   }) async {
     starts.add((control, remote, restoring));
@@ -46,6 +47,22 @@ void main() {
     await done.future;
   }
 
+  test(
+    'Capture readiness is explicit and independent of permanent pairing',
+    () {
+      const ready = MacHostPlan(true, true, false, keepReady: true);
+      expect(MacHostPlan.read(ready.encode())!.keepReady, isTrue);
+      expect(MacHostPlan.read('[true,true,true]')!.keepReady, isFalse);
+      expect(MacHostPlan.read(ready.encode(), display: true), isNull);
+      expect(
+        MacHostPlan.read(
+          '[true,true,true,"display","Monitor"]',
+          display: true,
+        )!.keepReady,
+        isFalse,
+      );
+    },
+  );
   test('Only explicit, well formed choices can restore a host', () {
     for (final value in [
       null,

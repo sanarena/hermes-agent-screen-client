@@ -478,7 +478,9 @@ class Session {
             }
           }),
     );
-    await first.future.timeout(Duration(seconds: viewOnly ? 65 : 24));
+    await first.future.timeout(
+      Duration(seconds: viewOnly || device?.peer == true ? 70 : 24),
+    );
     if (!valid()) return;
     active = true;
     if (control) stream.localPointer(true);

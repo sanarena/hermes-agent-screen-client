@@ -50,8 +50,8 @@ cmake -S FreeRDP-3.35.0 -B obj "${cmake_args[@]}" -DCMAKE_OSX_ARCHITECTURES="$ar
  -DWITH_AAD=OFF -DWITH_MACAUDIO=OFF -DWITH_SMARTCARD_EMULATE=OFF -DWITH_URBDRC=OFF \
  -DCHANNEL_URBDRC=OFF -DWITH_WEBVIEW=OFF -DOPENSSL_USE_STATIC_LIBS=TRUE -DWITH_ICU=OFF \
  -DWITH_PKCS11=OFF -DWITH_CAIRO=OFF -DWITH_DSP_FFMPEG=OFF -DWITH_SDL_AUDIO=OFF \
- -DWITH_OPUS=OFF -DWITH_SMARTCARD_PCSC=OFF -DWITH_CLIPRDR_FILE_APPLE=OFF -DWITH_APPLE_VIDEOTOOLBOX=OFF \
- -DWITH_WINPR_UTILS=OFF -DWITH_GFX_H264=OFF -DWITH_CCACHE=OFF -DWITH_LIBUSB=OFF \
+ -DWITH_OPUS=OFF -DWITH_SMARTCARD_PCSC=OFF -DWITH_CLIPRDR_FILE_APPLE=OFF -DWITH_APPLE_VIDEOTOOLBOX=ON \
+ -DWITH_WINPR_UTILS=OFF -DWITH_GFX_H264=ON -DWITH_CCACHE=OFF -DWITH_LIBUSB=OFF \
  -DWITH_DSP_EXPERIMENTAL=OFF -DWITH_JSONC=OFF \
  -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF "-DCMAKE_C_FLAGS=-Wno-deprecated-declarations -ffile-prefix-map=$out=." \
  -DOPENSSL_SSL_LIBRARY="$out/ssl/lib/libssl.a" -DOPENSSL_CRYPTO_LIBRARY="$out/ssl/lib/libcrypto.a" \
@@ -59,4 +59,4 @@ cmake -S FreeRDP-3.35.0 -B obj "${cmake_args[@]}" -DCMAKE_OSX_ARCHITECTURES="$ar
 cmake --build obj -j"$jobs" --target install
 xcrun --sdk "$platform" clang -arch "$arch" "$minimum" -O3 -Wno-deprecated-declarations \
  -Isdk/include/freerdp3 -Isdk/include/winpr3 -Issl/include -c "$root/native/rdp/client.c" -o bridge.o
-xcrun libtool -static -o libHermesRDP.a bridge.o sdk/lib/*.a obj/channels/*/common/*.a ssl/lib/lib{ssl,crypto}.a
+xcrun libtool -static -o libHermesRDP.a bridge.o sdk/lib/lib{freerdp-client3,freerdp3,winpr3}.a obj/channels/*/common/*.a ssl/lib/lib{ssl,crypto}.a

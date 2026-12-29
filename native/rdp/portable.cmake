@@ -36,11 +36,22 @@ list(APPEND opts -DCHANNEL_URBDRC=OFF)
 if(ABI)
   # Dart loads this library with dlopen. WinPR's JNI converter requires
   # JNI_OnLoad, so use its native Unicode converter on worker isolates.
-  list(APPEND opts -DWITH_UNICODE_BUILTIN=ON "-DCMAKE_TOOLCHAIN_FILE=$ENV{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake"
+  list(APPEND opts -DWITH_MEDIACODEC=ON -DWITH_UNICODE_BUILTIN=ON "-DCMAKE_TOOLCHAIN_FILE=$ENV{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake"
     "-DANDROID_ABI=${ABI}" -DANDROID_PLATFORM=android-24 -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
     "-DOPENSSL_SSL_LIBRARY=${OUT}/ssl/lib/libssl.a" "-DOPENSSL_CRYPTO_LIBRARY=${OUT}/ssl/lib/libcrypto.a"
     "-DOPENSSL_INCLUDE_DIR=${OUT}/ssl/include" -DOPENSSL_USE_STATIC_LIBS=ON)
-elseif(WIN32)
+else()
+  # System FFmpeg on Linux, redistributable shared LGPL libraries on Windows.
+  # FreeRDP selects VA-API / DXVA2 and falls back to software decoding.
+  list(APPEND opts -DWITH_FFMPEG=ON -DWITH_VIDEO_FFMPEG=ON -DWITH_FFMPEG_HWACCEL=ON)
+endif()
+if(WIN32 AND NOT ABI)
+  file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}/installed/x64-windows" ffmpeg)
+  foreach(lib avcodec avutil)
+    string(TOUPPER "${lib}" component)
+    list(APPEND opts "-D${component}_INCLUDE_DIRS=${ffmpeg}/include"
+      "-D${component}_LIBRARIES=${ffmpeg}/lib/${lib}.lib")
+  endforeach()
   list(APPEND opts -A x64 -DOPENSSL_USE_STATIC_LIBS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
     "-DCMAKE_TOOLCHAIN_FILE=$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
     -DVCPKG_TARGET_TRIPLET=x64-windows-static-md)

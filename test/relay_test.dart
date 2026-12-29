@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +18,34 @@ class _Live extends LiveTestWidgetsFlutterBinding {
 
 void main() {
   _Live();
+  test('relay prefers loopback for the local ICE hop, then Wi-Fi over VPN', () {
+    final vpn = InternetAddress('10.0.0.3');
+    final wifi = InternetAddress('192.0.2.3');
+    final rank = relayRouteRank(wifi, 'en0', vpn);
+    expect(
+      relayRouteRank(InternetAddress.loopbackIPv4, 'lo0', wifi),
+      lessThan(rank),
+    );
+    expect(
+      relayRouteRank(InternetAddress.loopbackIPv6, 'lo0', wifi),
+      lessThan(rank),
+    );
+    expect(rank, lessThan(relayRouteRank(vpn, 'utun0', vpn)));
+    expect(rank, lessThan(relayRouteRank(vpn, 'wg0', null)));
+  });
+  test(
+    'relay only uses local UDP candidates and ranks independently of SDP order',
+    () async {
+      final media = RelayMedia();
+      addTearDown(media.close);
+      await media.prepare(
+        'a=candidate:1 1 udp 500 192.0.2.20 50123 typ host\r\n'
+        'a=candidate:2 1 udp 400 ::1 50123 typ host\r\n'
+        'a=candidate:3 1 udp 100 127.0.0.1 50123 typ host\r\n',
+      );
+      expect(media.candidate, contains(' 127.0.0.1 '));
+    },
+  );
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   test(
     'Support code accepts the printed groups without ambiguous characters',

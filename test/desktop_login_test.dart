@@ -25,6 +25,7 @@ class _Host extends PeerHost {
     String? source,
     bool remote = true,
     bool remember = false,
+    bool keepReady = false,
     bool restoring = false,
   }) async {
     if (fail) throw PlatformException(code: 'denied');

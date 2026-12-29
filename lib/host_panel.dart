@@ -79,6 +79,7 @@ class _HostPanelState extends State<HostPanel> {
   bool control = false,
       loading = true,
       remote = true,
+      keepReady = false,
       remember = Platform.isMacOS;
   AppLifecycleListener? _life;
   bool _waitingForAccess = false;
@@ -201,6 +202,7 @@ class _HostPanelState extends State<HostPanel> {
     setState(() => error = null);
     try {
       await host.start(
+        keepReady: keepReady,
         remember: !phoneHost && source != portalDisplay && remember,
         remote: remote,
         control: control,
@@ -514,6 +516,34 @@ class _HostPanelState extends State<HostPanel> {
                       : (value) {
                           setState(() => remember = value);
                           if (host.running) host.rememberHosting(value);
+                        },
+                ),
+              if (Platform.isMacOS)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Keep capture ready'),
+                  subtitle: const Text(
+                    'Keep the sharing indicator on between visits so paired devices can reconnect without a new capture prompt. Stops on lock or Stop hosting. macOS may ask again when hosting resumes.',
+                  ),
+                  value: host.running
+                      ? host.captureReady
+                      : host.savedHost?.keepReady ?? keepReady,
+                  onChanged: host.busy || host.waiting || host.connected != null
+                      ? null
+                      : (value) async {
+                          setState(() {
+                            keepReady = value;
+                            error = null;
+                          });
+                          if (!host.running) return;
+                          try {
+                            await host.setKeepReady(value);
+                          } catch (e) {
+                            if (!mounted) return;
+                            setState(
+                              () => error = e is Problem ? e.message : 'Allow Screen Recording for ScreenRobin and try again.',
+                            );
+                          }
                         },
                 ),
               DesktopLoginItem(key: _login),
