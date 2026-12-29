@@ -300,7 +300,7 @@ func main() {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		fmt.Fprintln(w, "Hermes Screens · Remote support\n\nUse the Hermes Screens app to enter a pairing code. Only share a code with someone you trust. Never share a password or payment details.")
+		fmt.Fprintln(w, "ScreenRobin · Remote support\n\nUse the ScreenRobin app to enter a pairing code. Only share a code with someone you trust. Never share a password or payment details.")
 	})
 	log.Fatal((&http.Server{Addr: ":8080", Handler: mux, MaxHeaderBytes: 8192, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}).ListenAndServe())
 }

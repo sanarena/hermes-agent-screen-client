@@ -73,8 +73,8 @@ class ScreenShareService : Service(), DisplayManager.DisplayListener {
                 Notification.Builder(this, CHANNEL)
             } else Notification.Builder(this)
             val notification = builder.setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle(if (control) "Hermes Screens · Remote control allowed"
-                    else "Hermes Screens is sharing your screen")
+                .setContentTitle(if (control) "ScreenRobin · Remote control allowed"
+                    else "ScreenRobin is sharing your screen")
                 .setContentText("Tap to manage access").setOngoing(true)
                 .setContentIntent(open).addAction(android.R.drawable.ic_menu_close_clear_cancel,
                     "Stop sharing", stop).build()

@@ -93,7 +93,7 @@ class Screens extends StatelessWidget {
       trackWindow = false;
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Hermes Screens',
+    title: 'ScreenRobin',
     debugShowCheckedModeBanner: false,
     theme: screensTheme,
     home: child ?? Home(library!, trackWindow: trackWindow),
@@ -1339,7 +1339,7 @@ class _HomeState extends State<Home> {
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'Hermes Screens',
+                  'ScreenRobin',
                   style: TextStyle(
                     fontSize: small ? 20 : 25,
                     fontWeight: FontWeight.w700,
@@ -2884,7 +2884,7 @@ class _LoginState extends State<Login> {
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
-                        child: Text('Hermes Screens · WebRTC'),
+                        child: Text('ScreenRobin · WebRTC'),
                       ),
                     ),
                     if (rdpAvailable)
@@ -3500,7 +3500,7 @@ class _RemotePairState extends State<RemotePair> {
                 ? 'Disconnect the viewer to pair again. You can rename this screen now.'
                 : widget.editing
                 ? 'Leave the code blank to rename this screen. Enter a new code to replace the saved pairing.'
-                : 'Ask the person sharing their screen for the eight characters shown in Hermes Screens.',
+                : 'Ask the person sharing their screen for the eight characters shown in ScreenRobin.',
           ),
 
           const SizedBox(height: 16),

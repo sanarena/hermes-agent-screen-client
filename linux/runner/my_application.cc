@@ -46,11 +46,11 @@ static void my_application_activate(GApplication* application) {
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
-    gtk_header_bar_set_title(header_bar, "Hermes Screens");
+    gtk_header_bar_set_title(header_bar, "ScreenRobin");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   } else {
-    gtk_window_set_title(window, "Hermes Screens");
+    gtk_window_set_title(window, "ScreenRobin");
   }
 
   gtk_window_set_default_size(window, 1280, 720);
@@ -58,7 +58,7 @@ static void my_application_activate(GApplication* application) {
   if (executable != nullptr) {
     g_autofree gchar* bundle = g_path_get_dirname(executable);
     g_autofree gchar* icon =
-        g_build_filename(bundle, "data", "hermes-screens.png", nullptr);
+        g_build_filename(bundle, "data", "screenrobin.png", nullptr);
     gtk_window_set_icon_from_file(window, icon, nullptr);
   }
 

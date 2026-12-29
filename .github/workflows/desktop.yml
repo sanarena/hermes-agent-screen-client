@@ -57,18 +57,18 @@ jobs:
           test -f ${{ matrix.output }}/lib/libhs_wayland.so
           ldd -r ${{ matrix.output }}/lib/libhs_wayland.so > build/wayland-libs.txt
           if grep -E 'not found|undefined symbol' build/wayland-libs.txt; then exit 1; fi
-          timeout 8s xvfb-run -a ${{ matrix.output }}/hermes_screens || test $? = 124
-          tar -czf Hermes-Screens-linux-${{ matrix.arch }}.tar.gz -C ${{ matrix.output }} .
+          timeout 8s xvfb-run -a ${{ matrix.output }}/screenrobin || test $? = 124
+          tar -czf ScreenRobin-linux-${{ matrix.arch }}.tar.gz -C ${{ matrix.output }} .
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $client = Start-Process -FilePath "${{ matrix.output }}/hermes_screens.exe" -PassThru
+          $client = Start-Process -FilePath "${{ matrix.output }}/ScreenRobin.exe" -PassThru
           Start-Sleep 8
           if ($client.HasExited) { throw 'Desktop client exited during startup' }
           Stop-Process -InputObject $client
-          Compress-Archive -Path "${{ matrix.output }}/*" -DestinationPath Hermes-Screens-windows-x64.zip
+          Compress-Archive -Path "${{ matrix.output }}/*" -DestinationPath ScreenRobin-windows-x64.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ matrix.platform }}-${{ matrix.arch }}
-          path: Hermes-Screens-${{ matrix.platform }}-${{ matrix.arch }}.*
+          path: ScreenRobin-${{ matrix.platform }}-${{ matrix.arch }}.*
           if-no-files-found: error

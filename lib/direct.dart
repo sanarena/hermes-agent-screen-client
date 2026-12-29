@@ -9,7 +9,7 @@ import 'hermes.dart';
 enum DeviceKind {
   rtc(
     'WebRTC',
-    'On the remote desktop, open Hermes Screens → Host this Mac or Host this computer. On a phone, choose the screen sharing option. Compare the fingerprint and enter the pairing code.',
+    'On the remote desktop, open ScreenRobin → Host this Mac or Host this computer. On a phone, choose the screen sharing option. Compare the fingerprint and enter the pairing code.',
   ),
   ssh(
     'SSH',

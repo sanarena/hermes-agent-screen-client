@@ -35,13 +35,13 @@ void main() {
       for (final title in [
         'Add your first server',
         'Hermes Agent Screens',
-        'Hermes Screens · WebRTC',
+        'ScreenRobin · WebRTC',
       ]) {
         await t.tap(find.text(title).last);
         await t.pumpAndSettle();
       }
       expect(
-        find.textContaining('On the remote desktop, open Hermes Screens'),
+        find.textContaining('On the remote desktop, open ScreenRobin'),
         findsOneWidget,
       );
       expect(find.text('Continue'), findsOneWidget);

@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "dev.hermesscreens" "\0"
-            VALUE "FileDescription", "Hermes Screens" "\0"
+            VALUE "FileDescription", "ScreenRobin" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "Hermes Screens" "\0"
+            VALUE "InternalName", "ScreenRobin" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 dev.hermesscreens. All rights reserved." "\0"
-            VALUE "OriginalFilename", "hermes_screens.exe" "\0"
-            VALUE "ProductName", "Hermes Screens" "\0"
+            VALUE "OriginalFilename", "ScreenRobin.exe" "\0"
+            VALUE "ProductName", "ScreenRobin" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

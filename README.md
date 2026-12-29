@@ -1,6 +1,12 @@
-# Hermes Screens
+# ScreenRobin
+
+**Every screen within reach.**
 
 A remote desktop client for Windows, macOS, Linux, iPhone, iPad and Android. Connect to a desktop or SSH terminal by IP or hostname and keep Hermes Agent Screens in the same library. The library starts empty.
+
+### Upgrading from Hermes Screens
+
+Close the old app and install ScreenRobin under the same user account. Your library and pairings carry over. On Windows, the first launch moves the old profile to the new name and leaves an existing ScreenRobin profile untouched. If you used **Open at login** on Windows or Linux, turn it on again in ScreenRobin to update the launch path.
 
 ## Host a screen from the same app
 
@@ -16,13 +22,13 @@ Hosting starts only when you choose **Start hosting**. No Hermes server or user 
 
 ### Help someone on a phone
 
-**Android.** Choose **Share this phone**. For watching, leave **Allow remote control** off and choose the app or display to share. For control, turn it on, read the disclosure and select **Open Accessibility**. Enable **Hermes Screens remote control** in the Android Accessibility settings and return to the app. Check that control is on before you choose **Start hosting**. Approve sharing the full screen. Only allow people you trust, including any previously paired devices. Use a new code to revoke old pairings.
+**Android.** Choose **Share this phone**. For watching, leave **Allow remote control** off and choose the app or display to share. For control, turn it on, read the disclosure and select **Open Accessibility**. Enable **ScreenRobin remote control** in the Android Accessibility settings and return to the app. Check that control is on before you choose **Start hosting**. Approve sharing the full screen. Only allow people you trust, including any previously paired devices. Use a new code to revoke old pairings.
 
 While that share is running, click **Connect** on the saved card to control the phone. Click to tap, hold to long-press, drag to swipe, scroll with a wheel or two fingers, and right-click to go back. The viewer also offers Android Back, Home and Recent apps. On Android 13 or later, focus a compatible text field before typing or sending plain text. The editor bridge skips password fields. On older phones, use the phone’s on-screen keyboard. File transfer and reading the phone’s clipboard are unavailable.
 
 **Stop hosting** or lock the phone to end control. Permanent pairing remembers who can connect. Android still requires local approval for each new [screen capture](https://developer.android.com/media/grow/media-projection). Control starts off in a new sharing dialog. The [accessibility service](https://developer.android.com/guide/topics/ui/accessibility/service) dispatches gestures and uses the active editor while controlling. It does not inspect the UI tree or monitor local key presses. Disable it in Android Accessibility at any time. Android or individual apps may block sharing, input or sensitive screens.
 
-**iPhone and iPad.** Hosting is view-only. Keep Hermes Screens in the foreground for code-based app sharing. **Local iOS broadcast** uses the separate LAN broadcast workflow. Apple’s [FaceTime remote control](https://support.apple.com/guide/iphone/iph5d70f34a3/ios) is separate, subject to availability and requires local approval. iOS viewers can control Android hosts.
+**iPhone and iPad.** Hosting is view-only. Keep ScreenRobin in the foreground for code-based app sharing. **Local iOS broadcast** uses the separate LAN broadcast workflow. Apple’s [FaceTime remote control](https://support.apple.com/guide/iphone/iph5d70f34a3/ios) is separate, subject to availability and requires local approval. iOS viewers can control Android hosts.
 
 ### Desktop hosting
 
@@ -36,7 +42,7 @@ The [relay](relay/) handles code lookup, signaling and WebRTC datagrams via outb
 
 ### Open at login
 
-The first time you successfully start hosting on a supported desktop, Hermes Screens asks whether to open when you sign in. Choosing **No thanks** or dismissing the prompt keeps startup off. To change your choice later, open **Host this computer** (or **Host this Mac**) and use **Open at login**. The setting applies to your user account.
+The first time you successfully start hosting on a supported desktop, ScreenRobin asks whether to open when you sign in. Choosing **No thanks** or dismissing the prompt keeps startup off. To change your choice later, open **Host this computer** (or **Host this Mac**) and use **Open at login**. The setting applies to your user account.
 
 - **Windows** adds a shortcut to your Startup folder. Check Settings → Apps → Startup if Windows has disabled it.
 - **Linux** uses your desktop’s XDG autostart directory. If you move the app on Windows or Linux, turn the switch on again in the new copy.
@@ -46,7 +52,7 @@ Windows and Linux open the app without starting a share. On a Mac, **Resume host
 
 ### Connect locally
 
-Turn off **Allow remote support** before starting to keep the host local only. The host listens on all interfaces, including ones added later. It accepts direct connections from local or private LAN and VPN addresses over IPv4 and IPv6. Open **Local connection** for current addresses and the SHA-256 fingerprint. On a LAN with Bonjour, save the Mac’s .local hostname so a DHCP address change doesn’t require editing the card. A saved numeric IP still points at that address. A network change can interrupt live video. The listener stays up and remote support reconnects to the relay with the same host identity when the network returns. On the viewer choose **Add server → Hermes Screens · WebRTC**, enter the address and select **Continue**. Compare the entire fingerprint before entering the code. **Remember pairing** stores a permanent credential in secure storage. Keep signaling port 5943 and WebRTC media ports private.
+Turn off **Allow remote support** before starting to keep the host local only. The host listens on all interfaces, including ones added later. It accepts direct connections from local or private LAN and VPN addresses over IPv4 and IPv6. Open **Local connection** for current addresses and the SHA-256 fingerprint. On a LAN with Bonjour, save the Mac’s .local hostname so a DHCP address change doesn’t require editing the card. A saved numeric IP still points at that address. A network change can interrupt live video. The listener stays up and remote support reconnects to the relay with the same host identity when the network returns. On the viewer choose **Add server → ScreenRobin · WebRTC**, enter the address and select **Continue**. Compare the entire fingerprint before entering the code. **Remember pairing** stores a permanent credential in secure storage. Keep signaling port 5943 and WebRTC media ports private.
 
 The host accepts one viewer at a time. **Disconnect** ends that session. **Revoke** also removes the viewer’s permission to reconnect. Use **Stop hosting** in the library or the Mac menu bar to turn the server off. Stop sharing before leaving a Windows or Linux host unattended. Quitting the host app ends sharing on all platforms.
 
@@ -60,7 +66,7 @@ With desktop control enabled, updated WebRTC peers sync new clipboard text and s
 
 ### Linux desktops
 
-Download the **linux-x64** or **linux-arm64** archive matching your computer. Extract it and run `./hermes_screens` from the extracted directory. Keep the `lib` and `data` directories beside the executable. Both builds target Ubuntu 24.04 or compatible systems.
+Download the **linux-x64** or **linux-arm64** archive matching your computer. Extract it and run `./screenrobin` from the extracted directory. Keep the `lib` and `data` directories beside the executable. Both builds target Ubuntu 24.04 or compatible systems.
 
 - **Wayland** uses the [Remote Desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) for control and the [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) for view-only sessions. Leave the desired monitor selected and allow remote interaction for keyboard and mouse control. Select just one monitor. If your compositor offers only screen capture, turn off **Allow remote control**. A new hosting session requires desktop approval again.
 - **X11** uses XTEST for control. Select your monitor in the app. X11 hosting and the viewer can run without the optional Wayland module’s libraries.
@@ -101,7 +107,7 @@ On Mac, iPhone or iPad, choose **Add server → RDP · Windows / xrdp**. Enter t
 2. Select **Continue**. Compare the displayed SHA-256 certificate fingerprint with the one supplied by the administrator through a trusted channel. Cancel if you cannot verify it.
 3. Enter your username, `DOMAIN\user` or `user@domain` and your account password. **Remember password** is optional and uses Keychain. Select **Save & connect**. The app checks the pinned certificate on every connection. If it changes, verify the replacement before removing and adding the server again.
 
-Hermes Screens chooses the sign-in method automatically. It normally negotiates Network Level Authentication (NLA). For `AzureAD\user` accounts and saved TLS profiles it first offers certificate-verified TLS, then negotiates NLA if required. If Windows rejects the login, the app can open the remote sign-in screen without sending the password again. To start at that screen on a compatible PC, leave both fields blank.
+ScreenRobin chooses the sign-in method automatically. It normally negotiates Network Level Authentication (NLA). For `AzureAD\user` accounts and saved TLS profiles it first offers certificate-verified TLS, then negotiates NLA if required. If Windows rejects the login, the app can open the remote sign-in screen without sending the password again. To start at that screen on a compatible PC, leave both fields blank.
 
 The [FreeRDP](https://github.com/FreeRDP/FreeRDP) client connects directly inside the viewer. It supports TLS, password-based NLA, the app’s keyboard and touchpad, open-screen switching, and Unicode text clipboard when the host permits it. The initial desktop request is 1600 × 1000. Remote Desktop can start a separate desktop or lock the physical console according to the host configuration. Watch mode suppresses local input but still starts an RDP login.
 
@@ -119,7 +125,7 @@ This first RDP integration covers macOS and physical iOS devices. It excludes RD
 | Windows | Run [TightVNC Server](https://www.tightvnc.com/winst.php) with a primary password. Allow the chosen port only from your private network. The Windows RDP service alone does not provide VNC. |
 | Linux | On an X11 desktop use [TigerVNC x0vncserver](https://tigervnc.org/doc/x0vncserver.html) with a password file and VNC authentication. A Wayland session needs a compatible host that supports that compositor. |
 | Android | Install [droidVNC-NG](https://github.com/bk138/droidVNC-NG), set a password, start the server and approve screen sharing. Grant its optional Accessibility permission only if you want to allow input. |
-| iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Local iOS broadcast** on the empty library or under **Session options**. Choose a private IPv4 address. Turn on **Share only Hermes Screens** to limit capture to this app, then create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
+| iPhone or iPad | **View only** on iOS or iPadOS 27 and later. Use **Local iOS broadcast** on the empty library or under **Session options**. Choose a private IPv4 address. Turn on **Share only ScreenRobin** to limit capture to this app, then create an invitation. On the viewer choose **iPhone or iPad** and enter the address and temporary password. Approve capture in Apple's picker on the sharing device. End with **Stop sharing** or system controls. |
 
 **Network privacy.** Classic VNC authenticates access but does not encrypt screen images, input or clipboard traffic. Use a trusted network, preferably a private VPN. Never forward the port to the public internet. The default port is 5900, or 5901 for iPhone sharing. For a VNC service behind a TLS tunnel with a trusted certificate, enter `vncs://host:port`. Proprietary logins and passwordless VNC are unsupported.
 
@@ -157,7 +163,7 @@ Agent Screen gives each Hermes profile its own remote Linux desktop. You can wat
    hermes computer-use screen status
    ```
 
-3. Refresh the server in Hermes Screens. Choose **All profiles** and select **Start & connect** for the profile you want.
+3. Refresh the server in ScreenRobin. Choose **All profiles** and select **Start & connect** for the profile you want.
 
 **All servers** keeps idle servers visible alongside running screens. **No screens running** means Agent Screen is installed. **Agent Screen not installed** opens a **How to install** guide with copyable commands. If you see **Screens not supported**, check the server platform and Hermes version. The optional client plugins for previews and file transfer are separate from Agent Screen.
 
@@ -269,7 +275,7 @@ For a nearby host, use the remote browser’s standard [cross-device sign-in](ht
 
 To check compatibility, open [passkey-check.html](tool/passkey-check.html) as a local file in Chromium **on the agent screen**. The page checks the browser’s WebAuthn hybrid transport flag. It makes no sign-in requests and sends no data. A positive result does not verify distance, site support or the presence of a matching passkey.
 
-Hermes Screens does not forward Apple Passwords or Touch ID to remote websites. For a distant host, use the site's own second-device approval option where available. Keep your personal password vault off an agent-controlled desktop.
+ScreenRobin does not forward Apple Passwords or Touch ID to remote websites. For a distant host, use the site's own second-device approval option where available. Keep your personal password vault off an agent-controlled desktop.
 
 ### Optional Chromium launcher for XFCE
 
@@ -307,7 +313,7 @@ On the Linux host the plugin provides MIME data and a temporary file for file ma
 
 ## Files and folders
 
-Open **Screen settings** while controlling a screen. **Send files and folders** uses Finder or Files. You can also drop files on a Mac viewer and confirm the destination. Each batch creates a distinct folder in `~/Downloads/Hermes Screens/<profile>/Inbox` on the host. For the other direction, choose **Open remote Outbox**, put the items in that folder on the remote desktop, then **Receive Outbox**. Choose where to save them in Finder or Files. The originals stay in the Outbox. The profile folders are a convenience under the same host user account, not an OS isolation boundary.
+Open **Screen settings** while controlling a screen. **Send files and folders** uses Finder or Files. You can also drop files on a Mac viewer and confirm the destination. Each batch creates a distinct folder in `~/Downloads/ScreenRobin/<profile>/Inbox` on the host. Existing profiles and older plugins may use `~/Downloads/Hermes Screens/<profile>` instead. For the other direction, choose **Open remote Outbox**, put the items in that folder on the remote desktop, then **Receive Outbox**. Choose where to save them in Finder or Files. The originals stay in the Outbox. The profile folders are a convenience under the same host user account, not an OS isolation boundary.
 
 Batches support 512 MiB and 1,024 entries including folders. Hidden items and symbolic links are skipped inside folders. Transfers use 512 KiB chunks and stop if control changes. Keep the screen active until the transfer finishes. Cancel discards partial uploads and Retry restarts the batch. The host expires abandoned transfers after inactivity.
 

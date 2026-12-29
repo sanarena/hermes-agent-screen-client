@@ -1,7 +1,7 @@
 name: hermes_screens
-description: A native viewer for Hermes Agent Screens
+description: ScreenRobin remote desktop, screen sharing and SSH client with Hermes Agent Screens support.
 publish_to: none
-version: 1.14.1+41
+version: 2.0.0+42
 environment:
   sdk: ^3.13.0
 dependencies:

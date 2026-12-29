@@ -44,7 +44,7 @@ class _Host extends PeerHost {
 void main() {
   final messenger =
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
-  const question = 'Open Hermes Screens at login?';
+  const question = 'Open ScreenRobin at login?';
   final changes = <bool>[];
   var status = '';
   setUp(() {

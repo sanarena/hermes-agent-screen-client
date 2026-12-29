@@ -5,13 +5,22 @@
 #include <string>
 
 namespace login_item {
-constexpr wchar_t description[] = L"Open Hermes Screens at login";
+constexpr wchar_t description[] = L"Open ScreenRobin at login";
+constexpr wchar_t oldDescription[] = L"Open Hermes Screens at login";
 
 // Only manage our own shortcut. A query never creates or repairs anything.
 inline std::string configure(const std::wstring& directory,
                              const std::wstring& exe, const bool* enable) {
-  const auto file = directory + L"\\Hermes Screens.lnk";
-  const DWORD attributes = GetFileAttributesW(file.c_str());
+  const auto current = directory + L"\\ScreenRobin.lnk";
+  const auto legacy = directory + L"\\Hermes Screens.lnk";
+  DWORD attributes = GetFileAttributesW(current.c_str());
+  bool upgrade = false;
+  if (attributes == INVALID_FILE_ATTRIBUTES &&
+      GetLastError() == ERROR_FILE_NOT_FOUND) {
+    attributes = GetFileAttributesW(legacy.c_str());
+    upgrade = attributes != INVALID_FILE_ATTRIBUTES;
+  }
+  const auto& file = upgrade ? legacy : current;
   const bool exists = attributes != INVALID_FILE_ATTRIBUTES;
   if (!exists) {
     const DWORD error = GetLastError();
@@ -32,14 +41,14 @@ inline std::string configure(const std::wstring& directory,
     wchar_t text[MAX_PATH] = {};
     if (FAILED(persist->Load(file.c_str(), STGM_READ)) ||
         FAILED(link->GetDescription(text, MAX_PATH)) ||
-        wcscmp(text, description) != 0)
+        wcscmp(text, upgrade ? oldDescription : description) != 0)
       return "conflict";
     if (enable && !*enable)
       return DeleteFileW(file.c_str()) ? "disabled" : "error";
     wchar_t target[MAX_PATH] = {};
     // The shell can store an environment-relative path and expand 8.3
     // names. Compare the resolved path with both forms of our executable.
-    if (SUCCEEDED(link->GetPath(target, MAX_PATH, nullptr, 0))) {
+    if (!upgrade && SUCCEEDED(link->GetPath(target, MAX_PATH, nullptr, 0))) {
       wchar_t expanded[MAX_PATH] = {};
       const DWORD n = GetLongPathNameW(exe.c_str(), expanded, MAX_PATH);
       if (_wcsicmp(target, exe.c_str()) == 0 ||
@@ -54,8 +63,12 @@ inline std::string configure(const std::wstring& directory,
       FAILED(link->SetWorkingDirectory(folder.c_str())) ||
       FAILED(link->SetDescription(description)) ||
       FAILED(link->SetShowCmd(SW_SHOWNORMAL)) ||
-      FAILED(persist->Save(file.c_str(), TRUE)))
+      FAILED(persist->Save(current.c_str(), TRUE)))
     return "error";
+  if (upgrade && !DeleteFileW(legacy.c_str())) {
+    DeleteFileW(current.c_str());
+    return "error";
+  }
   return "enabled";
 }
 

@@ -66,7 +66,7 @@ class PeerIdentity {
   static Future<PeerIdentity> create() => Isolate.run(() {
     final pair = CryptoUtils.generateEcKeyPair();
     final csr = X509Utils.generateEccCsrPem(
-      {'CN': 'Hermes Screens'},
+      {'CN': 'ScreenRobin'},
       pair.privateKey as dynamic,
       pair.publicKey as dynamic,
     );

@@ -63,4 +63,4 @@ var ico=Data([0,0,1,0,1,0,0,0,0,0,1,0,32,0])
 for val in [image.count,22]{var n=UInt32(val).littleEndian;ico.append(Data(bytes:&n,count:4))}
 ico.append(image)
 try! ico.write(to:URL(fileURLWithPath:"windows/runner/resources/app_icon.ico"))
-try! image.write(to: URL(fileURLWithPath:"linux/runner/hermes-screens.png"))
+try! image.write(to: URL(fileURLWithPath:"linux/runner/screenrobin.png"))

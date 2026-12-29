@@ -67,7 +67,9 @@ void main() {
           api.url.host,
           r'''
       set -eu
-      cd "$HOME/Downloads/Hermes Screens/screens-qa-1227"
+      profile="$HOME/Downloads/ScreenRobin/screens-qa-1227"
+      test -d "$profile" || profile="$HOME/Downloads/Hermes Screens/screens-qa-1227"
+      cd "$profile"
       test -z "$(find Inbox -name '.part-*' -print -quit)"
       test ! -e Outbox/Sample
       cp -r Inbox/Transfer*/Sample Outbox/

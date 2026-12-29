@@ -164,7 +164,7 @@ class TransferBatch {
       token = null;
       if (partial != null) {
         final folder = await partial.rename(
-          '$destination/Hermes ${DateTime.now().millisecondsSinceEpoch}',
+          '$destination/ScreenRobin ${DateTime.now().millisecondsSinceEpoch}',
         );
         partial = null;
         if (Platform.isIOS) {
@@ -181,7 +181,7 @@ class TransferBatch {
         }
       }
       return upload
-          ? 'Sent to Downloads/Hermes Screens/${session.profile}/Inbox'
+          ? 'Sent to the remote Inbox for ${session.profile}'
           : 'Received ${manifest.length} items';
     } finally {
       if (partial != null && await partial.exists()) {

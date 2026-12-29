@@ -81,7 +81,15 @@ def safe(name):
 
 
 def paths(root, profile):
-    for part in ("Downloads", "Hermes Screens", safe(profile)):
+    # Keep existing Inbox and Outbox folders in place on upgraded hosts.
+    name = safe(profile)
+    downloads = root / "Downloads"
+    folder = "ScreenRobin"
+    if not (downloads / folder / name).exists() and (
+        downloads / "Hermes Screens" / name
+    ).exists():
+        folder = "Hermes Screens"
+    for part in ("Downloads", folder, name):
         root = root / part
         root.mkdir(exist_ok=True, mode=0o700)
         if root.is_symlink() or not root.is_dir():

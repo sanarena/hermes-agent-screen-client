@@ -40,7 +40,7 @@ class PortalVideo {
     core_ = pw_context_connect_fd(context_, fd, nullptr, 0);
     if (!core_) return false;
     stream_ = pw_stream_new(
-        core_, "Hermes Screens",
+        core_, "ScreenRobin",
         pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY,
                           "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr));
     if (!stream_) return false;

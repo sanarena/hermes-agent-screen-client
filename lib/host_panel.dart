@@ -87,7 +87,7 @@ class _HostPanelState extends State<HostPanel> {
     setState(() {
       _waitingForAccess = false;
       control = ready;
-      error = ready ? null : 'Control is off. Enable Hermes Screens remote control in Android Accessibility, or share view-only.';
+      error = ready ? null : 'Control is off. Enable ScreenRobin remote control in Android Accessibility, or share view-only.';
     });
   }
 
@@ -116,9 +116,9 @@ class _HostPanelState extends State<HostPanel> {
           width: 380,
           child: Text(
             'During this share, a paired helper can use Android Accessibility to tap, swipe, open apps and enter text on your unlocked phone. They can see the entire shared display and act as you. This includes previously paired helpers.\n\n'
-            'Hermes Screens does not read the screen hierarchy or monitor your keystrokes. On Android 13 and later, it uses the focused editor to insert the helper’s text.\n\n'
+            'ScreenRobin does not read the screen hierarchy or monitor your keystrokes. On Android 13 and later, it uses the focused editor to insert the helper’s text.\n\n'
             'Stop sharing or lock the phone to end control.'
-            '${ready ? '' : '\n\nIn Accessibility, select Hermes Screens remote control and enable it, then return here.'}',
+            '${ready ? '' : '\n\nIn Accessibility, select ScreenRobin remote control and enable it, then return here.'}',
           ),
         ),
         actions: [
@@ -237,7 +237,7 @@ class _HostPanelState extends State<HostPanel> {
               Text(
                 phoneHost
                     ? Platform.isIOS
-                          ? 'Share Hermes Screens while this app is open. Your helper can watch but cannot control your iPhone or iPad.'
+                          ? 'Share ScreenRobin while this app is open. Your helper can watch but cannot control your iPhone or iPad.'
                           : control
                           ? 'Share your full screen with a trusted helper. Stop sharing to end access.'
                           : 'Share an app or your whole screen. Your helper can only watch unless you allow remote control.'
@@ -294,7 +294,7 @@ class _HostPanelState extends State<HostPanel> {
                   title: Text('Why is this view only?'),
                   children: [
                     Text(
-                      'iOS and iPadOS do not let Hermes Screens send taps or typing to other apps. Where available, you can share your screen in a FaceTime call with a trusted contact and approve their request for control. This is separate from Hermes Screens.',
+                      'iOS and iPadOS do not let ScreenRobin send taps or typing to other apps. Where available, you can share your screen in a FaceTime call with a trusted contact and approve their request for control. This is separate from ScreenRobin.',
                     ),
                   ],
                 ),

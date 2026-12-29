@@ -215,7 +215,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       screenHost = MacScreenHost(messenger)
       screenHost?.onStatus = { [weak self] status in
         let button = self?.statusItem?.button
-        button?.toolTip = status ?? "Hermes Screens"
+        button?.toolTip = status ?? "ScreenRobin"
         button?.contentTintColor = status == nil ? nil : .systemOrange
       }
     }
@@ -430,7 +430,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     child.server = config["serverKey"] as? String ?? id
     child.isReleasedWhenClosed = false
     child.isRestorable = false
-    child.title = config["title"] as? String ?? "Hermes Screens"
+    child.title = config["title"] as? String ?? "ScreenRobin"
     child.backgroundColor = .black
     child.setup()
     child.center()
@@ -596,7 +596,7 @@ enum ScreenClipboard {
         return
       }
       let url = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "Hermes-\(UUID().uuidString).\(kind)")
+        "ScreenRobin-\(UUID().uuidString).\(kind)")
       do { try bytes.data.write(to: url, options: .atomic) } catch {
         result(failure)
         return
@@ -688,7 +688,7 @@ extension MainFlutterWindow: NSMenuDelegate {
     statusItem = item
     if #available(macOS 11.0, *) {
       item.button?.image = NSImage(
-        systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "Hermes Screens")
+        systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "ScreenRobin")
     } else {
       item.button?.title = "HS"
     }
@@ -768,7 +768,7 @@ extension MainFlutterWindow: NSMenuDelegate {
     }
     menu.addItem(.separator())
     menu.addItem(
-      withTitle: "Quit Hermes Screens", action: #selector(NSApplication.terminate(_:)),
+      withTitle: "Quit ScreenRobin", action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q")
   }
 }

@@ -2,7 +2,7 @@ import Cocoa
 import FlutterMacOS
 import XCTest
 
-@testable import Hermes_Screens
+@testable import ScreenRobin
 
 class RunnerTests: XCTestCase {
   @MainActor

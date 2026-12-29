@@ -240,7 +240,7 @@ extension _Options on _ViewerState {
                     title: Text(androidScreen ? 'Android' : 'iPhone or iPad'),
                     subtitle: Text(
                       !androidScreen
-                          ? 'iOS allows viewing only in Hermes Screens.'
+                          ? 'iOS allows viewing only in ScreenRobin.'
                           : session.viewOnly
                           ? 'To allow control, stop sharing and start again with Allow remote control on.'
                           : 'Click to tap, drag to swipe, hold to long-press and right-click to go back. '
@@ -402,7 +402,7 @@ extension _Options on _ViewerState {
                     const ListTile(
                       title: Text('Automatic clipboard sync unavailable'),
                       subtitle: Text(
-                        'Update Hermes Screens on the host and enable remote control.',
+                        'Update ScreenRobin on the host and enable remote control.',
                       ),
                     )
                   else

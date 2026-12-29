@@ -86,7 +86,7 @@ class PeerHost extends ChangeNotifier {
       if (control &&
           await hostPlatform.invokeMethod<bool>('androidAccess') != true) {
         throw const Problem(
-          'Enable Hermes Screens remote control in Accessibility or turn off remote control to share view-only.',
+          'Enable ScreenRobin remote control in Accessibility or turn off remote control to share view-only.',
         );
       }
       _androidTyping =
@@ -349,7 +349,7 @@ class PeerHost extends ChangeNotifier {
         );
         if (access?['screen'] != true) {
           throw const Problem(
-            'Allow Screen Recording for Hermes Screens in System Settings, then reopen the app.',
+            'Allow Screen Recording for ScreenRobin in System Settings, then reopen the app.',
           );
         }
         if (control && access?['input'] != true) {

@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Hermes Screens · Checking phone support</title>
+<title>ScreenRobin · Checking phone support</title>
 <style>
   :root {color-scheme: dark; font: 17px/1.55 system-ui, sans-serif; color: #eef4fa; background: #0c1521}
   body {margin: 0; min-height: 100svh; display: grid; place-items: center}
@@ -17,7 +17,7 @@
   footer {font-size: .84rem; border-top: 1px solid #293744; padding-top: 1rem}
 </style>
 <main>
-  <header>HERMES SCREENS &nbsp; / &nbsp; PASSKEYS</header>
+  <header>SCREENROBIN &nbsp; / &nbsp; PASSKEYS</header>
   <section aria-live="polite">
     <h1>Checking phone support…</h1>
     <p>Open this file in the browser running on the agent screen.</p>
@@ -50,7 +50,7 @@
       detail = 'This browser did not report whether it supports a nearby phone.';
       step = 'Open this file in current Chromium inside the agent screen. An unknown result does not mean Bluetooth is off.';
     }
-    document.title = 'Hermes Screens · ' + heading;
+    document.title = 'ScreenRobin · ' + heading;
     document.querySelector('h1').textContent = heading;
     document.querySelector('p').textContent = detail;
     result.textContent = step;

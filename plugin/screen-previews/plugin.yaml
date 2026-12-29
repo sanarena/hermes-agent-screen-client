@@ -2,6 +2,6 @@ name: screen-previews
 kind: standalone
 version: 1.0.0
 manifest_version: 1
-description: On-demand reduced previews for the Hermes Screens library.
+description: On-demand reduced previews for the ScreenRobin library.
 provides_tools: []
 provides_hooks: []

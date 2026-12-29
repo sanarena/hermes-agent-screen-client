@@ -53,7 +53,7 @@ inline const char* configure(const char* config, const char* exe,
   if (g_mkdir_with_parents(directory, 0700) != 0) return "error";
   g_autoptr(GKeyFile) entry = g_key_file_new();
   g_key_file_set_string(entry, group, "Type", "Application");
-  g_key_file_set_string(entry, group, "Name", "Hermes Screens");
+  g_key_file_set_string(entry, group, "Name", "ScreenRobin");
   g_key_file_set_string(entry, group, "Exec", exec.c_str());
   g_key_file_set_boolean(entry, group, marker, TRUE);
   return g_key_file_save_to_file(entry, file, nullptr) ? "enabled" : "error";

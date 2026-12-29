@@ -165,11 +165,11 @@ Future<void> main(List<String> args) async {
           cd ~/.hermes/profiles/screens-qa-1227/bot-desktop
           export XAUTHORITY="$PWD/Xauthority" DISPLAY=":$(cat display | tr -d :)" GDK_BACKEND=x11
           sleep 2
-          xdotool search --name HermesScreensQA windowfocus && exit 0
+          xdotool search --name ScreenRobinQA windowfocus && exit 0
           nohup /usr/bin/python3 -c 'import gi
 gi.require_version("Gtk","3.0")
 from gi.repository import Gtk, Gdk
-w=Gtk.Window(title="HermesScreensQA")
+w=Gtk.Window(title="ScreenRobinQA")
 e=Gtk.Entry()
 e.set_width_chars(55)
 w.add(e)
@@ -189,7 +189,7 @@ e.connect("key-press-event", keys)
 w.show_all()
 e.grab_focus()
 Gtk.main()' </dev/null >/dev/null 2>&1 &
-          timeout 8 xdotool search --onlyvisible --sync --name HermesScreensQA windowfocus
+          timeout 8 xdotool search --onlyvisible --sync --name ScreenRobinQA windowfocus
         '''
               .replaceAll('screens-qa-1227', profile),
         ]);

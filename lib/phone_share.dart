@@ -409,7 +409,7 @@ class _SharePhoneState extends State<SharePhone> {
             Text(message),
             if (!active && selected != null)
               SwitchListTile(
-                title: const Text('Share only Hermes Screens'),
+                title: const Text('Share only ScreenRobin'),
                 contentPadding: EdgeInsets.zero,
                 value: appOnly,
                 onChanged: (v) => setState(() => appOnly = v),
@@ -418,7 +418,7 @@ class _SharePhoneState extends State<SharePhone> {
               const SizedBox(height: 10),
               Text(
                 appOnly
-                    ? 'Hermes Screens only'
+                    ? 'ScreenRobin only'
                     : 'Entire iPhone or iPad screen',
               ),
             ],

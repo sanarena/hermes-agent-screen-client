@@ -64,12 +64,12 @@ class DesktopLoginItemState extends State<DesktopLoginItem> {
         insetPadding: const EdgeInsets.all(16),
         title: const DialogHeading(
           Icons.power_settings_new_rounded,
-          'Open Hermes Screens at login?',
+          'Open ScreenRobin at login?',
         ),
         content: SizedBox(
           width: 380,
           child: Text(
-            'Hermes Screens can open whenever you sign in. '
+            'ScreenRobin can open whenever you sign in. '
             '${resumesHosting ? 'With automatic resume on, this Mac will also start hosting again.' : 'You’ll still choose when to start hosting.'}'
             '\n\nYou can change this anytime in the hosting panel.',
           ),
@@ -146,21 +146,21 @@ class DesktopLoginItemState extends State<DesktopLoginItem> {
           subtitle: Text(
             error ??
                 switch (status) {
-                  'unsupported' when _mac => 'Add Hermes Screens in System Preferences → Users & Groups → Login Items.',
+                  'unsupported' when _mac => 'Add ScreenRobin in System Preferences → Users & Groups → Login Items.',
                   'unavailable' when _mac =>
-                    'Move Hermes Screens to Applications and reopen it.',
+                    'Move ScreenRobin to Applications and reopen it.',
                   'unavailable' || 'unsupported' =>
                     'Your desktop’s startup settings are unavailable.',
                   'conflict' => 'Another startup entry uses the same name. Rename it to manage this setting.',
                   'approval' =>
-                    'Allow Hermes Screens in Login Items to finish setup.',
+                    'Allow ScreenRobin in Login Items to finish setup.',
                   'moved' => 'The login entry points to another copy. Turn this on to use this copy.',
                   'enabled'
                       when Theme.of(context).platform ==
                           TargetPlatform.windows =>
                     'Shortcut added. Windows Settings → Apps → Startup must also allow it.',
                   _ when _mac =>
-                    'Launch Hermes Screens when you sign in to this Mac.',
+                    'Launch ScreenRobin when you sign in to this Mac.',
                   _ => 'Launch the app when you sign in. Start hosting separately.',
                 },
           ),

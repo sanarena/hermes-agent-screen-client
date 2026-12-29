@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "flutter_window.h"
+#include "profile_upgrade.h"
 #include "utils.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
@@ -17,6 +18,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+  if (!profile_upgrade::currentUser()) {
+    MessageBoxW(nullptr,
+                L"ScreenRobin could not open your saved profile. Close the "
+                L"previous app and check access to your AppData folder, then "
+                L"try again.",
+                L"ScreenRobin", MB_OK | MB_ICONERROR);
+    ::CoUninitialize();
+    return EXIT_FAILURE;
+  }
+
   flutter::DartProject project(L"data");
 
   std::vector<std::string> command_line_arguments =
@@ -27,7 +38,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"Hermes Screens", origin, size)) {
+  if (!window.Create(L"ScreenRobin", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

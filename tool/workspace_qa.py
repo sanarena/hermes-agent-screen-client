@@ -22,6 +22,14 @@ app.include_router(api["router"])
 client = TestClient(app)
 with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as sock:
     root = Path(tmp)
+    paths = api["workspace"].paths
+    legacy = root / "Downloads/Hermes Screens/previous"
+    legacy.mkdir(parents=True)
+    assert paths(root, "previous") == legacy
+    assert (legacy / "Inbox").is_dir() and (legacy / "Outbox").is_dir()
+    current = root / "Downloads/ScreenRobin/previous"
+    current.mkdir(parents=True)
+    assert paths(root, "previous") == current
     d = root / "bot-desktop"
     d.mkdir()
     sock.bind(str(d / "rfb.sock"))
@@ -96,7 +104,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as sock
                 data=base64.b64encode(payload[offset : offset + 524288]).decode(),
             )
         post("finish", token=token)
-        dest = root / "Downloads/Hermes Screens/default"
+        dest = root / "Downloads/ScreenRobin/default"
         folder = next((dest / "Inbox").iterdir())
         assert (folder / "test/a").read_bytes() == payload and (
             folder / "empty"
