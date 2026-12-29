@@ -91,7 +91,7 @@ void main() {
     },
   );
 
-  for (final kind in [DeviceKind.rdp, DeviceKind.linux]) {
+  for (final kind in [DeviceKind.rdp, DeviceKind.linux, DeviceKind.ssh]) {
     testWidgets(
       '${kind.name} current, cached and restored cards stay separate from the network and other accounts',
       (t) async {
@@ -151,7 +151,7 @@ void main() {
         await show(reopened);
         expect(find.textContaining('Cached ·'), findsOneWidget);
         expect(find.byType(Image), findsOneWidget);
-        if (kind == DeviceKind.rdp) {
+        if (kind == DeviceKind.rdp || kind == DeviceKind.ssh) {
           server.device!.username = 'different';
           reopened.track([server]);
           reopened.frame(server, id, bytes, last);

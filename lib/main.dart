@@ -669,7 +669,7 @@ class _HomeState extends State<Home> {
           'switcherHost': switcherHost(s),
           if (s.direct) 'device': s.device!.kind.name,
           if (s.direct) 'deviceUser': s.device!.username,
-          if (s.direct && !s.ssh) 'previewID': s.previewId,
+          if (s.direct) 'previewID': s.previewId,
           if (s.device?.usesSshLogin == true) 'keyAuth': s.device!.keyAuth,
           if (s.device?.via != null) ...{
             'via': s.device!.via,
@@ -921,7 +921,6 @@ class _HomeState extends State<Home> {
   }
 
   bool hasPreview(_Screen item) =>
-      !item.server.ssh &&
       showPreviews &&
       (item.server.direct ||
           (!item.server.locked && item.server.running.contains(item.name)));
@@ -976,8 +975,6 @@ class _HomeState extends State<Home> {
             status: tab.status,
             preview: !showPreviews
                 ? null
-                : tab.server.ssh
-                ? const Icon(Icons.terminal_rounded, color: mint)
                 : tab.server.direct
                 ? ValueListenableBuilder<Uint8List?>(
                     valueListenable: tab.still,
@@ -1004,6 +1001,24 @@ class _HomeState extends State<Home> {
       () => showTab(null),
     ),
   );
+
+  ValueChanged<Uint8List>? thumbnailFor(_Tab tab) {
+    if (!showPreviews || !showSwitcher || !tab.server.direct) return null;
+    return (bytes) {
+      if (mounted && showPreviews && showSwitcher && tabs.contains(tab)) {
+        tab.still.value = bytes;
+      }
+    };
+  }
+
+  Future<void> Function(Uint8List, DateTime)? previewFor(_Tab tab) {
+    if (!showPreviews || !tab.server.direct) return null;
+    return (bytes, taken) async {
+      if (mounted && showPreviews && tabs.contains(tab)) {
+        previews.frame(tab.server, tab.previewId!, bytes, taken);
+      }
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1051,8 +1066,13 @@ class _HomeState extends State<Home> {
                               toggleSwitcher: toggleSwitcher,
                               library: () => showTab(null),
                               onClose: () => removeTab(tab, null),
+                              thumbnail: thumbnailFor(tab),
+                              libraryPreview: previewFor(tab),
                               status: (value) {
                                 if (mounted && tabs.contains(tab)) {
+                                  if (value == 'Disconnected') {
+                                    previews.disconnected(tab.server);
+                                  }
                                   setState(() => tab.status = value);
                                 }
                               },
@@ -1061,31 +1081,9 @@ class _HomeState extends State<Home> {
                               tab.server,
                               tab.profile,
                               selected: selected == tab,
-                              thumbnail:
-                                  tab.server.direct &&
-                                      showPreviews &&
-                                      showSwitcher
-                                  ? (bytes) {
-                                      if (mounted && tabs.contains(tab)) {
-                                        tab.still.value = bytes;
-                                      }
-                                    }
-                                  : null,
+                              thumbnail: thumbnailFor(tab),
                               libraryVisible: !viewing && libraryVisible,
-                              libraryPreview: tab.server.direct && showPreviews
-                                  ? (bytes, taken) async {
-                                      if (mounted &&
-                                          showPreviews &&
-                                          tabs.contains(tab)) {
-                                        previews.frame(
-                                          tab.server,
-                                          tab.previewId!,
-                                          bytes,
-                                          taken,
-                                        );
-                                      }
-                                    }
-                                  : null,
+                              libraryPreview: previewFor(tab),
                               handBackAll: handBackAll,
                               releaseRevision: releaseRevision,
                               onStatus: (s) {
@@ -2252,6 +2250,8 @@ class _HomeState extends State<Home> {
                                         children: [
                                           Icon(
                                             switch (kind) {
+                                              DeviceKind.ssh =>
+                                                Icons.terminal_rounded,
                                               DeviceKind.proxmox =>
                                                 Icons.dns_outlined,
                                               DeviceKind.openclaw ||

@@ -114,6 +114,8 @@ class _DesktopViewerState extends State<DesktopViewer> {
               ? SshViewer(
                   widget.server,
                   selected: true,
+                  thumbnail: enabled && previews ? send : null,
+                  libraryPreview: previews ? sendCard : null,
                   showSwitcher: enabled,
                   toggleSwitcher: () =>
                       channel.invokeMethod<void>('switcher', !enabled),
@@ -141,11 +143,7 @@ class _DesktopViewerState extends State<DesktopViewer> {
                   thumbnail: enabled && previews ? send : null,
                   libraryVisible: libraryVisible,
                   libraryPreview: previews && widget.server.direct
-                      ? (bytes, taken) =>
-                            channel.invokeMethod<void>('deviceFrame', {
-                              'bytes': bytes,
-                              'taken': taken.millisecondsSinceEpoch,
-                            })
+                      ? sendCard
                       : null,
                 ),
         ),
@@ -158,5 +156,11 @@ class _DesktopViewerState extends State<DesktopViewer> {
       ],
     ),
   );
+  Future<void> sendCard(Uint8List bytes, DateTime taken) =>
+      channel.invokeMethod<void>('deviceFrame', {
+        'bytes': bytes,
+        'taken': taken.millisecondsSinceEpoch,
+      });
+
   void send(Uint8List bytes) => channel.invokeMethod<void>('still', bytes);
 }

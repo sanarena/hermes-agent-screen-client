@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'design.dart' as design;
 
@@ -14,14 +17,16 @@ import 'package:xterm/xterm.dart';
 import 'hermes.dart';
 import 'library.dart';
 import 'ssh.dart';
-import 'sftp.dart';
-import 'peer_desktop.dart';
+import 'sftp_browser.dart';
+import 'viewer.dart' show smallStill;
 
 class SshViewer extends StatefulWidget {
   final Server server;
   final bool selected, showSwitcher;
   final VoidCallback toggleSwitcher, library, onClose;
   final ValueChanged<String> status;
+  final ValueChanged<Uint8List>? thumbnail;
+  final Future<void> Function(Uint8List, DateTime)? libraryPreview;
   const SshViewer(
     this.server, {
     super.key,
@@ -31,12 +36,14 @@ class SshViewer extends StatefulWidget {
     required this.library,
     required this.onClose,
     required this.status,
+    this.thumbnail,
+    this.libraryPreview,
   });
   @override
   State<SshViewer> createState() => _SshViewerState();
 }
 
-class _SshViewerState extends State<SshViewer> {
+class _SshViewerState extends State<SshViewer> with WidgetsBindingObserver {
   static const _keys = MethodChannel('dev.hermesscreens/keys');
   final terminal = Terminal(maxLines: 5000);
   final selection = TerminalController();
@@ -49,25 +56,160 @@ class _SshViewerState extends State<SshViewer> {
       connecting = false,
       closing = false;
   String? issue;
+  final previewKey = GlobalKey();
+  Timer? snapshotTimer;
+  final lastSnapshot = Stopwatch();
+  int generation = 0;
+  bool pending = false, capturing = false, urgent = false;
+  bool visible = true;
+  bool get active => visible && widget.selected && !closing;
+  bool get canCapture =>
+      !closing &&
+      connection != null &&
+      (files || shell != null) &&
+      (widget.thumbnail != null || widget.libraryPreview != null);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final next =
+        state == AppLifecycleState.resumed ||
+        (!mobile && state == AppLifecycleState.inactive);
+    if (visible == next) return;
+    setState(() => visible = next);
+    resetPreview();
+  }
+
+  void resetPreview() {
+    generation++;
+    snapshotTimer?.cancel();
+    snapshotTimer = null;
+    pending = urgent = false;
+    schedulePreview(immediate: true);
+  }
+
+  // Capture the rendered content once for both sizes. Shell traffic, scroll
+  // events and directory changes drive this, never the blinking caret.
+  void schedulePreview({bool immediate = false}) {
+    if (!active || !canCapture) return;
+    pending = true;
+    if (immediate) {
+      urgent = true;
+      snapshotTimer?.cancel();
+      snapshotTimer = null;
+    }
+    if (capturing || snapshotTimer != null) return;
+    final wait = urgent || !lastSnapshot.isRunning
+        ? 0
+        : math.max(0, 3000 - lastSnapshot.elapsedMilliseconds);
+    snapshotTimer = Timer(Duration(milliseconds: wait), () {
+      snapshotTimer = null;
+      unawaited(capture());
+    });
+  }
+
+  Future<void> capture({bool lastPaint = false}) async {
+    if (!canCapture || !pending || capturing) return;
+    capturing = true;
+    final token = generation;
+    bool valid() => mounted && token == generation && canCapture;
+    ui.Image? image;
+    try {
+      if (!lastPaint) await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !valid()) return;
+      pending = urgent = false;
+      final boundary =
+          previewKey.currentContext?.findRenderObject()
+              as RenderRepaintBoundary?;
+      if (boundary == null || !boundary.hasSize || boundary.size.isEmpty) {
+        return;
+      }
+      final size = boundary.size;
+      final scale = math.min(
+        MediaQuery.devicePixelRatioOf(context),
+        math.min(1280 / size.width, 900 / size.height),
+      );
+      lastSnapshot
+        ..reset()
+        ..start();
+      final taken = DateTime.now();
+      image = await boundary.toImage(pixelRatio: scale);
+      if (!valid()) return;
+      if (widget.thumbnail != null) {
+        final small = await smallStill(image);
+        if (!valid()) return;
+        if (small != null) widget.thumbnail?.call(small);
+      }
+      if (widget.libraryPreview != null) {
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        if (valid() && bytes != null) {
+          await widget.libraryPreview?.call(bytes.buffer.asUint8List(), taken);
+        }
+      }
+    } catch (_) {
+      // A detached surface or image encoding failure must not end the session.
+    } finally {
+      image?.dispose();
+      capturing = false;
+      if (mounted && pending) schedulePreview();
+    }
+  }
+
+  void changeMode() {
+    focus.unfocus();
+    setState(() {
+      files = !files;
+      hasOpenedFiles = true;
+      ctrl = alt = false;
+    });
+    widget.status(
+      files
+          ? 'SFTP'
+          : shell != null
+          ? 'SSH'
+          : 'Shell ended',
+    );
+    resetPreview();
+    if (!files && !mobile) focus.requestFocus();
+  }
+
   bool get mobile =>
       defaultTargetPlatform == TargetPlatform.iOS ||
       defaultTargetPlatform == TargetPlatform.android;
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    visible =
+        state == null ||
+        state == AppLifecycleState.resumed ||
+        (!mobile && state == AppLifecycleState.inactive);
     if (Platform.isMacOS) {
       _keys.setMethodCallHandler((call) async {
         if (call.method == 'close') close();
       });
     }
     terminal.onOutput = write;
-    terminal.onResize = (w, h, x, y) => shell?.resizeTerminal(w, h, x, y);
+    terminal.onResize = (w, h, x, y) {
+      shell?.resizeTerminal(w, h, x, y);
+      if (!files) schedulePreview();
+    };
     connect();
   }
 
   @override
   void didUpdateWidget(SshViewer old) {
     super.didUpdateWidget(old);
+    if ((widget.thumbnail == null) != (old.thumbnail == null) ||
+        (widget.libraryPreview == null) != (old.libraryPreview == null) ||
+        (!old.selected && widget.selected)) {
+      resetPreview();
+    } else if (old.selected && !widget.selected) {
+      // Save the last visible frame before Offstage stops painting this tab.
+      snapshotTimer?.cancel();
+      snapshotTimer = null;
+      unawaited(capture(lastPaint: true));
+    }
     if (!widget.selected) {
       focus.unfocus();
     } else if (!old.selected && !files && !mobile) {
@@ -84,6 +226,8 @@ class _SshViewerState extends State<SshViewer> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    snapshotTimer?.cancel();
     closing = true;
     if (Platform.isMacOS) _keys.setMethodCallHandler(null);
     connection?.close();
@@ -117,6 +261,7 @@ class _SshViewerState extends State<SshViewer> {
       connecting = files = false;
       shell = null;
     });
+    resetPreview();
     widget.status('Disconnected');
   }
 
@@ -170,7 +315,10 @@ class _SshViewerState extends State<SshViewer> {
             .cast<List<int>>()
             .transform(const Utf8Decoder(allowMalformed: true))
             .listen((text) {
-              if (mounted && !closing && shell == channel) terminal.write(text);
+              if (mounted && !closing && shell == channel) {
+                terminal.write(text);
+                if (!files) schedulePreview();
+              }
             }, onError: (_) => ended(client, 'SSH disconnected.'));
       }
       unawaited(
@@ -180,7 +328,7 @@ class _SshViewerState extends State<SshViewer> {
             shell = null;
             issue = 'Shell ended.';
           });
-          widget.status('SFTP');
+          if (!files) widget.status('Shell ended');
         }),
       );
       setState(() {
@@ -188,6 +336,7 @@ class _SshViewerState extends State<SshViewer> {
         issue = null;
       });
       widget.status('SSH');
+      resetPreview();
       if (widget.selected && !mobile) focus.requestFocus();
     } catch (_) {
       if (!mounted || closing || connection != client) return;
@@ -199,6 +348,7 @@ class _SshViewerState extends State<SshViewer> {
         hasOpenedFiles = files;
       });
       widget.status('SFTP');
+      resetPreview();
     }
   }
 
@@ -305,7 +455,7 @@ class _SshViewerState extends State<SshViewer> {
     onPopInvokedWithResult: (popped, result) {
       if (popped || !widget.selected || closing) return;
       if (files) {
-        setState(() => files = false);
+        changeMode();
       } else if (mobile && focus.hasFocus) {
         focus.unfocus();
       } else {
@@ -356,15 +506,7 @@ class _SshViewerState extends State<SshViewer> {
                   tooltip: files ? 'Terminal' : 'SFTP files',
                   onPressed: connection == null || connecting
                       ? null
-                      : () {
-                          focus.unfocus();
-                          setState(() {
-                            files = !files;
-                            hasOpenedFiles = true;
-                            ctrl = alt = false;
-                          });
-                          if (!files && !mobile) focus.requestFocus();
-                        },
+                      : changeMode,
                   icon: Icon(
                     files ? Icons.terminal_rounded : Icons.folder_open_rounded,
                     color: design.iris,
@@ -405,13 +547,19 @@ class _SshViewerState extends State<SshViewer> {
                 ),
               ),
             Expanded(
-              child: IndexedStack(
-                index: files ? 1 : 0,
-                children: [
-                  Column(
-                    children: [
-                      Expanded(
-                        child: TerminalView(
+              child: NotificationListener<ScrollEndNotification>(
+                onNotification: (_) {
+                  schedulePreview();
+                  return false;
+                },
+                child: RepaintBoundary(
+                  key: previewKey,
+                  child: Material(
+                    color: design.bg,
+                    child: IndexedStack(
+                      index: files ? 1 : 0,
+                      children: [
+                        TerminalView(
                           terminal,
                           controller: selection,
                           focusNode: focus,
@@ -435,226 +583,28 @@ class _SshViewerState extends State<SshViewer> {
                           onSecondaryTapDown: (_, _) =>
                               selection.selection == null ? paste() : copy(),
                         ),
-                      ),
-                      if (mobile && shell != null) terminalKeys(),
-                    ],
+                        if (connection != null && (files || hasOpenedFiles))
+                          SftpBrowser(
+                            key: ObjectKey(connection),
+                            open: connection!.sftp,
+                            active: active && files,
+                            onChanged: () {
+                              if (files) schedulePreview(immediate: true);
+                            },
+                          )
+                        else
+                          const SizedBox.shrink(),
+                      ],
+                    ),
                   ),
-                  if (connection != null && (files || hasOpenedFiles))
-                    _Files(connection!, key: ObjectKey(connection))
-                  else
-                    const SizedBox.shrink(),
-                ],
+                ),
               ),
             ),
+            if (!files && mobile && shell != null) terminalKeys(),
           ],
         ),
       ),
     ),
   );
   bool hasOpenedFiles = false;
-}
-
-class _Files extends StatefulWidget {
-  final SSHClient client;
-  const _Files(this.client, {super.key});
-  @override
-  State<_Files> createState() => _FilesState();
-}
-
-class _FilesState extends State<_Files> {
-  SftpClient? sftp;
-  SftpTransfer? transfer;
-  List<SftpName> entries = [];
-  String path = '.', message = '';
-  bool busy = false;
-  double? progress;
-  @override
-  void initState() {
-    super.initState();
-    run(() => load('.'));
-  }
-
-  @override
-  void dispose() {
-    transfer?.canceled = true;
-    unawaited(sftp?.close().catchError((_) {}));
-    super.dispose();
-  }
-
-  Future<void> load(String dir) async {
-    final client = sftp ??= await widget.client.sftp().timeout(
-      const Duration(seconds: 12),
-    );
-    if (!mounted) {
-      await client.close();
-      return;
-    }
-    final full = await client.absolute(dir);
-    final items = await client.listdir(full);
-    items.removeWhere(
-      (e) =>
-          e.filename == '.' || e.filename == '..' || e.filename.contains('/'),
-    );
-    items.sort(
-      (a, b) => a.attr.isDirectory == b.attr.isDirectory
-          ? a.filename.toLowerCase().compareTo(b.filename.toLowerCase())
-          : a.attr.isDirectory
-          ? -1
-          : 1,
-    );
-    if (mounted) {
-      setState(() {
-        path = full;
-        entries = items;
-      });
-    }
-  }
-
-  Future<void> run(Future<void> Function() task) async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      message = '';
-    });
-    try {
-      await task();
-    } catch (error) {
-      message = error is Problem
-          ? error.message
-          : error is FileSystemException
-          ? 'Check the destination and choose a new name if the file exists.'
-          : 'SFTP failed. Check access, SFTP support and existing files.';
-    } finally {
-      if (mounted) {
-        setState(() {
-          transfer = null;
-          progress = null;
-          busy = false;
-        });
-      }
-    }
-  }
-
-  SftpTransfer start() {
-    final timer = Stopwatch()..start();
-    setState(() {
-      progress = 0;
-    });
-    return transfer = SftpTransfer(sftp!, (n, total) {
-      if (mounted && (n == total || timer.elapsedMilliseconds >= 80)) {
-        timer.reset();
-        setState(() => progress = total == 0 ? 1 : (n / total).clamp(0, 1));
-      }
-    });
-  }
-
-  Future<void> upload() async {
-    final paths = await choosePeerFiles();
-    if (paths == null || paths.isEmpty) return;
-    try {
-      if (!mounted) return;
-      final task = start();
-      for (final file in paths) {
-        task.check();
-        await task.upload(File(file), path);
-      }
-    } finally {
-      await discardImports(paths);
-      if (mounted) await load(path);
-    }
-    message = 'Upload complete.';
-  }
-
-  Future<void> download(String name) async {
-    final folder = stagedFiles
-        ? await Directory.systemTemp.createTemp('sftp-')
-        : null;
-    try {
-      final destination = folder?.path ?? await peerDestination();
-      if (!mounted || destination == null) return;
-      final file = await start().download(path, name, Directory(destination));
-      if (!mounted) return;
-      await finishDownload(file.path);
-    } finally {
-      await folder?.delete(recursive: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Row(
-        children: [
-          IconButton(
-            tooltip: 'Parent folder',
-            onPressed: busy || path == '/'
-                ? null
-                : () => run(() => load('$path/..')),
-            icon: const Icon(Icons.arrow_upward),
-          ),
-          Expanded(
-            child: Text(path, maxLines: 2, overflow: TextOverflow.ellipsis),
-          ),
-          IconButton(
-            tooltip: 'Refresh files',
-            onPressed: busy ? null : () => run(() => load(path)),
-            icon: const Icon(Icons.refresh),
-          ),
-          IconButton(
-            tooltip: 'Upload files',
-            onPressed: busy || sftp == null || path == '.'
-                ? null
-                : () => run(upload),
-            icon: const Icon(Icons.upload_file_rounded),
-          ),
-        ],
-      ),
-      if (busy)
-        Row(
-          children: [
-            Expanded(child: LinearProgressIndicator(value: progress)),
-            if (transfer != null)
-              TextButton(
-                onPressed: () => transfer?.canceled = true,
-                child: const Text('Cancel'),
-              ),
-          ],
-        ),
-      if (message.isNotEmpty)
-        Padding(padding: const EdgeInsets.all(12), child: Text(message)),
-      Expanded(
-        child: ListView.builder(
-          itemCount: entries.length,
-          itemBuilder: (_, i) {
-            final e = entries[i],
-                dir = e.attr.isDirectory,
-                file = e.attr.isFile;
-            return ListTile(
-              leading: Icon(
-                dir ? Icons.folder : Icons.insert_drive_file_outlined,
-                color: dir ? design.iris : null,
-              ),
-              title: Text(
-                e.filename,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: file ? Text('${e.attr.size ?? 0} bytes') : null,
-              trailing: Icon(
-                dir
-                    ? Icons.chevron_right
-                    : file
-                    ? Icons.download_rounded
-                    : Icons.block,
-              ),
-              enabled: !busy && (dir || file),
-              onTap: () => run(
-                () => dir ? load('$path/${e.filename}') : download(e.filename),
-              ),
-            );
-          },
-        ),
-      ),
-    ],
-  );
 }

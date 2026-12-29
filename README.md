@@ -104,7 +104,9 @@ The protocol and the host determine what each session can do. For example, use t
 Choose **Add server → SSH · Terminal & SFTP**. Enter a hostname or IP address, optionally followed by a port (default 22). Compare the SHA-256 host key fingerprint with a trusted copy from the host administrator. If it matches, enter a username and password or turn on **Use SSH private key** and import a private key with its passphrase if required. Only choose **Remember** on a trusted device. The app uses secure storage for saved credentials. A changed host key blocks the connection.
 
 - Tap the folder icon to browse the host over SFTP, then the terminal icon to return to the same shell. The host must allow the corresponding SSH channels. Choose regular files to upload or tap a remote file to download. The app refuses to overwrite an existing file. Choose a different name or destination if a transfer conflicts. Hidden files, symbolic links and recursive folder transfers are unsupported.
-- On iOS and Android, swipe across the key row for arrows and navigation keys. Ctrl and Alt apply to the next input. On Mac, use Command-C for a selection, Command-V to paste and Control-C for the shell. The terminal asks before pasting multiple lines. Terminal output stays out of screen previews.
+- Use **New folder** to create a folder inside the current directory. The listing refreshes automatically every 10 seconds while visible and when you return to it. Use **Refresh files** to check immediately. Background checks pause during transfers and while the folder dialog is open.
+- SSH and SFTP previews show the visible terminal or folder in the library and switcher. These can contain private text and file names. **Hide previews** stops capture and clears saved images.
+- On iOS and Android, swipe across the key row for arrows and navigation keys. Ctrl and Alt apply to the next input. On Mac, use Command-C for a selection, Command-V to paste and Control-C for the shell. The terminal asks before pasting multiple lines.
 - Choose the key in the system file picker. On Android the selected key is read directly from the document provider. ScreenRobin does not request access to the whole storage volume.
 
 ### Use a saved SSH connection as a gateway
@@ -279,7 +281,7 @@ iPhone sharing targets 60 fps during motion. The broadcaster waits for a new sam
 
 ## Screen previews
 
-### VNC, RDP and WebRTC
+### VNC, RDP, WebRTC and SSH
 
 A new device shows **Connect to see a preview** until its first session. **Connected** and a capture time identify a snapshot from the current session. After disconnection the card shows **Cached** with the last capture time and, for earlier days, the date. Cached images do not indicate whether a device is online.
 

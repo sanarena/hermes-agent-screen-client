@@ -320,7 +320,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
       case "status":
         if let value = call.arguments as? String, value != self.mode {
           self.mode = value
-          if value == "Connecting" || value == "Offline" { self.deviceFrame() }
+          if value == "Connecting" || value == "Offline" || value == "Disconnected" { self.deviceFrame() }
           Self.publishStrip()
         }
         result(nil)

@@ -1,0 +1,175 @@
+import 'dart:async';
+
+import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hermes_screens/sftp_browser.dart';
+
+class _Client implements SftpClient {
+  final folders = <String, List<String>>{
+    '/home': ['Docs'],
+    '/home/Docs': [],
+  };
+  final reads = <String>[];
+  final created = <String>[];
+  Completer<List<SftpName>>? waiting;
+  bool denied = false;
+  @override
+  Future<String> absolute(String path) async => path == '.' ? '/home' : path;
+
+  @override
+  Future<List<SftpName>> listdir(String path) async {
+    reads.add(path);
+    final gate = waiting;
+    waiting = null;
+    if (gate != null) return gate.future;
+    return [
+      for (final name in folders[path]!)
+        SftpName(
+          filename: name,
+          longname: name,
+          attr: SftpFileAttrs(mode: const SftpFileMode.value(0x4000)),
+        ),
+    ];
+  }
+
+  @override
+  Future<void> mkdir(String path, [SftpFileAttrs? attrs]) async {
+    if (denied) {
+      throw SftpStatusError(SftpStatusCode.permissionDenied, 'Denied');
+    }
+    created.add(path);
+    folders[path.substring(0, path.lastIndexOf('/'))]!.add(
+      path.split('/').last,
+    );
+    folders[path] = [];
+  }
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  late _Client client;
+  int updates = 0;
+  setUp(() {
+    updates = 0;
+    client = _Client();
+  });
+  Future<void> show(WidgetTester t, {bool active = true}) async {
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SftpBrowser(
+            open: () async => client,
+            active: active,
+            onChanged: () => updates++,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('Creates only a single valid folder in the displayed directory', (
+    t,
+  ) async {
+    await show(t);
+    await t.tap(find.byTooltip('New folder'));
+    await t.pumpAndSettle();
+    for (final invalid in ['', '..', '../bad', 'a/b', r'a\b', 'Docs']) {
+      await t.enterText(find.byType(TextFormField), invalid);
+      await t.tap(find.text('Create'));
+      await t.pumpAndSettle();
+      expect(find.byType(TextFormField), findsOneWidget);
+      expect(client.created, isEmpty);
+    }
+    await t.pump(const Duration(seconds: 11));
+    expect(client.reads, ['/home']);
+    await t.enterText(find.byType(TextFormField), 'New 📁');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(client.created, ['/home/New 📁']);
+    expect(find.text('New 📁'), findsOneWidget);
+    await t.tap(find.text('New 📁'));
+    await t.pumpAndSettle();
+    expect(find.text('This folder is empty.'), findsOneWidget);
+    await t.tap(find.byTooltip('New folder'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextFormField), 'Child');
+    await t.tap(find.text('Create'));
+    await t.pumpAndSettle();
+    expect(client.created.last, '/home/New 📁/Child');
+    expect(find.text('Child'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Creation can be canceled and permission errors keep the listing',
+    (t) async {
+      await show(t);
+      await t.tap(find.byTooltip('New folder'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(client.created, isEmpty);
+      client.denied = true;
+      await t.tap(find.byTooltip('New folder'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextFormField), 'No access');
+      await t.tap(find.text('Create'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('permission'), findsOneWidget);
+      expect(find.text('Docs'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Quiet polls change previews only for new listings and pause offstage',
+    (t) async {
+      await show(t);
+      expect(updates, 1);
+      await t.pump(const Duration(seconds: 10));
+      expect(client.reads.length, 2);
+      expect(updates, 1);
+      client.folders['/home']!.add('Added');
+      await t.pump(const Duration(seconds: 10));
+      await t.pump();
+      expect(updates, 2);
+      expect(find.text('Added'), findsOneWidget);
+      await show(t, active: false);
+      client.folders['/home']!.remove('Added');
+      await t.pump(const Duration(minutes: 1));
+      expect(client.reads.length, 3);
+      await show(t);
+      expect(client.reads.length, 4);
+      expect(find.text('Added'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(minutes: 1));
+      expect(client.reads.length, 4);
+    },
+  );
+
+  testWidgets('A slow refresh never blocks or replaces a newly opened folder', (
+    t,
+  ) async {
+    await show(t);
+    final gate = client.waiting = Completer<List<SftpName>>();
+    await t.pump(const Duration(seconds: 11));
+    await t.pump(const Duration(seconds: 30));
+    expect(client.reads.length, 2);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await t.tap(find.text('Docs'));
+    await t.pumpAndSettle();
+    expect(find.text('/home/Docs'), findsOneWidget);
+    gate.complete([]);
+    await t.pumpAndSettle();
+    expect(find.text('/home/Docs'), findsOneWidget);
+    expect(client.reads.last, '/home/Docs');
+    await t.pumpWidget(const SizedBox());
+  });
+}

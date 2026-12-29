@@ -56,7 +56,7 @@ jobs:
           channel: stable
       - run: flutter pub get
       - name: Test cross-platform features
-        run: flutter test test/platform_parity_test.dart test/clipboard_sync_test.dart test/peer_cursor_test.dart test/agent_handoff_test.dart test/trackpad_test.dart test/proxmox_test.dart test/peer_recovery_test.dart test/transfer_lifecycle_test.dart
+        run: flutter test test/platform_parity_test.dart test/sftp_browser_test.dart test/clipboard_sync_test.dart test/peer_cursor_test.dart test/agent_handoff_test.dart test/trackpad_test.dart test/proxmox_test.dart test/peer_recovery_test.dart test/transfer_lifecycle_test.dart
       - run: flutter build ${{ matrix.platform }} --release
       - if: runner.os == 'Windows'
         name: Test Windows TLS, frames and input against the FreeRDP sample server
