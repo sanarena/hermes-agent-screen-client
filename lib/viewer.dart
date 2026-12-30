@@ -757,10 +757,35 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
 
   void toast(String msg) {
     if (!mounted) return;
+    // Leave Paste reachable immediately after Copy. Landscape keyboards
+    // can leave less space than a full toolbar plus a multiline message.
+    EdgeInsets? margin;
+    if (mobile) {
+      final room =
+          MediaQuery.sizeOf(context).height -
+          MediaQuery.viewInsetsOf(context).bottom -
+          MediaQuery.paddingOf(context).vertical;
+      final controls = hidden || !session.canSend
+          ? 0.0
+          : typing
+          ? 92.0
+          : 48.0;
+      margin = EdgeInsets.fromLTRB(
+        12,
+        0,
+        12,
+        12.0 + (room - 112).clamp(0.0, controls),
+      );
+    }
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+        SnackBar(
+          content: Text(msg),
+          duration: const Duration(seconds: 2),
+          behavior: mobile ? SnackBarBehavior.floating : null,
+          margin: margin,
+        ),
       );
   }
 
