@@ -12,6 +12,8 @@ import UserNotifications
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate, QLPreviewControllerDataSource, QLPreviewControllerDelegate
 {
+  private var fileRevision: Int?
+  private var fileDrops: ScreenFileDrops?
   private var tasks = [Int: UIBackgroundTaskIdentifier]()
   private var serial = 0
   private func expire(_ key: Int) {
@@ -107,6 +109,7 @@ import UserNotifications
       default: result(FlutterMethodNotImplemented)
       }
     }
+    fileDrops = ScreenFileDrops(registrar)
     let files = FlutterMethodChannel(
       name: "dev.hermesscreens/files", binaryMessenger: registrar.messenger())
     files.setMethodCallHandler { [weak self] call, reply in
@@ -114,11 +117,29 @@ import UserNotifications
         reply(nil)
         return
       }
+      if call.method == "readFiles" {
+        guard let drops = self.fileDrops else { reply(nil); return }
+        drops.paste(reply)
+        return
+      }
+      if call.method == "writeFiles" {
+        let board = UIPasteboard.general
+        guard UIApplication.shared.applicationState == .active,
+          let data = call.arguments as? [String: Any], let paths = data["paths"] as? [String],
+          !paths.isEmpty, (data["revision"] as? Int).map({ $0 == board.changeCount }) ?? true
+        else { reply(false); return }
+        let providers = ScreenFileDrops.providers(paths)
+        guard providers.count == paths.count else { reply(false); return }
+        board.setItemProviders(providers, localOnly: true, expirationDate: Date(timeIntervalSinceNow: 1800))
+        self.fileRevision = board.changeCount
+        reply(true)
+        return
+      }
       if call.method == "count" { reply(UIPasteboard.general.changeCount); return }
       if call.method == "syncAllowed" {
         let board = UIPasteboard.general
         reply(UIApplication.shared.applicationState == .active && board.numberOfItems == 1
-              && !board.types.contains("public.file-url"))
+              && self.fileRevision != board.changeCount && !board.types.contains("public.file-url"))
         return
       }
       if call.method == "replaceText" {
@@ -433,3 +454,142 @@ import UserNotifications
     }
   }
 #endif
+
+// File representations are valid only during the provider callback. Make
+// bounded private copies there, before passing any paths to Flutter.
+private final class ScreenFileDrops: NSObject, UIDropInteractionDelegate, UIDragInteractionDelegate {
+  private let channel: FlutterMethodChannel
+  private weak var view: UIView?
+  private var owner = 0
+  private var enabled = false
+  private var shelf: CGRect = .zero
+  private var paths: [String] = []
+
+  init(_ registrar: FlutterPluginRegistrar) {
+    channel = FlutterMethodChannel(name: "dev.hermesscreens/sftp-drag", binaryMessenger: registrar.messenger())
+    super.init()
+    channel.setMethodCallHandler { [weak self, weak controller = registrar.viewController] call, reply in
+      guard let self else { reply(nil); return }
+      if call.method == "enabled" {
+        self.owner += 1
+        self.enabled = call.arguments as? Bool == true
+        self.paths = []
+        if self.enabled, let view = controller?.view ?? UIApplication.shared.connectedScenes
+          .compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController?.view,
+          self.view !== view {
+          self.view = view
+          view.addInteraction(UIDropInteraction(delegate: self))
+          let drag = UIDragInteraction(delegate: self)
+          drag.isEnabled = true
+          view.addInteraction(drag)
+        }
+      } else if call.method == "shelf", let data = call.arguments as? [String: Any],
+        let rect = data["rect"] as? [Double], rect.count == 4 {
+        self.shelf = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
+        self.paths = data["paths"] as? [String] ?? []
+      } else { reply(FlutterMethodNotImplemented); return }
+      reply(nil)
+    }
+  }
+
+  static func providers(_ paths: [String]) -> [NSItemProvider] {
+    paths.compactMap { path in
+      let url = URL(fileURLWithPath: path)
+      let provider = NSItemProvider(contentsOf: url)
+      provider?.suggestedName = url.lastPathComponent
+      return provider
+    }
+  }
+  func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+    guard enabled, let source = interaction.view, shelf.contains(session.location(in: source)) else { return [] }
+    return Self.providers(paths).map { UIDragItem(itemProvider: $0) }
+  }
+  func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+    enabled && session.localDragSession == nil && session.items.count <= 1024 &&
+      session.items.allSatisfy { Self.fileType($0.itemProvider) != nil }
+  }
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+    UIDropProposal(operation: enabled ? .copy : .cancel)
+  }
+  func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+    guard enabled else { return }
+    let id = owner
+    stage(session.items.map { $0.itemProvider }) { [weak self] value in
+      guard let paths = value as? [String] else {
+        if self?.owner == id { self?.channel.invokeMethod("dropFailed", arguments: nil) }
+        return
+      }
+      guard let self, self.enabled, self.owner == id else {
+        for path in paths { try? FileManager.default.removeItem(atPath: path) }
+        return
+      }
+      self.channel.invokeMethod("drop", arguments: paths)
+    }
+  }
+  func paste(_ reply: @escaping FlutterResult) {
+    let board = UIPasteboard.general
+    guard UIApplication.shared.applicationState == .active else { reply(nil); return }
+    let providers = board.itemProviders
+    guard !providers.isEmpty, providers.allSatisfy({
+      ($0.suggestedName != nil || $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)) &&
+        Self.fileType($0) != nil
+    }) else { reply(nil); return }
+    stage(providers, reply)
+  }
+  static func fileType(_ provider: NSItemProvider) -> String? {
+    provider.registeredTypeIdentifiers.first {
+      guard let type = UTType($0), !type.conforms(to: .url) else { return false }
+      return type.conforms(to: .data) || type.conforms(to: .folder)
+    }
+  }
+  private func stage(_ items: [NSItemProvider], _ reply: @escaping FlutterResult) {
+    let fm = FileManager.default
+    let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    var count = 0
+    var remaining = 512 * 1024 * 1024
+    func copy(_ src: URL, _ dst: URL, _ depth: Int) throws {
+      let info = try src.resourceValues(forKeys: [.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+      count += 1
+      guard depth <= 32, count <= 1024, info.isSymbolicLink != true
+        else { throw CocoaError(.fileReadUnsupportedScheme) }
+      if info.isDirectory == true {
+        try fm.createDirectory(at: dst, withIntermediateDirectories: false)
+        for file in try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+          try copy(file, dst.appendingPathComponent(file.lastPathComponent), depth + 1)
+        }
+      } else {
+        guard info.isRegularFile == true, let size = info.fileSize, size <= remaining
+          else { throw CocoaError(.fileReadTooLarge) }
+        remaining -= size
+        try fm.copyItem(at: src, to: dst)
+      }
+    }
+    func fail() {
+      try? fm.removeItem(at: folder)
+      DispatchQueue.main.async { reply(FlutterError(code: "files", message: "Use Send files to choose up to 512 MiB.", details: nil)) }
+    }
+    func load(_ paths: [String]) {
+      if paths.count == items.count { reply(paths); return }
+      let provider = items[paths.count]
+      guard let type = Self.fileType(provider) else { fail(); return }
+      let suggested = provider.suggestedName
+      provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+        guard let url else { fail(); return }
+        do {
+          var name = suggested ?? url.lastPathComponent
+          if (name as NSString).pathExtension.isEmpty && !url.pathExtension.isEmpty {
+            name += "." + url.pathExtension
+          }
+          guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\\")
+            else { fail(); return }
+          let dst = folder.appendingPathComponent(name)
+          try copy(url, dst, 1)
+          DispatchQueue.main.async { load(paths + [dst.path]) }
+        } catch { fail() }
+      }
+    }
+    guard (1...1024).contains(items.count) else { fail(); return }
+    do { try fm.createDirectory(at: folder, withIntermediateDirectories: false); load([]) }
+    catch { fail() }
+  }
+}

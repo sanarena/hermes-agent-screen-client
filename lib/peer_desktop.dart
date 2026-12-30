@@ -147,3 +147,26 @@ Future<void> writeDesktopImage(
     buffer.dispose();
   }
 }
+
+/// Shared by the foreground desktop or file browser. A hidden tab must
+/// never unregister a newer tab's native drop target.
+class NativeDrops {
+  static const channel = MethodChannel('dev.hermesscreens/sftp-drag');
+  static Object? owner;
+  static void bind(
+    Object view,
+    bool enabled,
+    Future<Object?> Function(MethodCall) handle,
+  ) {
+    if (enabled) {
+      owner = view;
+      channel.setMethodCallHandler(handle);
+    } else if (owner == view) {
+      owner = null;
+      channel.setMethodCallHandler(null);
+    } else {
+      return;
+    }
+    channel.invokeMethod<void>('enabled', enabled).catchError((_) {});
+  }
+}

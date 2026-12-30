@@ -1,6 +1,10 @@
 package dev.hermesscreens.hermes_screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.view.DragEvent
+import android.view.View
 import androidx.core.content.FileProvider
 import android.content.Intent
 import android.net.Uri
@@ -43,8 +47,13 @@ internal class TransferLimit(var remaining: Long) {
 }
 
 // Temporary document grants only. Never resolve a provider URI to a filesystem path.
-internal class LocalFiles(private val activity: Activity, messenger: BinaryMessenger) {
+internal class LocalFiles(private val activity: Activity, messenger: BinaryMessenger, private val revision: () -> Long?) {
     private val channel = MethodChannel(messenger, "dev.hermesscreens/files")
+    private val drops = MethodChannel(messenger, "dev.hermesscreens/sftp-drag")
+    private val clipboard = activity.getSystemService(Activity.CLIPBOARD_SERVICE) as ClipboardManager
+    private var accepting = false
+    private var owner = 0
+    private val shared = File(activity.cacheDir, "clipboard").apply { mkdirs() }
     private val resolver = activity.contentResolver
     private val worker = Executors.newSingleThreadExecutor()
     private val imports = File(activity.cacheDir, "imports")
@@ -55,15 +64,95 @@ internal class LocalFiles(private val activity: Activity, messenger: BinaryMesse
     init {
         worker.execute {
             File(activity.cacheDir, "clipboard").listFiles()?.filter {
-                it.name.startsWith("preview-") && it.lastModified() < System.currentTimeMillis() - 86400000
-            }?.forEach { it.delete() }
+                (it.name.startsWith("preview-") || it.name.startsWith("ScreenRobin-")) && it.lastModified() < System.currentTimeMillis() - 86400000
+            }?.forEach { it.deleteRecursively() }
             imports.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000 }
                 ?.forEach { it.deleteRecursively() }
         }
         channel.setMethodCallHandler(::pick)
+        drops.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "enabled" -> {
+                    owner++
+                    accepting = call.arguments == true
+                    if (accepting) activity.window.decorView.setOnDragListener(::drag)
+                    else activity.window.decorView.setOnDragListener(null)
+                    result.success(null)
+                }
+                "export" -> {
+                    val view = activity.window.decorView
+                    val data = filesClip(call.arguments as? List<*>)
+                    result.success(data != null && view.startDragAndDrop(data,
+                        object : View.DragShadowBuilder() {
+                            override fun onProvideShadowMetrics(size: android.graphics.Point, touch: android.graphics.Point) {
+                                size.set(96, 96)
+                                touch.set(48, 48)
+                            }
+                            override fun onDrawShadow(canvas: android.graphics.Canvas) {
+                                activity.applicationInfo.loadIcon(activity.packageManager).apply {
+                                    setBounds(0, 0, 96, 96)
+                                    draw(canvas)
+                                }
+                            }
+                        }, this,
+                        View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ))
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun filesClip(paths: List<*>?): ClipData? = runCatching {
+        require(paths != null && paths.size in 1..1024)
+        val files = paths.map {
+            val file = File(it as String).canonicalFile
+            require(file.parentFile?.parentFile == shared.canonicalFile && file.exists())
+            file
+        }
+        val items = files.map {
+            ClipData.Item(FileProvider.getUriForFile(activity, activity.packageName + ".clipboard", it))
+        }
+        ClipData("ScreenRobin files", files.map(::mime).distinct().toTypedArray(), items.first()).also {
+            for (item in items.drop(1)) it.addItem(item)
+        }
+    }.getOrNull()
+
+    private fun stageClip(clip: ClipData?, reply: MethodChannel.Result?, finished: () -> Unit) {
+        val current = owner
+        val uris = clip?.let { data -> (0 until data.itemCount).mapNotNull { data.getItemAt(it).uri } }
+        if (clip == null || uris.isNullOrEmpty() || uris.size != clip.itemCount ||
+            uris.size > 1024 || uris.any { it.scheme != "content" }) {
+            reply?.success(null)
+            finished()
+            return
+        }
+        worker.execute {
+            val files = runCatching { stage(uris, false) }.getOrNull()
+            activity.runOnUiThread {
+                finished()
+                if (reply != null) {
+                    if (files == null) reply.error("files", "Can't access these files. Use Send files.", null)
+                    else reply.success(files)
+                } else if (accepting && current == owner) {
+                    drops.invokeMethod(if (files == null) "dropFailed" else "drop", files)
+                }
+            }
+        }
+    }
+
+    private fun drag(view: View, event: DragEvent): Boolean {
+        if (!accepting || event.localState === this) return false
+        if (event.action == DragEvent.ACTION_DROP) {
+            val grant = activity.requestDragAndDropPermissions(event)
+            stageClip(event.clipData, null) { grant?.release() }
+        }
+        return true
     }
 
     fun close() {
+        accepting = false
+        activity.window.decorView.setOnDragListener(null)
+        drops.setMethodCallHandler(null)
         channel.setMethodCallHandler(null)
         pending = null
         worker.shutdown()
@@ -73,6 +162,25 @@ internal class LocalFiles(private val activity: Activity, messenger: BinaryMesse
         .getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
 
     private fun pick(call: MethodCall, reply: MethodChannel.Result) {
+        when (call.method) {
+            "clipboardRoot" -> return reply.success(shared.path)
+            "readFiles" -> {
+                if (!activity.hasWindowFocus()) return reply.success(null)
+                val desc = clipboard.primaryClipDescription
+                if (desc == null || desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true ||
+                    desc.label != "ScreenRobin files" && (desc.hasMimeType("image/*") ||
+                    desc.hasMimeType("audio/*") || desc.hasMimeType("video/*"))) return reply.success(null)
+                return stageClip(clipboard.primaryClip, reply) {}
+            }
+            "writeFiles" -> {
+                val expected = call.argument<Number>("revision")?.toLong()
+                val clip = filesClip(call.argument<List<*>>("paths"))
+                if (clip == null || !activity.hasWindowFocus() || expected != null && revision() != expected)
+                    return reply.success(false)
+                clipboard.setPrimaryClip(clip)
+                return reply.success(true)
+            }
+        }
         if (call.method == "quickLook") {
             try {
                 val file = File(call.arguments as String).canonicalFile

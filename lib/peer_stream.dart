@@ -11,6 +11,7 @@ import 'direct.dart';
 import 'hermes.dart';
 import 'peer_cursor.dart';
 import 'peer_signal.dart';
+import 'peer_files.dart';
 import 'peer_recovery.dart';
 import 'relay.dart';
 import 'peer_desktop.dart';
@@ -23,13 +24,15 @@ enum AndroidNavigation { back, home, recent }
 /// Negotiate input independently of the platform running the viewer.
 /// The original Mac host omitted the platform field.
 class PeerCapabilities {
-  final bool mac, android, ios, control;
+  final bool mac, android, ios, control, batches, quick;
   final bool _typing, _sync, _cursor, _touchDrag;
   PeerCapabilities(Json answer)
     : mac = answer['platform'] == null || answer['platform'] == 'macos',
       android = answer['platform'] == 'android',
       ios = answer['platform'] == 'ios',
       control = answer['platform'] != 'ios' && answer['control'] == true,
+      batches = answer['fileBatches'] == 1,
+      quick = answer['fileBatches'] == 1 && answer['fileClipboard'] == true,
       _cursor = answer['cursorShape'] == 1,
       _touchDrag = answer['touchDrag'] == true,
       _sync = answer['clipboardSync'] == true,
@@ -64,6 +67,34 @@ class PeerStream extends DesktopStream {
   bool get iosHost => _host.ios;
   bool get androidTyping => _host.androidTyping;
   bool get allowControl => _host.control;
+  bool get fileBatches => _host.batches;
+  bool get quickFiles =>
+      _host.quick && !iosHost && !androidHost && allowControl;
+  bool get canTransfer =>
+      _ticket != null &&
+      !_done.isCompleted &&
+      ((iosHost || androidHost) ? fileBatches && _visible : _enabled);
+  PeerFileJob fileJob(
+    String mode, {
+    List<String>? paths,
+    String? destination,
+    FileOffer? offer,
+    int? revision,
+  }) {
+    if (!canTransfer || !fileBatches) {
+      throw const Problem('File transfer unavailable.');
+    }
+    return PeerFileJob(
+      PeerSignal(device.address, device.fingerprint),
+      _ticket!,
+      () => canTransfer,
+      mode,
+      paths: paths,
+      destination: destination,
+      offer: offer,
+      revision: revision,
+    );
+  }
 
   bool get supportsSync => _host.clipboardSync;
   int _subscription = 0;
@@ -452,11 +483,18 @@ class PeerStream extends DesktopStream {
       data == null ? '/copy' : '/paste',
       token: _ticket,
       data: data,
-      type: media == null ? 'text' : 'media',
+      type: data == null && quickFiles
+          ? 'files-v1'
+          : media == null
+          ? 'text'
+          : 'media',
     );
     final content = await bounded(res, maxMedia);
     if (data != null || !_enabled) return null;
     final kind = res.headers.value('X-Kind');
+    if (kind == 'files' && quickFiles) {
+      return FileOffer(jsonDecode(utf8.decode(content)) as Json);
+    }
     if (kind == 'text') return utf8.decode(content);
     if (kind == null) throw const Problem('Unknown clipboard format.');
     return Media(kind, content);

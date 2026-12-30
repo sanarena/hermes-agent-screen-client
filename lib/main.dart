@@ -516,7 +516,64 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
-    if (phoneHost) hostService.addListener(updatePhoneSharing);
+    if (phoneHost) {
+      hostService.addListener(updatePhoneSharing);
+      hostService.approveFiles = (mode, plan, canceled) async {
+        if (!mounted ||
+            WidgetsBinding.instance.lifecycleState !=
+                AppLifecycleState.resumed) {
+          return false;
+        }
+        final (title, details, accept) = switch (mode) {
+          'receiveClipboard' => (
+            'Share your clipboard?',
+            'The connected viewer will receive the current text or media on your clipboard once. Check that it contains nothing private.',
+            'Share once',
+          ),
+          'sendClipboard' => (
+            'Replace your clipboard?',
+            'The connected viewer wants to put text or media on your clipboard. This replaces the current item.',
+            'Accept once',
+          ),
+          _ when plan == null => (
+            'Choose what to share?',
+            'The connected viewer requests ${mode == "receiveFolder" ? "a folder" : "files"}. Only items you select will be sent.',
+            'Choose',
+          ),
+          _ => (
+            'Receive files?',
+            'The connected viewer wants to send ${plan.entries.length} items (${(plan.size / 1048576).toStringAsFixed(1)} MiB). You choose where to save them.',
+            'Receive',
+          ),
+        };
+        final navigator = Navigator.of(context, rootNavigator: true);
+        final prompt = DialogRoute<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(title),
+            content: Text(details),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Decline'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(accept),
+              ),
+            ],
+          ),
+        );
+        unawaited(
+          canceled.then((_) {
+            if (navigator.mounted && prompt.isActive) {
+              navigator.removeRoute(prompt);
+            }
+          }),
+        );
+        return await navigator.push(prompt) ?? false;
+      };
+    }
     if (widget.trackWindow || pcDesktop) {
       hostService.initializeDesktop(lib.prefs);
     }

@@ -197,7 +197,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
   private var exporting: Export?
 
   override func sendEvent(_ event: NSEvent) {
-    if acceptsSftp {
+    if acceptsSftp || remote {
       if event.type == .leftMouseDown || event.type == .leftMouseUp {
         latestDrag = nil
         discardPendingExport()
@@ -489,6 +489,21 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
         self.latestDrag = nil
         self.discardPendingExport()
         result(nil)
+      case "export":
+        guard let paths = call.arguments as? [String], !paths.isEmpty, let view = self.contentView,
+              let event = self.latestDrag, NSEvent.pressedMouseButtons & 1 != 0
+        else { result(false); return }
+        let point = view.convert(event.locationInWindow, from: nil)
+        let items = paths.enumerated().map { index, path -> NSDraggingItem in
+          let item = NSDraggingItem(pasteboardWriter: NSURL(fileURLWithPath: path))
+          let offset = CGFloat(min(index, 5) * 3)
+          item.setDraggingFrame(NSRect(x: point.x - 16 + offset, y: point.y - 16 + offset,
+              width: 32, height: 32), contents: NSWorkspace.shared.icon(forFile: path))
+          return item
+        }
+        self.latestDrag = nil
+        _ = view.beginDraggingSession(with: items, event: event, source: self)
+        result(true)
       case "promise": result(self.promise(call.arguments))
       default: result(FlutterMethodNotImplemented)
       }
@@ -502,6 +517,8 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
       }
       let board = NSPasteboard.general
       switch call.method {
+      case "readFiles", "writeFiles":
+        ScreenClipboard.handle(call, result, board)
       case "count": result(board.changeCount)
       case "claimClipboard":
         guard self.isKeyWindow, NSApp.isActive else { result(nil); return }
@@ -531,6 +548,9 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
         picker.allowsMultipleSelection = picking
         picker.canCreateDirectories = !picking
         picker.prompt = key ? "Import private key" : picking ? "Send" : "Receive here"
+        // The host can be running in the menu bar with its library hidden.
+        if !self.isVisible { self.makeKeyAndOrderFront(nil) }
+        NSApp.activate(ignoringOtherApps: true)
         picker.beginSheetModal(for: self) { answer in
           guard answer == .OK else {
             result(nil)
@@ -750,7 +770,8 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination, NSDraggingSource, NSFi
 
   func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
     if let source = sender.draggingSource as? MainFlutterWindow {
-      return source !== self && acceptsSftp && source.exporting != nil ? .copy : []
+      if source === self { return [] }
+      if source.exporting != nil { return acceptsSftp ? .copy : [] }
     }
     return (remote || acceptsSftp) && sender.draggingPasteboard.availableType(from: [.fileURL]) != nil ? .copy : []
   }
@@ -829,6 +850,32 @@ enum ScreenClipboard {
     let failure = FlutterError(
       code: "media", message: "Choose one supported image, video or audio file up to 24 MB.",
       details: nil)
+    if call.method == "readFiles" {
+      guard board.types?.contains(.fileURL) == true,
+        let urls = board.readObjects(forClasses: [NSURL.self],
+          options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty,
+        urls.count <= 1024, urls.allSatisfy({ $0.isFileURL && ($0.host ?? "").isEmpty })
+      else { result(nil); return }
+      // A manual media copy includes a temporary URL for Finder. Retain
+      // its inline representation when pasting in a remote editor.
+      if urls.count == 1, let url = urls.first, url.lastPathComponent.hasPrefix("ScreenRobin-"),
+        url.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL,
+        formats.contains(where: { board.types?.contains(NSPasteboard.PasteboardType($0.1)) == true }) {
+        result(nil)
+      } else {
+        result(urls.map { $0.path })
+      }
+      return
+    }
+    if call.method == "writeFiles" {
+      guard let args = call.arguments as? [String: Any],
+        let paths = args["paths"] as? [String], !paths.isEmpty,
+        (args["revision"] as? Int).map({ $0 == board.changeCount }) ?? true
+      else { result(false); return }
+      board.clearContents()
+      result(board.writeObjects(paths.map { NSURL(fileURLWithPath: $0) }))
+      return
+    }
     if call.method == "readMedia" || call.method == "readInline" {
       func send(_ bytes: Data) {
         if bytes.count > limit {

@@ -22,6 +22,8 @@ import 'desktop_cursor.dart';
 import 'direct.dart';
 import 'remote_cursor.dart';
 import 'peer_stream.dart';
+import 'peer_file_ui.dart';
+import 'peer_files.dart';
 import 'peer_desktop.dart';
 import 'rfb.dart' show CursorShape;
 import 'hermes.dart';
@@ -238,6 +240,65 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   void redraw(VoidCallback change) => setState(change);
   int generation = 0;
   bool mirror = false, transferring = false;
+  List<String> fileShelf = const [];
+  Timer? shelfTimer;
+  final shelfKey = GlobalKey();
+  (Rect, List<String>)? lastShelf;
+  void syncShelf() {
+    if (!Platform.isIOS ||
+        NativeDrops.owner != this ||
+        (fileShelf.isEmpty && lastShelf == null)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || NativeDrops.owner != this) return;
+      final box = shelfKey.currentContext?.findRenderObject();
+      final rect = box is RenderBox && box.hasSize
+          ? box.localToGlobal(Offset.zero) & box.size
+          : Rect.zero;
+      final next = (rect, fileShelf);
+      if (lastShelf == next) return;
+      lastShelf = next;
+      NativeDrops.channel
+          .invokeMethod<void>('shelf', {
+            'paths': rect.isEmpty ? <String>[] : fileShelf,
+            'rect': [rect.left, rect.top, rect.width, rect.height],
+          })
+          .catchError((_) {});
+    });
+  }
+
+  void showFileShelf(List<String> paths) {
+    if (!mounted || paths.isEmpty) return;
+    shelfTimer?.cancel();
+    setState(() => fileShelf = paths);
+    shelfTimer = Timer(const Duration(minutes: 30), () {
+      if (mounted) setState(() => fileShelf = const []);
+    });
+  }
+
+  void registerFileDrop(bool enabled) {
+    if (Platform.isMacOS || widget.server.device?.peer != true) return;
+    lastShelf = null;
+    NativeDrops.bind(this, enabled, (call) async {
+      if (call.method == 'dropFailed' && mounted) {
+        toast('Unable to read this drop. Try Send files.');
+        return false;
+      }
+      if (call.method != 'drop') return false;
+      final paths = List<String>.from(call.arguments as List);
+      try {
+        if (!mounted || !widget.selected || NativeDrops.owner != this) {
+          return false;
+        }
+        await dropped(paths);
+        return true;
+      } finally {
+        if (stagedFiles) await discardImports(paths);
+      }
+    });
+  }
+
   late final sharedClipboard = ClipboardSwitch(
     notifyWindows: nativeWindow
         ? (revision) => native.invokeMethod<void>('clipboardRevision', revision)
@@ -433,6 +494,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       device: widget.server.device,
     );
     session.onCursor = (shape) => cursor.value = shape;
+    registerFileDrop(widget.selected);
     session.visible = widget.selected;
     session.foreground(widget.selected);
     unawaited(settings());
@@ -508,10 +570,9 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
           visible = call.arguments['visible'];
           synchronize();
         }
-        if (!widget.server.direct &&
+        if ((!widget.server.direct || session.rfb is PeerStream) &&
             call.method == 'drop' &&
-            foreground &&
-            session.canSend) {
+            widget.selected) {
           await dropped(call.arguments);
         }
       });
@@ -545,6 +606,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       session.requestControl();
     }
     if (widget.selected != oldWidget.selected) {
+      registerFileDrop(widget.selected);
       synchronize();
       if (widget.selected) {
         focus.requestFocus();
@@ -670,6 +732,8 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
       native.invokeMethod('active', false);
       native.setMethodCallHandler(null);
     }
+    registerFileDrop(false);
+    shelfTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(keyboard);
     releaseKeys();
     life.dispose();
@@ -759,9 +823,27 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
     clipping = true;
     try {
       const native = MethodChannel('dev.hermesscreens/media');
+      final stream = session.rfb;
+      final filePeer =
+          stream is PeerStream && stream.fileBatches && phoneStream == null
+          ? stream
+          : null;
       if (copy) {
+        final revision = filePeer?.quickFiles == true
+            ? await clipboard.board.count()
+            : null;
+        if (!mounted || !foreground || generation != gen) return;
         final result = await session.transfer(null, rich: true);
         if (!mounted || !foreground || generation != gen) return;
+        if (result is FileOffer && filePeer != null) {
+          await batchAction(
+            filePeer,
+            'copy',
+            offer: result,
+            revision: revision,
+          );
+          return;
+        }
         if (result is Media && pcDesktop) {
           await writeDesktopImage(
             result.bytes,
@@ -786,6 +868,22 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
         }
         toast('Copied to this device');
       } else {
+        if (filePeer != null && text == null) {
+          final paths = await FileClipboard.read();
+          if (paths != null) {
+            try {
+              if (mounted &&
+                  widget.selected &&
+                  identical(filePeer, session.rfb) &&
+                  filePeer.canTransfer) {
+                await dropped(paths);
+              }
+            } finally {
+              await FileClipboard.discard(paths);
+            }
+            return;
+          }
+        }
         Uint8List? media;
         if (!androidScreen &&
             pcDesktop &&
@@ -1085,6 +1183,7 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final s = session;
+    syncShelf();
     final ready = s.canSend;
     final android = ready && androidScreen;
     final canType = !android || phoneStream?.androidTyping == true;
@@ -1509,6 +1608,91 @@ class _ViewerState extends State<Viewer> with SingleTickerProviderStateMixin {
                       ),
                   ],
                 ),
+                if (fileShelf.isNotEmpty && !hidden && s.active)
+                  Positioned(
+                    right: 12,
+                    top: 66,
+                    child: Material(
+                      elevation: 6,
+                      color: design.panel,
+                      borderRadius: BorderRadius.circular(16),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          GestureDetector(
+                            key: shelfKey,
+                            onPanStart: Platform.isIOS
+                                ? null
+                                : (_) async {
+                                    final ok = await NativeDrops.channel
+                                        .invokeMethod<bool>(
+                                          'export',
+                                          fileShelf,
+                                        );
+                                    if (mounted && ok != true) {
+                                      toast(
+                                        'Drag again or paste in your file manager.',
+                                      );
+                                    }
+                                  },
+                            onTap: () async {
+                              try {
+                                if (stagedFiles) {
+                                  await finishDownload(
+                                    fileShelf.length == 1
+                                        ? fileShelf.single
+                                        : File(fileShelf.first).parent.path,
+                                  );
+                                } else {
+                                  await FileClipboard.setPaths(fileShelf);
+                                  if (mounted) toast('Files copied');
+                                }
+                              } catch (e) {
+                                if (mounted) toast(explain(e));
+                              }
+                            },
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.grab,
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  10,
+                                  2,
+                                  10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      stagedFiles
+                                          ? Icons.save_alt_rounded
+                                          : Icons.drag_indicator,
+                                      color: design.mint,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      stagedFiles
+                                          ? 'Save ${fileShelf.length}'
+                                          : 'Drag or copy ${fileShelf.length}',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Dismiss files',
+                            onPressed: () =>
+                                setState(() => fileShelf = const []),
+                            icon: const Icon(Icons.close, size: 18),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (stats && s.active && !hidden)
                   Positioned(
                     top: 48,

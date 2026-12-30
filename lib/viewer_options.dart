@@ -5,10 +5,23 @@ extension _Options on _ViewerState {
     if (transferring || ModalRoute.of(context)?.isCurrent != true) return;
     final files = List<String>.from(paths);
     if (files.isEmpty) return;
+    final peer = session.rfb;
+    final paste = peer is PeerStream && peer.quickFiles;
+    if (peer is PeerStream && !peer.fileBatches) {
+      toast('Update ScreenRobin on the host for file drops.');
+      return;
+    }
+    if (peer is PeerStream && !peer.canTransfer) {
+      toast('Take control to send files.');
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text('Send to ${widget.server.label} · ${widget.name}?'),
+        title: Text(
+          '${paste ? "Paste into" : "Send to"} ${widget.server.label} · ${widget.name}?',
+        ),
+        scrollable: true,
         content: Text(
           files.take(5).map((e) => localName(e)).join('\n') +
               (files.length > 5 ? '\n+ ${files.length - 5} more' : ''),
@@ -20,20 +33,100 @@ extension _Options on _ViewerState {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: const Text('Send'),
+            child: Text(paste ? 'Paste' : 'Send'),
           ),
         ],
       ),
     );
-    if (ok == true && mounted && foreground) await filesAction('send', files);
+    if (ok == true &&
+        mounted &&
+        widget.selected &&
+        identical(peer, session.rfb)) {
+      await filesAction(paste ? 'paste' : 'send', files);
+    }
+  }
+
+  Future<void> batchAction(
+    PeerStream peer,
+    String op, {
+    List<String>? files,
+    FileOffer? offer,
+    int? revision,
+  }) async {
+    List<String>? picked;
+    try {
+      String? destination;
+      if (op == 'send' || op == 'sendFolder') {
+        files ??= picked = await chooseWorkspace(folder: op == 'sendFolder');
+        if (files == null || files.isEmpty) return;
+        op = 'send';
+      } else if ((op == 'receive' || op == 'receiveFolder') && !stagedFiles) {
+        destination = await peerDestination();
+        if (destination == null) return;
+      }
+      // Android can report the picker result just before the resume event.
+      if (stagedFiles && picked != null) {
+        for (
+          var i = 0;
+          i < 20 &&
+              mounted &&
+              widget.selected &&
+              session.rfb == peer &&
+              !peer.canTransfer;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+      if (!mounted || !widget.selected || session.rfb != peer) return;
+      if (!peer.canTransfer) {
+        toast('Session changed. Select the files again.');
+        return;
+      }
+      final job = peer.fileJob(
+        op,
+        paths: files,
+        destination: destination,
+        offer: offer,
+        revision: revision,
+      );
+      final result = await showDialog<List<String>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => FileProgressDialog(job),
+      );
+      if (!mounted || result == null) return;
+      if (op == 'copy' ||
+          (op == 'receive' || op == 'receiveFolder') && !stagedFiles) {
+        showFileShelf(result);
+      }
+      toast(switch (op) {
+        'copy' => 'Files copied · paste within 30 minutes',
+        'paste' => 'Paste sent',
+        'receiveClipboard' => 'Copied from the phone',
+        'sendClipboard' => 'Copied to the phone',
+        _ => 'Transfer complete',
+      });
+    } finally {
+      if (picked != null) await discardImports(picked);
+      if (mounted && widget.selected) focus.requestFocus();
+    }
   }
 
   Future<void> filesAction(String op, [List<String>? files]) async {
-    if (!session.canSend || transferring) return;
+    final current = session.rfb;
+    if (transferring ||
+        !(current is PeerStream ? current.canTransfer : session.canSend)) {
+      return;
+    }
     List<String>? picked;
     transferring = true;
     try {
       if (session.rfb case PeerStream stream) {
+        if (stream.fileBatches) {
+          await batchAction(stream, op, files: files);
+          return;
+        }
         toast(
           op == 'send'
               ? 'Choose a destination on the host.'
@@ -387,17 +480,75 @@ extension _Options on _ViewerState {
                     (v) => pad.scrollSpeed = v,
                   ),
                 ],
-                if (session.rfb is PeerStream && phoneStream == null) ...[
+                if (session.rfb case final PeerStream peer
+                    when phoneStream == null || peer.fileBatches) ...[
                   section(Icons.swap_vert_rounded, 'File transfer'),
-                  for (final send in [true, false])
-                    ListTile(
-                      title: Text(send ? 'Send files' : 'Receive a file'),
-                      subtitle: const Text(
-                        'Requires approval on the host · 512 MiB per file',
+                  if (peer.fileBatches)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
                       ),
-                      leading: Icon(send ? Icons.upload_file : Icons.download),
-                      enabled: session.canSend,
-                      onTap: () => Navigator.pop(c, send ? 'send' : 'receive'),
+                      child: Text(
+                        peer.quickFiles
+                            ? 'Copy and paste files with the usual shortcuts. Drop files to paste into the active remote folder. Up to 512 MiB per batch.'
+                            : phoneStream != null
+                            ? 'Keep ScreenRobin open on the host phone to approve each transfer.'
+                            : 'The host approves each batch up to 512 MiB. Enable File clipboard on the host for direct copy and paste.',
+                      ),
+                    ),
+                  for (final (op, title, icon) in [
+                    (
+                      'send',
+                      peer.fileBatches && !separateFolderPicker
+                          ? 'Send files and folders'
+                          : 'Send files',
+                      Icons.upload_file,
+                    ),
+                    if (peer.fileBatches && separateFolderPicker)
+                      (
+                        'sendFolder',
+                        'Send folder',
+                        Icons.drive_folder_upload_outlined,
+                      ),
+                    (
+                      'receive',
+                      !peer.fileBatches
+                          ? 'Receive a file'
+                          : peer.macHost || peer.iosHost
+                          ? 'Receive files and folders'
+                          : 'Receive files',
+                      Icons.download,
+                    ),
+                    if (peer.fileBatches && phoneStream != null) ...[
+                      (
+                        'sendClipboard',
+                        'Send my clipboard',
+                        Icons.content_paste_go_rounded,
+                      ),
+                      (
+                        'receiveClipboard',
+                        'Copy phone clipboard',
+                        Icons.content_copy_rounded,
+                      ),
+                    ],
+                    if (peer.fileBatches && !peer.macHost && !peer.iosHost)
+                      (
+                        'receiveFolder',
+                        'Receive folder',
+                        Icons.folder_copy_outlined,
+                      ),
+                  ])
+                    ListTile(
+                      title: Text(title),
+                      leading: Icon(icon),
+                      enabled: peer.canTransfer,
+                      subtitle: peer.fileBatches
+                          ? null
+                          : const Text(
+                              'Requires approval on the host · 512 MiB per file',
+                            ),
+                      onTap: () => Navigator.pop(c, op),
                     ),
                 ],
                 if (phoneStream == null) ...[

@@ -131,6 +131,8 @@ class PeerSignal {
     String? name,
     String? type,
     int? subscription,
+    int? offset,
+    String? transferId,
   }) async {
     final size = await file?.length();
     if (size != null && size > maxPeerFile) {
@@ -143,6 +145,8 @@ class PeerSignal {
       req.headers.set('X-Name', base64Url.encode(utf8.encode(name)));
     }
     if (type != null) req.headers.set('X-Kind', type);
+    if (transferId != null) req.headers.set('X-Transfer', transferId);
+    if (offset != null) req.headers.set('X-Offset', offset);
     if (subscription != null) req.headers.set('X-Subscription', subscription);
     if (file != null) {
       req.contentLength = size!;
@@ -151,7 +155,12 @@ class PeerSignal {
       req.contentLength = data?.length ?? 0;
       if (data != null) req.add(data);
     }
-    final result = await req.close().timeout(const Duration(seconds: 65));
+    // Approval, mobile export and the native folder picker can take longer
+    // than a network request. Their lifetime is bounded by the active call.
+    final interactive = path == '/files/start' || path == '/files/finish';
+    final result = await req.close().timeout(
+      Duration(seconds: interactive ? 180 : 65),
+    );
     if (result.statusCode != 200) {
       await bounded(result, 2048);
       throw Problem(switch (result.statusCode) {
@@ -162,6 +171,7 @@ class PeerSignal {
         403 => 'The host did not allow this action.',
         409 => 'The host is busy or the destination already exists.',
         410 => 'The host ended this session.',
+        422 => 'Copy text or compatible media on the phone first.',
         429 => 'Generate a new code on the host.',
         503 => 'Screen capture is unavailable. Check the display and capture permission on the host.',
         _ => 'The host could not complete this request.',
@@ -176,7 +186,11 @@ class PeerSignal {
       token: token,
       data: utf8.encode(jsonEncode(message)),
     );
-    return jsonDecode(utf8.decode(await bounded(res, maxSignal))) as Json;
+    return jsonDecode(
+      utf8.decode(
+        await bounded(res, path == '/files/start' ? 256 * 1024 : maxSignal),
+      ),
+    ) as Json;
   }
 
   void close() => _client.close(force: true);

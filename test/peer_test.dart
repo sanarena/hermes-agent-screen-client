@@ -136,7 +136,18 @@ void main() {
     await expectLater(PeerSignal.pair(url, pin, code), throwsA(isA<Problem>()));
     final signal = PeerSignal(url, pin);
     addTearDown(signal.close);
-    for (final path in ['/copy', '/paste', '/receive', '/send']) {
+    for (final path in [
+      '/copy',
+      '/paste',
+      '/receive',
+      '/send',
+      '/files/start',
+      '/files/block',
+      '/files/finish',
+      '/files/cancel',
+      '/files/clipboard/read',
+      '/files/clipboard/write',
+    ]) {
       await expectLater(signal.post(path, token: key), throwsA(isA<Problem>()));
     }
     // The permanent pairing alone must not turn a stale return into a new call.

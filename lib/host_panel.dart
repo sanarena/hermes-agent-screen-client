@@ -546,6 +546,26 @@ class _HostPanelState extends State<HostPanel> {
                           }
                         },
                 ),
+              if (control && !host.running || host.running && host.allowControl)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('File clipboard for trusted devices'),
+                  subtitle: Text(
+                    host.connected != null
+                        ? 'Disconnect the viewer to change this setting.'
+                        : 'Allow permanently paired controllers to copy selected files and paste files into this desktop without a local picker. One-time viewers still need approval.',
+                  ),
+                  value: host.fileClipboard,
+                  onChanged: host.busy || host.connected != null
+                      ? null
+                      : (value) async {
+                          try {
+                            await host.setFileClipboard(value);
+                          } catch (e) {
+                            if (mounted) setState(() => error = explain(e));
+                          }
+                        },
+                ),
               DesktopLoginItem(key: _login),
             ],
             if (!host.running && error == null && host.notice != null)

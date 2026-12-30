@@ -24,7 +24,7 @@ Hosting starts only when you choose **Start hosting**. No Hermes server or user 
 
 **Android.** Choose **Share this phone**. For watching, leave **Allow remote control** off and choose the app or display to share. For control, turn it on, read the disclosure and select **Open Accessibility**. Enable **ScreenRobin remote control** in the Android Accessibility settings and return to the app. Check that control is on before you choose **Start hosting**. Approve sharing the full screen. Only allow people you trust, including any previously paired devices. Use a new code to revoke old pairings.
 
-While that share is running, click **Connect** on the saved card to control the phone. Click to tap, hold to long-press, drag to swipe, scroll with a wheel or two fingers, and right-click to go back. The viewer also offers Android Back, Home and Recent apps. On Android 13 or later, focus a compatible text field before typing or sending plain text. The editor bridge skips password fields. On older phones, use the phone’s on-screen keyboard. File transfer and reading the phone’s clipboard are unavailable.
+While that share is running, click **Connect** on the saved card to control the phone. Click to tap, hold to long-press, drag to swipe, scroll with a wheel or two fingers, and right-click to go back. The viewer also offers Android Back, Home and Recent apps. On Android 13 or later, focus a compatible text field before typing or sending plain text. The editor bridge skips password fields. On older phones, use the phone’s on-screen keyboard. To transfer files or exchange clipboard contents, keep ScreenRobin open on the phone and approve the request there.
 
 **Stop hosting** or lock the phone to end control. Permanent pairing remembers who can connect. Android still requires local approval for each new [screen capture](https://developer.android.com/media/grow/media-projection). Control starts off in a new sharing dialog. The [accessibility service](https://developer.android.com/guide/topics/ui/accessibility/service) dispatches gestures and uses the active editor while controlling. It does not inspect the UI tree or monitor local key presses. Disable it in Android Accessibility at any time. Android or individual apps may block sharing, input or sensitive screens.
 
@@ -64,7 +64,16 @@ On macOS 13 or later, **Keep capture ready** starts a single approved capture wh
 
 WebRTC prefers H.264. WebRTC negotiates the codec and hardware acceleration depends on the devices. The sender targets up to 60 fps, adapts to processor load and requests 1 fps when the viewer is hidden. For phone and tablet connections to a Mac, the long edge defaults to at most 1920 pixels. Choose Full color · 45 fps and reconnect for native resolution. When controlling a Mac running macOS 13 or later, update both apps to 1.12 or later for a locally moving pointer. The Mac sends the cursor image and click point when its shape changes, including over links, text and resize handles. The viewer moves it immediately, even between video frames. Watch mode, older versions and other desktop hosts keep the cursor in the video. The viewer sends the first movement immediately and groups subsequent movements by display refresh. Android touch control uses a local arrow. RTT in the statistics overlay measures the control channel round trip. It excludes video processing and display time. There is no audio stream. Signaling, clipboard and file data use pinned HTTPS. WebRTC encrypts video and input traffic.
 
-With desktop control enabled, updated WebRTC peers sync new clipboard text and supported inline media automatically. Copy and Paste remain available for manual transfers. Windows and Linux support text and PNG clipboard images. Use file transfer for other media. On any viewer, use **Screen settings → Send files** or **Receive a file** for regular files up to 512 MiB each. The host chooses each destination or source locally. Remote input pauses while the picker is open. Existing files are never replaced.
+### Move files and clipboard items between devices
+
+Update both ends of a ScreenRobin WebRTC connection to 2.7 or later. These actions work over LAN and the internet relay on macOS, Windows, Linux, iOS and Android.
+
+- **Send or receive**. Open **Screen settings → File transfer**. Choose files or a folder and follow the system pickers. Desktop hosts require control. A phone host must keep ScreenRobin in the foreground and approve each request. Remote input pauses while the host chooses. Desktop downloads go into a new folder at your chosen destination. Older desktop hosts retain the single-file picker.
+- **Copy from one desktop to another**. On each desktop host, enable **Allow remote control** and **File clipboard for trusted devices** before connecting. Pair permanently. Select files in the first desktop’s file manager and press Cmd+C or Ctrl+C, or tap Copy on the viewer. Wait for the files to arrive, switch to another screen, focus the destination folder, paste and confirm. Only permanently paired controllers can use this shortcut. Leave it off to require the host’s picker every time.
+- **Drag and drop**. Drop files onto the viewer to send them. With trusted file clipboard enabled, the active remote folder receives a Paste command. Drag the copied items from the viewer’s file shelf into a local file manager or another supported viewer. Mobile drag support depends on the source and destination apps. You can also tap the shelf to save a copy on your phone. Clipboard files are temporary, so paste or save them within 30 minutes.
+- **Text and media**. Desktop hosts can sync supported clipboard changes automatically. Windows and Linux support text and PNG clipboard images. Use file transfer for other formats. For a phone host, choose **Send my clipboard** or **Copy phone clipboard**. The phone owner approves one exchange at a time. This also works during a view-only phone share and grants no input access.
+
+Each file batch can contain up to 1,024 entries and 512 MiB total. Use portable names. Dotfiles and symbolic links inside folders are skipped. Keep the session open. Interrupted blocks retry during the same session. Cancel discards the unfinished batch. A disconnected transfer must be started again. Automatic clipboard sync never uploads files.
 
 ### Linux desktops
 
@@ -99,7 +108,7 @@ The same **Add server** menu is available on macOS, Windows, Linux, iOS and Andr
 | Session tools | Cached library, favorites, previews, multiple open sessions, screen switcher, zoom, pointer settings and adaptive streaming |
 | Hermes | Watch restore, attention alerts, clipboard and workspace file transfers |
 
-The protocol and the host determine what each session can do. For example, use the workspace tools with Hermes, SFTP with SSH or the host-approved file picker with a ScreenRobin desktop. RDP and VNC do not gain file transfer from those features. Desktop and mobile clients use different window, keyboard and pointer controls. See [desktop hosting](#desktop-hosting) and the [clipboard table](#automatic-clipboard-sync) for platform differences.
+The protocol and the host determine what each session can do. For example, use the workspace tools with Hermes, SFTP with SSH or file transfer with a ScreenRobin host. RDP and VNC do not gain file transfer from those features. Desktop and mobile clients use different window, keyboard and pointer controls. See [desktop hosting](#desktop-hosting) and the [clipboard table](#automatic-clipboard-sync) for platform differences.
 
 ## SSH terminals and files
 
@@ -393,7 +402,7 @@ Only the focused screen with control receives the item. Screens opened after the
 | RDP | Unicode text when the server permits clipboard sharing. |
 | VNC | Latin-1 text on compatible servers. Mac Screen Sharing uses UTF-8 when it offers Apple pasteboard sharing. |
 | WebRTC desktop | Update both ends. Text and compatible inline media up to 24 MiB per media item. Windows and Linux support PNG images. Android viewers support text and compatible media shared as a single content URI while the app has focus. |
-| WebRTC phone host | Automatic clipboard sync unavailable. |
+| WebRTC phone host | One-time text or media exchange with local approval. Keep ScreenRobin in the foreground. |
 
 ## Manual clipboard formats
 

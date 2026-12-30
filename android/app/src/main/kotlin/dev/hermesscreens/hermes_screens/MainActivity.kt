@@ -86,7 +86,7 @@ class MainActivity : FlutterActivity() {
             android.system.Os.setenv("HOME", filesDir.absolutePath, true)
         }
         super.configureFlutterEngine(flutterEngine)
-        documents = LocalFiles(this, flutterEngine.dartExecutor.binaryMessenger)
+        documents = LocalFiles(this, flutterEngine.dartExecutor.binaryMessenger) { media.count() }
         media = LocalMedia(this, flutterEngine.dartExecutor.binaryMessenger, clipboard) { clipboardRevision }
         clipboard.addPrimaryClipChangedListener(changed)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.hermesscreens/host")

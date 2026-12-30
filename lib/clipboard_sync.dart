@@ -71,6 +71,13 @@ class ClipboardBoard {
         await _channel.invokeMethod<bool>('syncAllowed') != true) {
       return null;
     }
+    if (pcDesktop) {
+      try {
+        if (await _channel.invokeMethod<bool>('hasFiles') == true) return null;
+      } on MissingPluginException {
+        // Older desktop runners only expose text and images.
+      }
+    }
     ClipboardItem? item;
     if (media) {
       final image = pcDesktop

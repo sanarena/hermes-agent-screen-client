@@ -6,6 +6,7 @@ import 'dart:math';
 import 'mac_host_plan.dart';
 import 'relay.dart';
 import 'peer_clipboard.dart';
+import 'peer_files.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -54,6 +55,16 @@ class PeerHost extends ChangeNotifier {
   bool get online => _relay?.online ?? false;
   bool get remoteEnabled => _relay != null;
   bool permanently = true;
+  FileApproval? approveFiles;
+  bool get fileClipboard => _preferences?.getBool('host.fileClipboard') == true;
+  Future<void> setFileClipboard(bool value) async {
+    if (connected != null || busy || phoneHost) return;
+    if (await _preferences?.setBool('host.fileClipboard', value) != true) {
+      throw const Problem('Unable to save file clipboard preference.');
+    }
+    _update();
+  }
+
   final _once = <String, String>{};
   bool _renewing = false;
   bool get renewing => _renewing;
@@ -811,6 +822,8 @@ class PeerHost extends ChangeNotifier {
           id,
           devices[id]!,
           _control,
+          _control && !phoneHost && _trusted.containsKey(id) && fileClipboard,
+          approveFiles,
           () {
             if (_call == call) _detach('Viewer disconnected.');
           },
@@ -844,6 +857,9 @@ class PeerHost extends ChangeNotifier {
               'session': call.ticket,
               'resume': marker,
               'control': call.control,
+              if (call.control || phoneHost && approveFiles != null)
+                'fileBatches': 1,
+              if (call.quickFiles) 'fileClipboard': true,
               if (call.pointerStream != null) 'cursorShape': 1,
               if (Platform.isMacOS && call.control) 'touchDrag': true,
               'platform': Platform.operatingSystem,
@@ -864,11 +880,20 @@ class PeerHost extends ChangeNotifier {
         return;
       }
       final call = _call;
-      if (call == null || !call.active || digest(call.ticket) != id) {
+      final files = path.startsWith('/files/');
+      if (call == null ||
+          digest(call.ticket) != id ||
+          !(files ? call.filesActive : call.active)) {
         return deny(403);
       }
-      if (phoneHost) return deny(403);
-      if (call.transferring) return deny(409);
+      if (phoneHost && !files) return deny(403);
+      if (path == '/files/cancel') {
+        if (!call.fileTransfers.cancelRequest(r)) return deny(410);
+        return;
+      }
+      if (call.transferring || !files && call.fileTransfers.busy) {
+        return deny(409);
+      }
       call.transferring = true;
       try {
         await call.transfer(r);
@@ -893,13 +918,25 @@ class PeerHost extends ChangeNotifier {
 
 class _HostCall {
   final String id, name, ticket = peerSecret();
-  final bool control;
+  final bool control, quickFiles;
+  final FileApproval? approveFiles;
+  bool get filesActive =>
+      phoneHost ? approveFiles != null && !closed && streaming : active;
+  late final fileTransfers = HostFiles(
+    () => filesActive,
+    _choose,
+    quick: quickFiles,
+    mobile: phoneHost,
+    approve: approveFiles,
+  );
   final VoidCallback end, finish, changed;
   bool streaming = false;
   _HostCall(
     this.id,
     this.name,
     this.control,
+    this.quickFiles,
+    this.approveFiles,
     this.end,
     this.finish,
     this.changed,
@@ -1168,7 +1205,7 @@ class _HostCall {
 
   late final _clipboard = PeerClipboard(
     () => active && !_choosing,
-    () => transferring,
+    () => transferring || fileTransfers.busy,
     (id) async {
       await _input?.send(RTCDataChannelMessage(jsonEncode(['clipboard', id])));
     },
@@ -1243,6 +1280,7 @@ class _HostCall {
 
   void _release() {
     if (_enabled) _cursorMode(false);
+    if (!phoneHost || closed) fileTransfers.cancel();
     _enabled = false;
     _clipboard.watch(0);
     if (control) {
@@ -1298,8 +1336,10 @@ class _HostCall {
   Future<T> _choose<T>(Future<T> Function() pick) async {
     _choosing = true;
     try {
-      await hostPlatform.invokeMethod<void>('release');
-      if (!active) throw const Problem('Transfer stopped.');
+      if (!phoneHost || control) {
+        await hostPlatform.invokeMethod<void>('release');
+      }
+      if (!filesActive) throw const Problem('Transfer stopped.');
       return await pick();
     } finally {
       _choosing = false;
@@ -1309,7 +1349,9 @@ class _HostCall {
   Future<void> transfer(HttpRequest r) async {
     final out = r.response;
     final path = r.uri.path;
-    if (path == '/clipboard/read' || path == '/clipboard/write') {
+    if (path.startsWith('/files/')) {
+      await fileTransfers.handle(r);
+    } else if (path == '/clipboard/read' || path == '/clipboard/write') {
       await _clipboard.transfer(r);
     } else if (path == '/paste') {
       final bytes = await bounded(r, maxMedia);
@@ -1337,6 +1379,14 @@ class _HostCall {
         await Future<void>.delayed(const Duration(milliseconds: 45));
         if (await counter.invokeMethod<int>('count') == before) continue;
         if (!active) break;
+        if (quickFiles && r.headers.value('X-Kind') == 'files-v1') {
+          final paths = await FileClipboard.read();
+          if (!active) break;
+          if (paths != null) {
+            await fileTransfers.offerCopy(out, paths);
+            return;
+          }
+        }
         if (pcDesktop) {
           final png = await readDesktopImage();
           final text = png == null

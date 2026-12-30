@@ -62,7 +62,7 @@ internal class LocalMedia(
     fun allowed(): Boolean {
         if (!activity.hasWindowFocus()) return false
         val desc = clipboard.primaryClipDescription ?: return false
-        return desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) != true &&
+        return desc.label != "ScreenRobin files" && desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) != true &&
             (desc.hasMimeType("text/plain") || mediaType(desc))
     }
 

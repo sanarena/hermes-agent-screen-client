@@ -1,7 +1,9 @@
 part of 'sftp_browser.dart';
 
-const _drops = MethodChannel('dev.hermesscreens/sftp-drag');
-_SftpBrowserState? _receiver;
+const _drops = NativeDrops.channel;
+_SftpBrowserState? get _receiver => NativeDrops.owner is _SftpBrowserState
+    ? NativeDrops.owner as _SftpBrowserState
+    : null;
 
 class _Selection {
   final String from;
@@ -29,16 +31,7 @@ extension _Drag on _SftpBrowserState {
   // file browser owns native drops. A hidden tab cannot unregister its successor.
   void registerDrops(bool enabled) {
     if (!Platform.isMacOS && !pcDesktop) return;
-    if (enabled) {
-      _receiver = this;
-      _drops.setMethodCallHandler(receiveDrop);
-    } else if (_receiver == this) {
-      _receiver = null;
-      _drops.setMethodCallHandler(null);
-    } else {
-      return;
-    }
-    unawaited(_drops.invokeMethod<void>('enabled', enabled).catchError((_) {}));
+    NativeDrops.bind(this, enabled, receiveDrop);
   }
 
   bool get canDrop =>
@@ -84,7 +77,7 @@ extension _Drag on _SftpBrowserState {
       );
       return job.result.future;
     }
-    if (!canDrop || _receiver != this) return false;
+    if (!canDrop || NativeDrops.owner != this) return false;
     if (call.method != 'drop') return false;
     final paths = List<String>.from(call.arguments as List);
     if (paths.isEmpty) return false;

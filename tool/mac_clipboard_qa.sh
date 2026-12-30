@@ -21,6 +21,7 @@ func check() {
   }, board)
 }
 check()
+ScreenClipboard.handle(FlutterMethodCall(methodName:"readFiles",arguments:nil), { precondition($0 == nil) }, board)
 let url = URL(string:board.string(forType:.fileURL)!)!
 try FileManager.default.removeItem(at:url)
 board.clearContents()
@@ -45,7 +46,24 @@ precondition(board.changeCount==after)
 ScreenClipboard.handle(FlutterMethodCall(methodName:"readInline",arguments:nil), { reply in
   precondition((reply as? FlutterStandardTypedData)?.data==png)
 }, board)
-print("Native macOS file, PNG, inline sync and stale revision tests passed")
+let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+defer { try? FileManager.default.removeItem(at:dir) }
+let doc = dir.appendingPathComponent("two words 😀.png")
+try png.write(to:doc)
+let items = [doc.path,dir.path]
+func writeFiles(_ revision:Int, _ expected:Bool) {
+  let args:[String:Any] = ["revision":revision, "paths":items]
+  ScreenClipboard.handle(FlutterMethodCall(methodName:"writeFiles",arguments:args), {
+    precondition($0 as? Bool == expected)
+  },board)
+}
+writeFiles(after,true)
+writeFiles(after,false)
+ScreenClipboard.handle(FlutterMethodCall(methodName:"readFiles",arguments:nil), { value in
+  precondition((value as? [String]) == items)
+},board)
+print("Native macOS file batch, PNG, inline sync and stale revision tests passed")
 SWIFT
 } > build/qa/clipboard.swift
 xcrun swiftc -F "$products" -framework FlutterMacOS -Xlinker -rpath -Xlinker "$products" build/qa/clipboard.swift -o build/qa/testclipboard

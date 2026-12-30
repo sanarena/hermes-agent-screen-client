@@ -254,7 +254,50 @@ class HostBridge {
       input_.release();
     else if (name == "disarm")
       disconnect();
-    else if (name == "count")
+    else if (name == "hasFiles")
+      result = fl_value_new_bool(gtk_clipboard_wait_is_uris_available(clipboard_));
+    else if (name == "readFiles") {
+      g_auto(GStrv) uris = gtk_clipboard_wait_for_uris(clipboard_);
+      if (uris) {
+        result = fl_value_new_list();
+        for (size_t i = 0; uris[i]; ++i) {
+          g_autofree gchar* host = nullptr;
+          g_autofree gchar* path = g_filename_from_uri(uris[i], &host, nullptr);
+          if (!path || (host && *host) || i >= 1024 || !g_utf8_validate(path, -1, nullptr)) {
+            ok = false;
+            break;
+          }
+          fl_value_append_take(result, fl_value_new_string(path));
+        }
+      }
+    } else if (name == "writeFiles") {
+      auto* paths = fl_value_lookup_string(args, "paths");
+      auto* revision = fl_value_lookup_string(args, "revision");
+      bool valid = paths && fl_value_get_type(paths) == FL_VALUE_TYPE_LIST &&
+          fl_value_get_length(paths) > 0 && fl_value_get_length(paths) <= 1024 &&
+          (!revision || fl_value_get_type(revision) == FL_VALUE_TYPE_NULL ||
+           fl_value_get_int(revision) == count_);
+      auto* items = g_ptr_array_new_with_free_func(g_free);
+      for (size_t i = 0; valid && i < fl_value_get_length(paths); ++i) {
+        auto* uri = g_filename_to_uri(fl_value_get_string(fl_value_get_list_value(paths,i)), nullptr, nullptr);
+        if (!uri) valid = false;
+        else g_ptr_array_add(items, uri);
+      }
+      g_ptr_array_add(items, nullptr);
+      static GtkTargetEntry targets[] = {{const_cast<char*>("text/uri-list"),0,0},
+        {const_cast<char*>("x-special/gnome-copied-files"),0,1}};
+      bool written = valid && gtk_clipboard_set_with_data(clipboard_, targets, 2,
+        [](GtkClipboard*, GtkSelectionData* selection, guint info, gpointer data) {
+          auto** uris = reinterpret_cast<gchar**>(static_cast<GPtrArray*>(data)->pdata);
+          if (!info) { gtk_selection_data_set_uris(selection, uris); return; }
+          g_autofree gchar* list = g_strjoinv("\n", uris);
+          g_autofree gchar* offer = g_strconcat("copy\n", list, nullptr);
+          gtk_selection_data_set(selection,gtk_selection_data_get_target(selection),8,
+            reinterpret_cast<const guchar*>(offer), static_cast<gint>(strlen(offer)));
+        },[](GtkClipboard*,gpointer data) { g_ptr_array_unref(static_cast<GPtrArray*>(data)); },items);
+      if (!written) g_ptr_array_unref(items);
+      result = fl_value_new_bool(written);
+    } else if (name == "count")
       result = fl_value_new_int(count_);
     else if (name == "input")
       ok = hosting_ && input_.active() && event(args);

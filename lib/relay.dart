@@ -72,9 +72,23 @@ class _Pipe {
     }
   }
 
+  bool _sending = false;
   void close() {
     unawaited(messages.cancel().catchError((_) {}));
-    unawaited(ws.close().catchError((_) => null));
+    if (!_sending) unawaited(ws.close().catchError((_) => null));
+  }
+
+  // The relay accepts at most 128 KiB per binary message. TCP reads can be
+  // larger when sending a file. Preserve socket backpressure across frames.
+  static Iterable<Uint8List> _frames(Uint8List bytes) sync* {
+    const limit = 64 * 1024;
+    for (var start = 0; start < bytes.length; start += limit) {
+      yield Uint8List.sublistView(
+        bytes,
+        start,
+        min(start + limit, bytes.length),
+      );
+    }
   }
 
   Future<void> bridge(Socket socket) async {
@@ -88,7 +102,17 @@ class _Pipe {
     }
 
     try {
-      await Future.any([receive(), ws.addStream(socket)]);
+      _sending = true;
+      final sending = ws.addStream(socket.expand(_frames)).whenComplete(() {
+        _sending = false;
+      });
+      try {
+        await Future.any([receive(), sending]);
+      } finally {
+        socket.destroy();
+        // WebSocket.close throws while addStream still owns the sink.
+        await sending;
+      }
     } catch (_) {
     } finally {
       socket.destroy();
