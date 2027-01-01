@@ -30,6 +30,7 @@ class _Gateway implements Rpc {
   bool closed = false;
   int reads = 0;
   bool finish = false;
+  final List<Json> extraEvents = [];
   @override
   Future<Json> call(
     String method,
@@ -40,6 +41,13 @@ class _Gateway implements Rpc {
     expectSync(profile, 'team A');
     expectSync(extra['session_id'], 'test');
     reads++;
+    if (extraEvents.isNotEmpty) {
+      return {
+        'epoch': 'test',
+        'latest_seq': 1 + extraEvents.length,
+        'events': [event, ...extraEvents],
+      };
+    }
     if (finish) {
       return {
         'latest_seq': 2,
@@ -175,7 +183,176 @@ Widget page(Server s) => MaterialApp(
   home: ActivityView(servers: {s: s.label}),
 );
 
+Finder get commands => find.byKey(const ValueKey('activity-commands'));
 void main() {
+  test(
+    'visible reply segments merge with history and ignore overlap',
+    () async {
+      final work = WorkItem(worker);
+      final feed = WorkFeed();
+      final summary = WorkFeed(summaryOnly: true);
+      final frames = [
+        ('message.start', <String, dynamic>{'turn_id': 'a'}),
+        (
+          'message.delta',
+          {'turn_id': 'a', 'segment': 0, 'text': 'Hi 🌱', 'offset': 0},
+        ),
+        (
+          'message.delta',
+          {'turn_id': 'a', 'segment': 0, 'text': 'Hi 🌱 there', 'offset': 0},
+        ),
+        (
+          'message.interim',
+          {
+            'turn_id': 'a',
+            'segment': 0,
+            'text': 'Hi 🌱 there',
+            'already_streamed': true,
+          },
+        ),
+        (
+          'message.delta',
+          {'turn_id': 'a', 'segment': 0, 'text': 'old', 'offset': 0},
+        ),
+        (
+          'message.delta',
+          {
+            'turn_id': 'a',
+            'segment': 1,
+            'text': '<think>not public</think>',
+            'offset': 0,
+          },
+        ),
+        (
+          'message.delta',
+          {'turn_id': 'a', 'segment': 2, 'text': 'skip', 'hidden': true},
+        ),
+        (
+          'message.delta',
+          {'turn_id': 'a', 'segment': 3, 'text': 'Result', 'offset': 0},
+        ),
+        ('message.complete', {'text': 'Result ready'}),
+      ];
+      Future<Json> replay(Json args) async => {
+        'latest_seq': frames.length,
+        'epoch': 'a',
+        'events': [
+          for (final (i, frame) in frames.indexed)
+            {'type': frame.$1, 'seq': i + 1, 'payload': frame.$2},
+        ],
+      };
+      await feed.read(work, replay);
+      await summary.read(work, replay);
+      expect(summary.messages(null), isEmpty);
+      expect(feed.messages(null), ['Hi 🌱 there', 'Result ready']);
+      expect(feed.messages(const WorkDetails('', ['Result ready'], [])), [
+        'Hi 🌱 there',
+        'Result ready',
+      ]);
+      expect(
+        feed.messages(
+          const WorkDetails('', ['Hi 🌱 there', 'Result ready'], []),
+        ),
+        ['Hi 🌱 there', 'Result ready'],
+      );
+      await feed.read(
+        work,
+        (_) async => {
+          'epoch': 'b',
+          'latest_seq': 1,
+          'events': [
+            {
+              'type': 'message.start',
+              'seq': 1,
+              'payload': {'turn_id': 'new'},
+            },
+          ],
+        },
+      );
+      expect(feed.messages(null), isEmpty);
+    },
+  );
+
+  testWidgets('visible reply deltas append without opening the command group', (
+    t,
+  ) async {
+    final api = _Api();
+    await t.pumpWidget(page(_server(api)));
+    await t.pumpAndSettle();
+    api.rpc.extraEvents.add({
+      'seq': 2,
+      'type': 'message.delta',
+      'payload': {'text': 'Found', 'offset': 0},
+    });
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(find.text('Found'), findsOneWidget);
+    api.rpc.extraEvents.add({
+      'seq': 3,
+      'type': 'message.delta',
+      'payload': {'text': ' the file.', 'offset': 5},
+    });
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(find.text('Found the file.'), findsOneWidget);
+    expect(find.text('Found'), findsNothing);
+    expect(find.textContaining('private-path'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'one disclosure opens all tools and leaves chat text directly on the page',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1024, 1200);
+      addTearDown(t.view.reset);
+      final api = _Api();
+      const text =
+          'First line\nSecond line\nThird line\nFourth line\nLast line';
+      api.pages.add({
+        'messages': [
+          {'role': 'user', 'content': 'Check changes'},
+          {'role': 'assistant', 'display_content': 'Checking the source.'},
+          {
+            'role': 'assistant',
+            'display_kind': 'hidden',
+            'content': 'not for display',
+          },
+          {
+            'role': 'assistant',
+            'tool_calls': [
+              {
+                'id': 'old',
+                'function': {
+                  'name': 'read_file',
+                  'arguments': {'path': '/tmp/hello.dart'},
+                },
+              },
+            ],
+          },
+          {'role': 'assistant', 'content': text},
+        ],
+      });
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      expect(find.text('2 commands'), findsOneWidget);
+      expect(find.text('Checking the source.'), findsOneWidget);
+      expect(find.text(text), findsOneWidget);
+      expect(find.text('Show more'), findsNothing);
+      expect(find.text('not for display'), findsNothing);
+      expect(find.text('/tmp/hello.dart'), findsNothing);
+      await t.tap(commands);
+      await t.pumpAndSettle();
+      expect(find.text('git status -- private-path'), findsOneWidget);
+      expect(find.text('/tmp/hello.dart'), findsOneWidget);
+      expect(find.text(text), findsOneWidget);
+      await t.tap(commands);
+      await t.pumpAndSettle();
+      expect(find.text('/tmp/hello.dart'), findsNothing);
+      expect(find.text(text), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   test('ordinary activity stays visible around sensitive lines', () {
     const title = 'Check password reset and cookie banner token count';
     expect(WorkItem({...worker, 'title': title}).title, title);
@@ -217,7 +394,7 @@ void main() {
       final api = _Api();
       await t.pumpWidget(page(_server(api)));
       await t.pumpAndSettle();
-      await t.tap(find.text('git status'));
+      await t.tap(commands);
       await t.pumpAndSettle();
       expect(clipboard, isEmpty);
       await t.tap(find.byTooltip('Copy command'));
@@ -254,9 +431,6 @@ void main() {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 680);
     addTearDown(t.view.reset);
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(375, 780);
-    addTearDown(t.view.reset);
     final api = _Api()
       ..rows = [
         worker,
@@ -266,7 +440,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Compile sources'));
     await t.pumpAndSettle();
-    await t.tap(find.text('git status'));
+    await t.tap(commands);
     await t.pumpAndSettle();
     expect(find.textContaining('private-path'), findsOneWidget);
     await t.tap(find.byTooltip('Next task'));
@@ -308,21 +482,21 @@ void main() {
     });
     await t.pumpWidget(page(_server(api)));
     await t.pumpAndSettle();
+    await t.tap(commands);
+    await t.pumpAndSettle();
     final list = find.byKey(const ValueKey('steps'));
     await t.drag(list, const Offset(0, -230));
     await t.pumpAndSettle();
-    final before = t.getTopLeft(find.text('file6'));
+    final before = t.getTopLeft(find.text('/tmp/file10'));
     api.rpc.finish = true;
     await t.pump(const Duration(seconds: 1));
     await t.pumpAndSettle();
-    expect(t.getTopLeft(find.text('file6')), before);
+    expect(t.getTopLeft(find.text('/tmp/file10')), before);
     await t.tap(find.text('New activity'));
     await t.pumpAndSettle();
     expect(find.text('New activity'), findsNothing);
     expect(find.text('Completed'), findsOneWidget);
-    expect(find.text('done'), findsNothing);
-    await t.tap(find.text('git status'));
-    await t.pumpAndSettle();
+
     expect(find.text('done'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
@@ -452,7 +626,7 @@ void main() {
     expect(find.text('Expand tools'), findsNothing);
     expect(find.text('Compile sources'), findsNWidgets(2));
     expect(find.textContaining('private-'), findsNothing);
-    await t.tap(find.text('git status'));
+    await t.tap(commands);
     await t.pumpAndSettle();
     expect(find.textContaining('git status -- private-path'), findsOneWidget);
     expect(find.textContaining('Awaiting a result'), findsOneWidget);
@@ -479,9 +653,9 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Earlier task'));
       await t.pumpAndSettle();
-      expect(find.text('Read'), findsOneWidget);
+      expect(find.text('2 commands'), findsOneWidget);
       expect(find.textContaining('/private-dir'), findsNothing);
-      await t.tap(find.text('Read'));
+      await t.tap(commands);
       await t.pumpAndSettle();
       expect(find.textContaining('/private-dir/test.dart'), findsOneWidget);
       expect(api.rpc.reads, 0);
@@ -673,12 +847,12 @@ void main() {
       await t.tap(find.text('Compile sources'));
       await t.pumpAndSettle();
       expect(find.text('git status'), findsOneWidget);
-      expect(find.text('test.dart'), findsOneWidget);
+      expect(find.text('2 commands'), findsOneWidget);
       expect(find.textContaining('private-'), findsNothing);
-      await t.tap(find.text('Terminal'));
+      await t.tap(commands);
       await t.pumpAndSettle();
       expect(find.text('git status -- private-path'), findsOneWidget);
-      expect(find.textContaining('/private-dir'), findsNothing);
+      expect(find.textContaining('/private-dir'), findsOneWidget);
       expect(find.text('Compile the latest version'), findsNothing);
       expect(find.textContaining('private-preview'), findsNothing);
       await t.tap(find.text('Brief'));

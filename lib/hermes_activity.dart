@@ -374,9 +374,11 @@ class WorkStep {
 // Read the user-facing turn only when a task is selected. Keep the question
 // and reply paired, even when several turns share the same session title.
 class WorkDetails {
-  final String request, reply;
+  final String request;
+  final List<String> replies;
+  String get reply => replies.lastOrNull ?? '';
   final List<WorkStep> tools;
-  const WorkDetails(this.request, this.reply, this.tools);
+  const WorkDetails(this.request, this.replies, this.tools);
 
   static String _visibleText(Json message) {
     final content = message['display_content'] ?? message['content'];
@@ -424,7 +426,12 @@ class WorkDetails {
           .whereType<Json>()
           .where(
             (m) =>
-                m['display_kind'] != 'hidden' &&
+                !const {
+                  'hidden',
+                  'thinking',
+                  'reasoning',
+                }.contains(m['display_kind']) &&
+                m['hidden'] != true &&
                 m['is_compaction_summary'] != true &&
                 m['display_kind'] != 'compaction',
           )
@@ -441,7 +448,7 @@ class WorkDetails {
     }
     final start = messages.lastIndexWhere((m) => m['role'] == 'user');
     final request = start < 0 ? '' : _assignment(_visibleText(messages[start]));
-    var reply = '';
+    final replies = <String>[];
     final steps = <WorkStep>[];
     final turn = messages.skip(start + 1);
     final results = {
@@ -451,11 +458,9 @@ class WorkDetails {
     };
     for (final msg in turn) {
       if (msg['role'] != 'assistant') continue;
-      final text = _visibleText(msg);
-      if (text.isNotEmpty &&
-          !text.contains('<think>') &&
-          !text.contains('<analysis>')) {
-        reply = text;
+      final text = _replyText(_visibleText(msg));
+      if (text.isNotEmpty && text != replies.lastOrNull) {
+        replies.add(text);
       }
       final calls = msg['tool_calls'];
       if (calls is! List) continue;
@@ -483,15 +488,129 @@ class WorkDetails {
         }
       }
     }
-    return WorkDetails(request, reply, steps.reversed.take(12).toList());
+    return WorkDetails(request, replies, steps.reversed.take(32).toList());
   }
 }
 
 typedef ReadEvents = Future<Json> Function(Json params);
 
+final _internalText = RegExp(
+  r'<\/?(?:think|thinking|reasoning|analysis)\b',
+  caseSensitive: false,
+);
+
+String _replyText(String text) {
+  if (_internalText.hasMatch(text)) return '';
+  return ToolText._safe(text.trim());
+}
+
+// Only retain visible chat frames from the selected task. Hermes stamps
+// offsets in UTF-16 units, matching Dart strings, even across a reconnect.
+class _ReplyStream {
+  final _segments = <int, String>{};
+  String _turn = '';
+  int _current = 0;
+  int revision = 0;
+
+  void reset([String turn = '']) {
+    _turn = turn;
+    _current = 0;
+    _segments.clear();
+    revision++;
+  }
+
+  void receive(String type, Json payload) {
+    final turn = _string(payload['turn_id']);
+    if (type == 'message.start') {
+      if (turn.isEmpty || turn != _turn) reset(turn);
+      return;
+    }
+    if (turn.isNotEmpty && turn != _turn) {
+      if (_turn.isNotEmpty) return;
+      _turn = turn;
+    }
+    if (const {
+          'hidden',
+          'reasoning',
+          'thinking',
+          'compaction',
+        }.contains(payload['display_kind']) ||
+        payload['is_compaction_summary'] == true ||
+        payload['hidden'] == true ||
+        payload['role'] != null && payload['role'] != 'assistant') {
+      return;
+    }
+    final segment = _number(payload['segment']) ?? _current;
+    if (segment < _current) return;
+    final delta = type == 'message.delta';
+    final text =
+        payload['display_content'] ??
+        payload['text'] ??
+        (type == 'message.complete' ? payload['content'] : null);
+    if (text is String && text.isNotEmpty) {
+      final old = _segments[segment] ?? '';
+      var value = text;
+      if (delta) {
+        final offset = _number(payload['offset']) ?? old.length;
+        if (offset > old.length ||
+            offset < 0 ||
+            offset + text.length <= old.length) {
+          return;
+        }
+        value = old + text.substring(old.length - offset);
+      }
+      value = value.substring(0, min(value.length, 65536));
+      if (value != old) {
+        _segments[segment] = value;
+        if (_segments.length > 32) _segments.remove(_segments.keys.first);
+        revision++;
+      }
+    }
+    if (type == 'message.interim' ||
+        delta &&
+            payload.containsKey('text') &&
+            text == null &&
+            !payload.containsKey('segment')) {
+      _current = segment + 1;
+    } else {
+      _current = segment;
+    }
+  }
+
+  List<String> merge(List<String> saved) {
+    final messages = [...saved];
+    final live = _segments.values
+        .map(_replyText)
+        .where((s) => s.isNotEmpty)
+        .toList();
+    // History may contain just the final answer while the event replay also
+    // includes interim assistant messages. Insert those before the answer.
+    final common = live.lastIndexWhere(saved.contains);
+    if (common >= 0) {
+      final anchor = messages.lastIndexOf(live[common]);
+      messages.insertAll(
+        anchor,
+        live.take(common).where((s) => !saved.contains(s)),
+      );
+    }
+    for (final text in live.skip(common + 1)) {
+      if (messages.contains(text)) continue;
+      final last = messages.lastOrNull;
+      if (last != null && last.startsWith(text)) continue;
+      if (last != null && text.startsWith(last)) messages.removeLast();
+      messages.add(text);
+    }
+    return messages;
+  }
+}
+
 class WorkFeed {
   final bool summaryOnly;
   WorkFeed({this.summaryOnly = false});
+  final _chat = _ReplyStream();
+  int get chatRevision => _chat.revision;
+  List<String> messages(WorkDetails? details) =>
+      _chat.merge(details?.replies ?? const []);
   WorkStep? get latestTool {
     for (final step in steps) {
       if (step.state != WorkStepState.update) return step;
@@ -526,6 +645,7 @@ class WorkFeed {
     if (epoch != _epoch || latest < _cursor) {
       if (_epoch != null) gap = true;
       steps.clear();
+      _chat.reset();
       _cursor = 0;
       _epoch = epoch;
     }
@@ -548,10 +668,12 @@ class WorkFeed {
     final summary = switch (type) {
       'message.start' => 'Turn started',
       'message.delta' => 'Writing a reply',
+      'message.interim' => 'Agent update',
       'message.complete' => 'Reply ready',
       _ => null,
     };
     if (summary != null) {
+      if (!summaryOnly && payload is Json) _chat.receive(type, payload);
       if (steps.firstOrNull?.name == summary) return;
       steps.insert(0, WorkStep(summary, WorkStepState.update));
     } else if (const {

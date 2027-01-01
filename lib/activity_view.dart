@@ -976,6 +976,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   bool fetching = false, failed = false;
 
   int reads = 0;
+  bool expanded = false;
 
   bool loading = true, unavailable = false, polling = false;
   Timer? timer;
@@ -1030,6 +1031,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       final rpc = await widget.server.gateway();
       if (!mounted) return;
       final previous = feed.steps.firstOrNull;
+      final revision = feed.chatRevision;
       await feed.read(item, (args) async {
         if (!mounted || !visible) throw StateError('Closed');
         return rpc.call('session.events.since', item.profile, args);
@@ -1048,6 +1050,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
           unavailable ||
           previous != feed.steps.firstOrNull ||
           previousRequests != feed.needsInput ||
+          revision != feed.chatRevision ||
           previousGap != feed.gap;
       unavailable = false;
     } catch (_) {
@@ -1071,6 +1074,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     if (widget.brief != oldWidget.brief) {
       pinned = null;
       pinnedDetails = null;
+      pinnedMessages = null;
     }
     if (oldWidget.live != widget.live) {
       timer?.cancel();
@@ -1092,9 +1096,12 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   final scroll = ScrollController(keepScrollOffset: false);
   List<WorkStep>? pinned;
   WorkDetails? pinnedDetails;
+  List<String>? pinnedMessages;
+  int pinnedRevision = 0;
   bool get newer =>
       pinned != null &&
-      (feed.steps.firstOrNull != pinned!.firstOrNull ||
+      (feed.chatRevision != pinnedRevision ||
+          feed.steps.firstOrNull != pinned!.firstOrNull ||
           details?.reply != pinnedDetails?.reply ||
           details?.tools.firstOrNull?.key !=
               pinnedDetails?.tools.firstOrNull?.key);
@@ -1104,10 +1111,13 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     if (scroll.offset > 48 && pinned == null) {
       pinned = List.of(feed.steps);
       pinnedDetails = details;
+      pinnedMessages = feed.messages(details);
+      pinnedRevision = feed.chatRevision;
     } else if (scroll.offset <= 0 && pinned != null) {
       setState(() {
         pinned = null;
         pinnedDetails = null;
+        pinnedMessages = null;
       });
     }
   }
@@ -1141,9 +1151,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
         : step.sequence != null
         ? ValueKey(step.sequence)
         : ObjectKey(step);
-    final positions = {
-      for (final (i, step) in tools.indexed) keyFor(step): i + 1,
-    };
+    final positions = {for (final (i, step) in tools.indexed) keyFor(step): i};
     final w = widget.work;
     final report = w.report;
     final item = widget.item;
@@ -1203,8 +1211,11 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       );
     }
     final noTools = tools.isEmpty;
+    final messages = pinnedMessages ?? feed.messages(info);
+    final showCommands = expanded && !noTools;
     final notices = <Widget>[
-      if (loading && noTools) const LinearProgressIndicator(minHeight: 2),
+      if (loading && noTools && messages.isEmpty)
+        const LinearProgressIndicator(minHeight: 2),
       if (waitingForInput)
         const Text(
           'Waiting for input in Hermes',
@@ -1213,82 +1224,93 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       if (unavailable && !widget.archived)
         const Text('Live steps unavailable for this session.', style: caption),
       if (failed) retry,
-      if (noTools && !loading && !unavailable && !waitingForInput)
+      if (noTools &&
+          messages.isEmpty &&
+          !loading &&
+          !unavailable &&
+          !waitingForInput)
         Text(
           wait != null && widget.live
               ? 'Waiting for provider · ${_duration(int.tryParse(wait[1]!) ?? 0)}'
               : widget.live && update != null && update.name != 'Turn started'
               ? update.name
               : widget.live
-              ? 'No tool calls reported yet'
-              : 'No saved tool calls',
+              ? 'Waiting for the first update…'
+              : 'No saved messages',
           style: caption,
         ),
-      if (info != null &&
-          info.reply.isNotEmpty &&
-          (noTools || update?.name == 'Reply ready' || !widget.live))
-        _Excerpt(
-          text: info.reply,
-          lines: 4,
-          style: const TextStyle(color: ink, height: 1.45),
-        ),
-      if (noTools && info != null && info.request.isNotEmpty)
-        _Excerpt(
-          text: info.request,
-          lines: 6,
-          style: const TextStyle(color: muted, height: 1.45),
-        ),
+      if (feed.gap)
+        const Text('Some earlier events are unavailable.', style: caption),
     ];
-    return Stack(
+    final toolCount = showCommands ? tools.length : 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListView.builder(
-          key: const ValueKey('steps'),
-          controller: scroll,
-          padding: padding,
-          itemCount: tools.length + 2,
-          findChildIndexCallback: (key) => positions[key],
-          itemBuilder: (context, i) {
-            if (i == 0) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final n in notices)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: n,
-                    ),
-                ],
-              );
-            }
-            if (i > tools.length) {
-              return feed.gap
-                  ? const Text(
-                      'Some earlier events are unavailable.',
-                      style: caption,
-                    )
-                  : const SizedBox.shrink();
-            }
-            final step = tools[i - 1];
-            return _ToolRow(
-              key: keyFor(step),
-              server: widget.server,
-              item: item,
-              step: step,
-            );
-          },
-        ),
-        if (newer)
-          Align(
-            alignment: Alignment.topCenter,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: FilledButton.icon(
-                onPressed: () => scroll.jumpTo(0),
-                icon: const Icon(Icons.arrow_upward, size: 17),
-                label: const Text('New activity'),
-              ),
-            ),
+        if (!noTools)
+          _CommandSummary(
+            steps: tools,
+            expanded: showCommands,
+            inset: inset,
+            toggle: () {
+              if (scroll.hasClients) scroll.jumpTo(0);
+              setState(() => expanded = !expanded);
+            },
           ),
+        Expanded(
+          child: Stack(
+            children: [
+              ListView.builder(
+                key: const ValueKey('steps'),
+                controller: scroll,
+                padding: padding,
+                itemCount: toolCount + messages.length + notices.length,
+                findChildIndexCallback: (key) =>
+                    showCommands ? positions[key] : null,
+                itemBuilder: (context, i) {
+                  if (i < toolCount) {
+                    final step = tools[i];
+                    return _ToolRow(
+                      key: keyFor(step),
+                      server: widget.server,
+                      item: item,
+                      step: step,
+                    );
+                  }
+                  final messageIndex = i - toolCount;
+                  if (messageIndex < messages.length) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 18),
+                      child: SelectableText(
+                        messages[messageIndex],
+                        style: const TextStyle(
+                          fontSize: 15,
+                          height: 1.55,
+                          color: ink,
+                        ),
+                      ),
+                    );
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: notices[messageIndex - messages.length],
+                  );
+                },
+              ),
+              if (newer)
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: FilledButton.icon(
+                      onPressed: () => scroll.jumpTo(0),
+                      icon: const Icon(Icons.arrow_upward, size: 17),
+                      label: const Text('New activity'),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -1309,6 +1331,92 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   );
 }
 
+class _CommandSummary extends StatelessWidget {
+  final List<WorkStep> steps;
+  final bool expanded;
+  final double inset;
+  final VoidCallback toggle;
+  const _CommandSummary({
+    required this.steps,
+    required this.expanded,
+    required this.inset,
+    required this.toggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final active = steps.where((s) => s.state == WorkStepState.started);
+    final errors = steps.where((s) => s.state == WorkStepState.failed).length;
+    final latest = active.firstOrNull ?? steps.first;
+    final detail = latest.target.isEmpty
+        ? _toolName(latest.name)
+        : latest.target;
+    return Semantics(
+      button: true,
+      expanded: expanded,
+      child: InkWell(
+        key: const ValueKey('activity-commands'),
+        onTap: toggle,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(inset - 5, 0, inset, 0),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 46),
+            child: Row(
+              children: [
+                AnimatedRotation(
+                  turns: expanded ? 0.25 : 0,
+                  duration: const Duration(milliseconds: 150),
+                  child: const Icon(
+                    Icons.chevron_right_rounded,
+                    size: 21,
+                    color: muted,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  steps.length == 1 ? '1 command' : '${steps.length} commands',
+                  style: caption.copyWith(
+                    color: expanded ? iris : ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: caption.copyWith(
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+                if (errors > 0) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '$errors failed',
+                    style: caption.copyWith(color: amber, fontSize: 12),
+                  ),
+                ],
+                if (active.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.circle,
+                    size: 7,
+                    color: mint,
+                    semanticLabel: '${active.length} running',
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ToolRow extends StatefulWidget {
   final WorkStep step;
   final WorkItem item;
@@ -1323,7 +1431,7 @@ class _ToolRow extends StatefulWidget {
   State<_ToolRow> createState() => _ToolRowState();
 }
 
-class _ToolRowState extends State<_ToolRow> with AutomaticKeepAliveClientMixin {
+class _ToolRowState extends State<_ToolRow> {
   bool loading = false, failed = false;
   ToolText? full;
 
@@ -1341,13 +1449,8 @@ class _ToolRowState extends State<_ToolRow> with AutomaticKeepAliveClientMixin {
     if (mounted) setState(() => loading = false);
   }
 
-  bool open = false;
-  @override
-  bool get wantKeepAlive => open;
-
   @override
   Widget build(BuildContext context) {
-    super.build(context);
     final step = widget.step;
     final name = _toolName(step.name);
     final (glyph, accent) = switch (name) {
@@ -1367,191 +1470,102 @@ class _ToolRowState extends State<_ToolRow> with AutomaticKeepAliveClientMixin {
     final input = step.input;
     final running = step.state == WorkStepState.started;
     final error = step.state == WorkStepState.failed;
-    final compact = MediaQuery.sizeOf(context).width < 540;
-    final target = step.target;
     return Padding(
-      padding: EdgeInsets.only(bottom: open ? 12 : 5),
-      child: Material(
-        clipBehavior: Clip.antiAlias,
-        color: open
-            ? panel
-            : running
-            ? const Color(0xff172726)
-            : Colors.transparent,
-        shape: outline(
-          13,
-          open
-              ? accent.withValues(alpha: .42)
-              : running
-              ? mint.withValues(alpha: .20)
-              : Colors.transparent,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Semantics(
-              button: true,
-              expanded: open,
-              child: InkWell(
-                onTap: () {
-                  setState(() => open = !open);
-                  updateKeepAlive();
-                },
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 8 : 12,
-                    vertical: 10,
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(glyph, size: 16, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Tooltip(
+                  message: step.name,
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: caption.copyWith(
+                      color: ink,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  child: Row(
-                    children: [
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: .11),
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(7),
-                          child: Icon(glyph, size: 17, color: accent),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Tooltip(
-                              message: step.name,
-                              child: Text(
-                                name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: ink,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 14.5,
-                                ),
-                              ),
-                            ),
-                            if (target.isNotEmpty)
-                              Text(
-                                target,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: caption.copyWith(
-                                  fontFamily: 'monospace',
-                                  fontSize: 12,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Tooltip(
-                        message: label,
-                        child: Icon(
-                          icon,
-                          size: 16,
-                          color: color,
-                          semanticLabel: label,
-                        ),
-                      ),
-                      if (!compact || running || error)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 4),
-                          child: Text(
-                            label,
-                            style: caption.copyWith(color: color, fontSize: 12),
-                          ),
-                        ),
-                      if (step.duration != null &&
-                          (!compact || (!running && !error)))
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: Text(
-                            '${step.duration!.toStringAsFixed(1)}s',
-                            style: caption.copyWith(fontSize: 12),
-                          ),
-                        ),
-                      const SizedBox(width: 6),
-                      AnimatedRotation(
-                        turns: open ? 0.5 : 0,
-                        duration: const Duration(milliseconds: 150),
-                        child: const Icon(
-                          Icons.expand_more_rounded,
-                          color: muted,
-                          size: 19,
-                        ),
-                      ),
-                    ],
-                  ),
+                ),
+              ),
+              Icon(icon, size: 14, color: color),
+              const SizedBox(width: 4),
+              Text(
+                [
+                  label,
+                  if (step.duration != null)
+                    '${step.duration!.toStringAsFixed(1)}s',
+                ].join(' · '),
+                style: caption.copyWith(color: color, fontSize: 12),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: const Color(0xff0f1018),
+              border: Border(
+                left: BorderSide(
+                  color: accent.withValues(alpha: .55),
+                  width: 2,
                 ),
               ),
             ),
-            if (open)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(7, 0, 7, 7),
-                child: Material(
-                  color: const Color(0xff0f1018),
-                  borderRadius: BorderRadius.circular(9),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (input?.command case final cmd?) ...[
-                        _CodeBlock(
-                          label: 'Command',
-                          data: ToolText(cmd, truncated: input!.truncated),
-                          accent: accent,
-                          command: true,
-                        ),
-                        if (input.parameters case final rest?)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                            child: SelectableText(rest, style: caption),
-                          ),
-                      ] else if (input != null)
-                        _CodeBlock(
-                          label: 'Arguments',
-                          data: input,
-                          accent: accent,
-                        ),
-                      if (input != null) const Divider(height: 1, color: line),
-                      if (output != null)
-                        _CodeBlock(
-                          label: error ? 'Error' : 'Result',
-                          data: output,
-                          accent: error ? amber : mint,
-                          output: true,
-                        )
-                      else
-                        Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Text(
-                            running
-                                ? 'Awaiting a result…'
-                                : 'No result supplied',
-                            style: caption,
-                          ),
-                        ),
-                      if (output?.truncated == true &&
-                          full == null &&
-                          step.resultId != null)
-                        TextButton(
-                          onPressed: loading ? null : read,
-                          child: Text(
-                            loading
-                                ? 'Loading…'
-                                : failed
-                                ? 'Retry saved result'
-                                : 'Load saved result',
-                          ),
-                        ),
-                    ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (input?.command case final cmd?) ...[
+                  _CodeBlock(
+                    label: 'Command',
+                    data: ToolText(cmd, truncated: input!.truncated),
+                    accent: accent,
+                    command: true,
                   ),
-                ),
-              ),
-          ],
-        ),
+                  if (input.parameters case final rest?)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                      child: SelectableText(rest, style: caption),
+                    ),
+                ] else if (input != null)
+                  _CodeBlock(label: 'Arguments', data: input, accent: accent),
+                if (input != null) const Divider(height: 1, color: line),
+                if (output != null)
+                  _CodeBlock(
+                    label: error ? 'Error' : 'Result',
+                    data: output,
+                    accent: error ? amber : mint,
+                    output: true,
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Text(
+                      running ? 'Awaiting a result…' : 'No result supplied',
+                      style: caption,
+                    ),
+                  ),
+                if (output?.truncated == true &&
+                    full == null &&
+                    step.resultId != null)
+                  TextButton(
+                    onPressed: loading ? null : read,
+                    child: Text(
+                      loading
+                          ? 'Loading…'
+                          : failed
+                          ? 'Retry saved result'
+                          : 'Load saved result',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1690,60 +1704,4 @@ TextSpan _highlight(String text, bool command) {
   }
   if (cursor < text.length) spans.add(TextSpan(text: text.substring(cursor)));
   return TextSpan(children: spans);
-}
-
-class _Excerpt extends StatefulWidget {
-  final String text;
-  final int lines;
-  final TextStyle style;
-  const _Excerpt({
-    required this.text,
-    required this.lines,
-    required this.style,
-  });
-  @override
-  State<_Excerpt> createState() => _ExcerptState();
-}
-
-class _ExcerptState extends State<_Excerpt> {
-  bool expanded = false;
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) {
-      // Measure only a short prefix. A saved result can contain hundreds of KB.
-      final text = widget.text;
-      final prefix = text.length > 1200 ? text.substring(0, 1200) : text;
-      final measure = TextPainter(
-        text: TextSpan(text: prefix, style: widget.style),
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-        maxLines: widget.lines,
-      )..layout(maxWidth: box.maxWidth);
-      final long = prefix.length != text.length || measure.didExceedMaxLines;
-      measure.dispose();
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (long && !expanded)
-            Text(
-              prefix,
-              style: widget.style,
-              maxLines: widget.lines,
-              overflow: TextOverflow.ellipsis,
-            )
-          else
-            SelectableText(text, style: widget.style),
-          if (long)
-            TextButton(
-              onPressed: () => setState(() => expanded = !expanded),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 36),
-                padding: const EdgeInsets.only(right: 10),
-              ),
-              child: Text(expanded ? 'Show less' : 'Show more'),
-            ),
-        ],
-      );
-    },
-  );
 }
