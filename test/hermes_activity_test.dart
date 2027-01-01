@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_screens/activity_view.dart';
 import 'package:hermes_screens/design.dart';
@@ -175,6 +176,136 @@ Widget page(Server s) => MaterialApp(
 );
 
 void main() {
+  testWidgets(
+    'copy buttons copy only their own payload, without UI formatting',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1024, 800);
+      addTearDown(t.view.reset);
+      final clipboard = <String>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard.add(call.arguments['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final api = _Api();
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      await t.tap(find.text('git status'));
+      await t.pumpAndSettle();
+      expect(clipboard, isEmpty);
+      await t.tap(find.byTooltip('Copy command'));
+      api.rpc.finish = true;
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Copy result'));
+      await t.pumpAndSettle();
+      expect(clipboard, ['git status -- private-path', 'done']);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  test('command copying separates masked parameters and preserves spaces', () {
+    final parsed = ToolText.parse({
+      'cwd': '/tmp',
+      'command': 'git diff  --stat "lib/*.dart"\n',
+      'token': 'do-not-show',
+    })!;
+    expect(parsed.command, 'git diff  --stat "lib/*.dart"\n');
+    expect(parsed.parameters, contains('/tmp'));
+    expect(parsed.parameters, isNot(contains('git diff')));
+    expect(parsed.parameters, isNot(contains('do-not-show')));
+    expect(
+      ToolText.parse({'cmd': 'run --password hidden'})!.command,
+      '[Sensitive value hidden]',
+    );
+    expect(ToolText.parse({'cmd': 'whoami'}, limit: 4)!.command, isNull);
+  });
+
+  testWidgets('phone moves between tasks with fresh collapsed commands', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 680);
+    addTearDown(t.view.reset);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(375, 780);
+    addTearDown(t.view.reset);
+    final api = _Api()
+      ..rows = [
+        worker,
+        {...worker, 'work_id': 'other', 'title': 'Check build'},
+      ];
+    await t.pumpWidget(page(_server(api)));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Compile sources'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('git status'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('private-path'), findsOneWidget);
+    await t.tap(find.byTooltip('Next task'));
+    await t.pumpAndSettle();
+    expect(find.text('Check build'), findsOneWidget);
+    expect(find.textContaining('private-path'), findsNothing);
+    await t.tap(find.byTooltip('Previous task'));
+    await t.pumpAndSettle();
+    expect(find.text('Compile sources'), findsOneWidget);
+    expect(find.text('git status'), findsOneWidget);
+    expect(find.textContaining('private-path'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a scrolled timeline holds its place and returns to new events', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1030, 560);
+    addTearDown(t.view.reset);
+    final api = _Api();
+    api.pages.add({
+      'messages': [
+        {'role': 'user', 'content': 'Check changes'},
+        {
+          'role': 'assistant',
+          'tool_calls': [
+            for (int i = 0; i < 12; i++)
+              {
+                'id': 'old$i',
+                'function': {
+                  'name': 'read_file',
+                  'arguments': {'path': '/tmp/file$i'},
+                },
+              },
+          ],
+        },
+      ],
+    });
+    await t.pumpWidget(page(_server(api)));
+    await t.pumpAndSettle();
+    final list = find.byKey(const ValueKey('steps'));
+    await t.drag(list, const Offset(0, -230));
+    await t.pumpAndSettle();
+    final before = t.getTopLeft(find.text('file6'));
+    api.rpc.finish = true;
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(find.text('file6')), before);
+    await t.tap(find.text('New activity'));
+    await t.pumpAndSettle();
+    expect(find.text('New activity'), findsNothing);
+    expect(find.text('Completed'), findsOneWidget);
+    expect(find.text('done'), findsNothing);
+    await t.tap(find.text('git status'));
+    await t.pumpAndSettle();
+    expect(find.text('done'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   test('saved tool output is matched to its call and large results load by message ID', () async {
     final api = _Api();
     addTearDown(api.close);
@@ -290,14 +421,17 @@ void main() {
     },
   );
   testWidgets('expanded live command receives its result in place', (t) async {
-    await t.binding.setSurfaceSize(const Size(900, 1200));
-    addTearDown(() => t.binding.setSurfaceSize(null));
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(900, 1200);
+    addTearDown(t.view.reset);
+
     final api = _Api();
     await t.pumpWidget(page(_server(api)));
     await t.pumpAndSettle();
-    await t.tap(find.text('Compile sources'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Expand tools'));
+    expect(find.text('Expand tools'), findsNothing);
+    expect(find.text('Compile sources'), findsNWidgets(2));
+    expect(find.textContaining('private-'), findsNothing);
+    await t.tap(find.text('git status'));
     await t.pumpAndSettle();
     expect(find.textContaining('git status -- private-path'), findsOneWidget);
     expect(find.textContaining('Awaiting a result'), findsOneWidget);
@@ -314,17 +448,19 @@ void main() {
   testWidgets(
     'recent sessions show saved calls and expand on tap without live polling',
     (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(375, 780);
+      addTearDown(t.view.reset);
       final api = _Api()..rows = [];
       await t.pumpWidget(page(_server(api)));
       await t.pumpAndSettle();
-      await t.tap(find.text('Recent sessions'));
+      await t.tap(find.text('Recent'));
       await t.pumpAndSettle();
       await t.tap(find.text('Earlier task'));
       await t.pumpAndSettle();
-      final step = find.text('read_file  ·  test.dart');
-      await t.ensureVisible(step);
-      await t.pumpAndSettle();
-      await t.tap(step);
+      expect(find.text('Read'), findsOneWidget);
+      expect(find.textContaining('/private-dir'), findsNothing);
+      await t.tap(find.text('Read'));
       await t.pumpAndSettle();
       expect(find.textContaining('/private-dir/test.dart'), findsOneWidget);
       expect(api.rpc.reads, 0);
@@ -501,32 +637,45 @@ void main() {
   testWidgets(
     'phone shows live tasks without screens, polls only open detail, and pauses when hidden',
     (t) async {
-      await t.binding.setSurfaceSize(const Size(340, 780));
-      addTearDown(() => t.binding.setSurfaceSize(null));
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(340, 780);
+      addTearDown(t.view.reset);
+
       final api = _Api();
       final s = _server(api);
       await t.pumpWidget(page(s));
       await t.pumpAndSettle();
       expect(find.text('Compile sources'), findsOneWidget);
-      expect(find.textContaining('Tool started'), findsOneWidget);
+      expect(find.text('Terminal · git status'), findsOneWidget);
       expect(find.textContaining('private-'), findsNothing);
       expect(api.rpc.reads, 1);
       await t.tap(find.text('Compile sources'));
       await t.pumpAndSettle();
-      expect(find.text('terminal  ·  git status'), findsOneWidget);
-      expect(find.text('read_file  ·  test.dart'), findsOneWidget);
-      expect(find.text('Compile the latest version'), findsOneWidget);
+      expect(find.text('git status'), findsOneWidget);
+      expect(find.text('test.dart'), findsOneWidget);
       expect(find.textContaining('private-'), findsNothing);
-      expect(api.rpc.reads, 2);
+      await t.tap(find.text('Terminal'));
+      await t.pumpAndSettle();
+      expect(find.text('git status -- private-path'), findsOneWidget);
+      expect(find.textContaining('/private-dir'), findsNothing);
+      expect(find.text('Compile the latest version'), findsNothing);
+      expect(find.textContaining('private-preview'), findsNothing);
+      await t.tap(find.text('Brief'));
+      await t.pumpAndSettle();
+      expect(find.text('Compile the latest version'), findsOneWidget);
+      await t.tap(find.text('Steps'));
+      await t.pumpAndSettle();
+      final afterBrief = api.rpc.reads;
+      expect(afterBrief, greaterThanOrEqualTo(2));
       await t.pump(const Duration(seconds: 1));
-      expect(api.rpc.reads, 3);
+      expect(api.rpc.reads, afterBrief + 1);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await t.pump();
       await t.pump(const Duration(seconds: 20));
       expect(api.checks, 1);
-      expect(api.rpc.reads, 3);
+      expect(api.rpc.reads, afterBrief + 1);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -536,7 +685,9 @@ void main() {
       api.rows = [];
       await t.pump(const Duration(seconds: 8));
       await t.pumpAndSettle();
-      expect(find.text('No longer reported'), findsOneWidget);
+      expect(find.textContaining('No longer reported'), findsOneWidget);
+      await t.pageBack();
+      await t.pumpAndSettle();
       expect(find.text('No active work reported'), findsOneWidget);
       final reads = api.rpc.reads;
       await t.pump(const Duration(seconds: 3));
@@ -552,6 +703,9 @@ void main() {
     (t) async {
       final api = _Api();
       final s = _server(api);
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(375, 780);
+      addTearDown(t.view.reset);
       final other = _server(_Api())..locked = true;
       await t.pumpWidget(
         MaterialApp(
@@ -579,6 +733,9 @@ void main() {
   testWidgets('workers sharing a session hydrate once and can be filtered', (
     t,
   ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(375, 780);
+    addTearDown(t.view.reset);
     final api = _Api()
       ..rows = [
         worker,
@@ -592,7 +749,7 @@ void main() {
     await t.pumpWidget(page(_server(api)));
     await t.pumpAndSettle();
     expect(api.details, 1);
-    await t.tap(find.byType(FilterChip));
+    await t.tap(find.textContaining('Needs input  1'));
     await t.pumpAndSettle();
     expect(find.text('Compile sources'), findsNothing);
     expect(find.text('Check build'), findsOneWidget);

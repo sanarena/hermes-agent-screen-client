@@ -185,9 +185,10 @@ void main() {
     await t.pumpAndSettle();
     await tap(t, 'Activity');
     expect(find.text('Hermes activity'), findsOneWidget);
-    await tap(t, 'Scheduled review');
+    expect(find.text('Scheduled review'), findsNWidgets(2));
     expect(find.textContaining('No step history'), findsOneWidget);
     expect(find.text('Watch profile screen'), findsNothing);
+
     await t.pageBack();
     await t.pumpAndSettle();
     expect(find.text('Activity'), findsOneWidget);

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'design.dart';
 import 'hermes.dart';
@@ -52,7 +53,7 @@ class _Monitor {
   _Monitor(this.server, this.label);
   List<_Work> work = [], past = [];
   List<_Work> recent = [];
-  bool showRecent = false, loadingRecent = false;
+  bool loadingRecent = false;
   String? recentError;
   Future<void> readRecent(VoidCallback update) async {
     if (loadingRecent || !authorized) return;
@@ -281,6 +282,53 @@ class ActivityView extends StatefulWidget {
   State<ActivityView> createState() => _ActivityViewState();
 }
 
+bool _split(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return size.width >= 740 && size.height >= 460;
+}
+
+enum _Scope { live, input, recent }
+
+typedef _Task = (_Monitor, _Work);
+
+String _toolName(String raw) {
+  final name = raw.replaceFirst(RegExp(r'^native\.'), '');
+  return switch (name.toLowerCase()) {
+    'terminal' || 'bash' || 'shell' || 'run_command' => 'Terminal',
+    'read' || 'read_file' => 'Read',
+    'write' || 'write_file' => 'Write',
+    'patch' || 'edit' || 'file_change' || 'apply_patch' => 'Edit',
+    'grep' || 'search_files' => 'Search',
+    'glob' || 'list_directory' => 'Find files',
+    _ => name.replaceAll('_', ' '),
+  };
+}
+
+String _profile(_Monitor m, _Work w) =>
+    m.server.names[w.item.profile] ?? w.item.profile;
+bool _active(_Monitor m, _Work w) =>
+    !w.archived && w.ended == null && m.error == null && m.authorized;
+String _status(_Monitor m, _Work w) {
+  if (w.archived) return w.ended == null ? 'Saved session' : _age(w.ended!);
+  if (w.ended != null) return 'No longer reported';
+  if (!_active(m, w)) return 'Last known activity';
+  if (w.item.waiting) return 'Needs input';
+  if (w.item.tool.isNotEmpty) return _toolName(w.item.tool);
+  if (w.lastTool case final tool?) {
+    final parts = tool.$2.split('  ·  ');
+    return [
+      if (tool.$1 == WorkStepState.failed) 'Failed',
+      _toolName(parts.first),
+      ...parts.skip(1),
+    ].join(' · ');
+  }
+  final status = w.report?.status ?? '';
+  if (status.toLowerCase().contains('waiting for provider')) {
+    return 'Waiting for provider';
+  }
+  return status.isEmpty ? 'Running' : status;
+}
+
 class _ActivityViewState extends State<ActivityView>
     with WidgetsBindingObserver {
   late final monitors = [
@@ -288,8 +336,10 @@ class _ActivityViewState extends State<ActivityView>
       if (!e.key.direct) _Monitor(e.key, e.value),
   ];
   Timer? timer;
-  _Work? expanded;
-  bool onlyWaiting = false, visible = true;
+  _Task? selected;
+  _Scope scope = _Scope.live;
+  final search = TextEditingController();
+  bool visible = true;
   String query = '';
 
   @override
@@ -306,13 +356,15 @@ class _ActivityViewState extends State<ActivityView>
 
   void refresh({bool force = false}) {
     for (final monitor in monitors) {
-      if (force && monitor.showRecent) unawaited(monitor.readRecent(update));
+      if (force && scope == _Scope.recent) {
+        unawaited(monitor.readRecent(update));
+      }
       unawaited(
         monitor.refresh(
           () => mounted && visible,
           update,
           force: force,
-          selected: expanded,
+          selected: selected?.$2,
         ),
       );
     }
@@ -335,394 +387,564 @@ class _ActivityViewState extends State<ActivityView>
   void dispose() {
     timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    search.dispose();
     super.dispose();
+  }
+
+  void filter(_Scope value) {
+    if (value == scope) return;
+    setState(() {
+      scope = value;
+      selected = null;
+    });
+    if (value == _Scope.recent) {
+      for (final m in monitors) {
+        unawaited(m.readRecent(update));
+      }
+    }
+  }
+
+  void choose(_Task? task) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => selected = task);
+  }
+
+  List<_Work> matches(_Monitor m) {
+    if (!m.authorized) return [];
+    final keys = {for (final w in m.work) w.item.sessionKey};
+    final candidates = scope == _Scope.recent
+        ? [
+            for (final w in m.recent)
+              if (!keys.contains(w.item.sessionKey)) w,
+            for (final w in m.past)
+              if (!w.item.hasSession ||
+                  !m.recent.any((r) => r.item.sessionKey == w.item.sessionKey))
+                w,
+          ]
+        : m.work;
+    return [
+      for (final w in candidates)
+        if ((scope != _Scope.input || w.item.waiting) &&
+            (query.isEmpty ||
+                [
+                  m.label,
+                  w.item.category,
+                  w.title,
+                  w.item.tool,
+                  w.item.profile,
+                  _profile(m, w),
+                  w.report?.source,
+                  w.report?.status,
+                  w.lastTool?.$2,
+                  _status(m, w),
+                ].whereType<String>().join(' ').toLowerCase().contains(query)))
+          w,
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final padding = MediaQuery.sizeOf(context).width < 540 ? 14.0 : 26.0;
-    return Scaffold(
-      backgroundColor: bg,
-      appBar: AppBar(
-        title: const Text('Hermes activity'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh activity',
-            onPressed: () => refresh(force: true),
-            icon: const Icon(Icons.refresh),
+    final width = MediaQuery.sizeOf(context).width;
+    final split = _split(context);
+    final groups = {for (final m in monitors) m: matches(m)};
+    final tasks = [
+      for (final entry in groups.entries)
+        for (final row in entry.value) (entry.key, row),
+    ];
+    // Keep an inspected worker on screen when it ends, clear on access loss.
+    if (selected case final task?) {
+      final (m, w) = task;
+      if (!m.authorized ||
+          !(m.work.contains(w) || m.past.contains(w) || m.recent.contains(w))) {
+        selected = null;
+      }
+    }
+    if (split && selected == null && query.isEmpty && tasks.isNotEmpty) {
+      selected = tasks.firstWhere(
+        (t) => t.$2.item.waiting,
+        orElse: () => tasks.first,
+      );
+    }
+    final current = selected;
+    final focus = !split && current != null;
+    final index = current == null ? -1 : tasks.indexOf(current);
+    final list = taskList(groups, tasks.isEmpty);
+    final detail = current == null
+        ? null
+        : _Inspector(
+            key: ObjectKey(current.$2),
+            task: current,
+            onChange: update,
+          );
+    return PopScope(
+      canPop: !focus,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && focus) choose(null);
+      },
+      child: Scaffold(
+        backgroundColor: bg,
+        appBar: AppBar(
+          titleSpacing: focus ? 0 : null,
+          leading: focus ? BackButton(onPressed: () => choose(null)) : null,
+          title: Text(
+            focus ? _profile(current.$1, current.$2) : 'Hermes activity',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 19,
+              letterSpacing: -.5,
+            ),
           ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: SafeArea(
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 920),
-            child: ListView(
-              padding: EdgeInsets.fromLTRB(padding, 16, padding, 32),
-              children: [
-                const Text(
-                  'Work reported by Hermes gateways. Select an item to see its latest steps.',
-                  style: caption,
-                ),
-                const SizedBox(height: 14),
-                Row(
+          actions: [
+            if (focus && tasks.isNotEmpty) ...[
+              if (index >= 0)
+                Text('${index + 1} / ${tasks.length}', style: caption),
+              IconButton(
+                tooltip: 'Previous task',
+                onPressed: index > 0 ? () => choose(tasks[index - 1]) : null,
+                icon: const Icon(Icons.keyboard_arrow_up_rounded),
+              ),
+              IconButton(
+                tooltip: 'Next task',
+                onPressed: index + 1 < tasks.length
+                    ? () => choose(tasks[index + 1])
+                    : null,
+                icon: const Icon(Icons.keyboard_arrow_down_rounded),
+              ),
+            ] else
+              IconButton(
+                tooltip: 'Refresh activity',
+                onPressed: () => refresh(force: true),
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            const SizedBox(width: 6),
+          ],
+        ),
+        body: SafeArea(
+          child: !split
+              ? detail ?? list
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    SizedBox(width: (width * .34).clamp(302, 430), child: list),
+                    const VerticalDivider(width: 1),
                     Expanded(
-                      child: TextField(
-                        decoration: const InputDecoration(
-                          hintText: 'Search activity',
-                          prefixIcon: Icon(Icons.search),
-                          isDense: true,
-                        ),
-                        onChanged: (s) =>
-                            setState(() => query = s.trim().toLowerCase()),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    FilterChip(
-                      label: const Text('Needs input'),
-                      selected: onlyWaiting,
-                      onSelected: (v) => setState(() => onlyWaiting = v),
+                      child:
+                          detail ??
+                          Center(
+                            child: Text(
+                              tasks.isNotEmpty
+                                  ? 'Select a task'
+                                  : query.isNotEmpty
+                                  ? 'No matching work'
+                                  : scope == _Scope.input
+                                  ? 'No tasks need input'
+                                  : 'No task selected',
+                              style: caption,
+                            ),
+                          ),
                     ),
                   ],
                 ),
-                for (final m in monitors) ...section(m),
-                const SizedBox(height: 20),
-                const Text(
-                  'Updates every 8 seconds while open. A job may report multiple workers. Standalone runs and some scheduled work may be absent from the gateway report.',
-                  style: caption,
-                ),
-              ],
-            ),
-          ),
         ),
       ),
     );
   }
 
-  Iterable<Widget> section(_Monitor m) sync* {
-    bool match(_Work w) =>
-        (!onlyWaiting || w.item.waiting) &&
-        [
-          m.label,
-          w.item.category,
-          w.title,
-          w.item.tool,
-          w.item.profile,
-          m.server.names[w.item.profile],
-          w.report?.source,
-          w.report?.status,
-        ].whereType<String>().join(' ').toLowerCase().contains(query);
-    final rows = m.work.where(match).toList();
-    final recent = m.recent
-        .where(
-          (w) =>
-              match(w) &&
-              !m.work.any(
-                (active) => active.item.sessionKey == w.item.sessionKey,
+  Widget taskList(Map<_Monitor, List<_Work>> groups, bool empty) {
+    final attention = monitors
+        .expand((m) => m.work)
+        .where((w) => w.item.waiting)
+        .length;
+    void changeSearch(String text) => setState(() {
+      query = text.trim().toLowerCase();
+      if (selected case final t?) {
+        if (!matches(t.$1).contains(t.$2)) selected = null;
+      }
+    });
+    Widget option(_Scope value, String text) {
+      final active = scope == value;
+      return Expanded(
+        flex: value == _Scope.input ? 14 : 10,
+        child: Semantics(
+          selected: active,
+          button: true,
+          child: Material(
+            color: active ? const Color(0xff393257) : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+            child: InkWell(
+              onTap: () => filter(value),
+              borderRadius: BorderRadius.circular(9),
+              child: Container(
+                alignment: Alignment.center,
+                height: 38,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    text,
+                    style: caption.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: active
+                          ? ink
+                          : value == _Scope.input && attention > 0
+                          ? amber
+                          : muted,
+                    ),
+                  ),
+                ),
               ),
-        )
-        .toList();
-    final past = m.past.where(match).toList();
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          child: Column(
+            children: [
+              TextField(
+                controller: search,
+                decoration: InputDecoration(
+                  hintText: 'Search activity',
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                  suffixIcon: search.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () {
+                            search.clear();
+                            changeSearch('');
+                          },
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+                onChanged: changeSearch,
+              ),
+              const SizedBox(height: 10),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: panel,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Row(
+                    children: [
+                      option(_Scope.live, 'Live'),
+                      option(
+                        _Scope.input,
+                        attention == 0
+                            ? 'Needs input'
+                            : 'Needs input  $attention',
+                      ),
+                      option(_Scope.recent, 'Recent'),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            key: PageStorageKey((scope, query.isEmpty)),
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 20),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            children: [
+              for (final e in groups.entries)
+                if (empty ||
+                    e.value.isNotEmpty ||
+                    e.key.error != null ||
+                    (query.isEmpty && scope != _Scope.input))
+                  ...section(e.key, e.value),
+              if (groups.isEmpty)
+                const ListTile(
+                  title: Text(
+                    'Add a Hermes server to see activity.',
+                    style: caption,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Iterable<Widget> section(_Monitor m, List<_Work> rows) sync* {
+    final recent = scope == _Scope.recent;
+    final loading =
+        m.authorized &&
+        (recent ? m.loadingRecent : m.last == null && m.error == null);
+    final error = m.error ?? (recent ? m.recentError : null);
     yield Padding(
-      padding: const EdgeInsets.only(top: 24, bottom: 10),
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 7),
       child: Row(
         children: [
           Icon(
             Icons.dns_outlined,
-            color: m.error == null ? iris : amber,
-            size: 19,
+            color: error == null ? muted : amber,
+            size: 15,
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 7),
           Expanded(
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 10,
-              children: [
-                Text(m.label, style: heading),
-                if (m.last != null)
-                  Text(
-                    '${m.error == null ? "${m.work.length} reported" : "Last check"}  ·  ${_age(m.last!)}',
-                    style: caption,
-                  ),
-              ],
+            child: Text(
+              m.label,
+              overflow: TextOverflow.ellipsis,
+              style: caption.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
+          if (rows.isNotEmpty) Text('${rows.length}', style: caption),
         ],
       ),
     );
-    if (m.authorized && !onlyWaiting) {
-      yield Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          TextButton.icon(
-            icon: Icon(
-              m.showRecent ? Icons.expand_less : Icons.history,
-              size: 18,
-            ),
-            label: Text(
-              m.showRecent ? 'Hide recent sessions' : 'Recent sessions',
-            ),
-            onPressed: () {
-              setState(() => m.showRecent = !m.showRecent);
-              if (m.showRecent) unawaited(m.readRecent(update));
-            },
-          ),
-          if (m.showRecent && m.loadingRecent)
-            const SizedBox.square(
-              dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-        ],
-      );
-      if (m.showRecent) {
-        if (m.recentError != null) yield Text(m.recentError!, style: caption);
-        if (!m.loadingRecent && m.recentError == null && recent.isEmpty) {
-          yield const Text(
-            'No matching sessions in the latest 40.',
-            style: caption,
-          );
-        }
-        for (final w in recent) {
-          yield tile(m, w);
-        }
-        yield const Padding(
-          padding: EdgeInsets.symmetric(vertical: 10),
-          child: Text('Live work', style: heading),
-        );
-      }
-    }
-    if (m.error != null) {
+    if (loading) yield const LinearProgressIndicator(minHeight: 2);
+    if (error != null || (!loading && rows.isEmpty)) {
       yield Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(m.error!, style: caption.copyWith(color: amber)),
-      );
-    }
-    if (m.last == null && m.error == null) {
-      yield const LinearProgressIndicator();
-    }
-    if (m.last != null && m.error == null && rows.isEmpty) {
-      yield ListTile(
-        shape: outline(16),
-        tileColor: panel,
-        leading: const Icon(Icons.coffee_outlined),
-        title: Text(
-          m.work.isEmpty ? 'No active work reported' : 'No matching work',
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
+        child: Text(
+          error ??
+              (query.isNotEmpty
+                  ? 'No matching work'
+                  : recent
+                  ? 'No recent sessions'
+                  : scope == _Scope.input
+                  ? 'No tasks need input'
+                  : 'No active work reported'),
+          style: caption.copyWith(color: error != null ? amber : muted),
         ),
       );
     }
     for (final w in rows) {
-      yield tile(m, w);
-    }
-    if (past.isNotEmpty) {
-      yield const Padding(
-        padding: EdgeInsets.symmetric(vertical: 10),
-        child: Text('No longer reported', style: caption),
-      );
-      for (final w in past) {
-        yield tile(m, w);
-      }
-    }
-  }
-
-  Widget tile(_Monitor m, _Work w) {
-    final item = w.item;
-    final report = w.report;
-    final open = expanded == w;
-    final live = !w.archived && w.ended == null && m.error == null;
-    final tool = w.lastTool;
-    final color = !live
-        ? muted
-        : item.waiting
-        ? amber
-        : tool?.$1 == WorkStepState.failed
-        ? amber
-        : item.tool.isNotEmpty || tool != null
-        ? mint
-        : sky;
-    final wait = report == null
-        ? null
-        : RegExp(r'waiting for provider response \((\d+)s, (\w+)\)')
-              .firstMatch(report.status);
-    final status = w.archived
-        ? w.ended == null
-              ? 'Saved session'
-              : 'Session ended ${_age(w.ended!)}'
-        : w.ended != null
-        ? 'Left the work list ${_age(w.ended!)}'
-        : !live
-        ? 'Last known activity'
-        : item.waiting
-        ? 'Needs input'
-        : item.tool.isNotEmpty
-        ? 'Using ${item.tool}'
-        : tool != null
-        ? switch (tool.$1) {
-            WorkStepState.started => 'Tool started · ${tool.$2}',
-            WorkStepState.failed => 'Tool failed · ${tool.$2}',
-            _ => 'Last tool · ${tool.$2}',
-          }
-        : wait != null
-        ? 'Waiting for provider · ${_duration(int.tryParse(wait[1]!) ?? 0)}'
-        : item.elapsed != null
-        ? 'Running · ${_duration(item.elapsed!)}'
-        : 'Running';
-    final profile = m.server.names[item.profile] ?? item.profile;
-    return Padding(
-      key: ObjectKey(w),
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: panel,
-        shape: outline(16, open ? iris : line),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            InkWell(
-              onTap: () => setState(() => expanded = open ? null : w),
+      final open = selected == (m, w);
+      final active = _active(m, w);
+      final tool = w.lastTool?.$1;
+      final color = !active
+          ? muted
+          : w.item.waiting || tool == WorkStepState.failed
+          ? amber
+          : w.item.tool.isNotEmpty || tool == WorkStepState.started
+          ? mint
+          : tool == WorkStepState.completed
+          ? sky
+          : muted;
+      final status = _status(m, w);
+      final elapsed = w.item.elapsed;
+      yield Padding(
+        key: ObjectKey(w),
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Material(
+          color: open ? const Color(0xff29253f) : Colors.transparent,
+          shape: outline(
+            12,
+            open ? const Color(0xff665997) : Colors.transparent,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Semantics(
+            selected: open,
+            child: InkWell(
+              onTap: () => choose((m, w)),
               child: Padding(
-                padding: const EdgeInsets.all(15),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
+                        Expanded(
+                          child: Text(
+                            _profile(m, w),
+                            style: caption.copyWith(
+                              color: open ? iris : muted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (active && elapsed != null)
+                          Text(
+                            _duration(elapsed),
+                            style: caption.copyWith(fontSize: 12),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      w.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: ink,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14.5,
+                        height: 1.32,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Row(
+                      children: [
                         Icon(
-                          item.waiting
+                          !active
+                              ? Icons.history
+                              : w.item.waiting
                               ? Icons.front_hand_outlined
-                              : item.tool.isNotEmpty || tool != null
-                              ? Icons.build_outlined
-                              : Icons.monitor_heart_outlined,
-                          size: 18,
+                              : tool == WorkStepState.failed
+                              ? Icons.error_outline
+                              : tool == WorkStepState.completed
+                              ? Icons.check_rounded
+                              : tool != null || w.item.tool.isNotEmpty
+                              ? Icons.bolt_rounded
+                              : Icons.schedule_rounded,
+                          size: 15,
                           color: color,
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 5),
                         Expanded(
                           child: Text(
                             status,
-                            style: caption.copyWith(
-                              color: color,
-                              fontWeight: FontWeight.w600,
-                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: caption.copyWith(color: color),
                           ),
-                        ),
-                        Icon(
-                          open ? Icons.expand_less : Icons.expand_more,
-                          color: muted,
-                          size: 20,
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      w.title,
-                      maxLines: open ? null : 2,
-                      overflow: open ? null : TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      [
-                        profile,
-                        item.category,
-                        if (report != null && report.source.isNotEmpty)
-                          report.source,
-                      ].join('  ·  '),
-                      style: caption,
-                    ),
-                    if (!w.archived &&
-                        tool == null &&
-                        report != null &&
-                        report.status.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        [
-                          if (wait != null && wait[2] == 'first_event')
-                            'No first response reported'
-                          else
-                            report.status,
-                          if (report.lastReport != null)
-                            _age(report.lastReport!),
-                        ].join('  ·  '),
-                        style: caption.copyWith(color: ink),
-                      ),
-                    ],
                   ],
                 ),
               ),
             ),
-            if (open) ...[
-              const Divider(height: 1, color: line),
-              Padding(
-                padding: const EdgeInsets.all(15),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+          ),
+        ),
+      );
+    }
+  }
+}
+
+class _Inspector extends StatefulWidget {
+  final _Task task;
+  final VoidCallback onChange;
+  const _Inspector({super.key, required this.task, required this.onChange});
+  @override
+  State<_Inspector> createState() => _InspectorState();
+}
+
+class _InspectorState extends State<_Inspector> {
+  bool brief = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final (m, w) = widget.task;
+    final item = w.item;
+    final live = _active(m, w);
+    final canWatch =
+        Navigator.canPop(context) &&
+        live &&
+        m.server.fresh &&
+        m.server.running.contains(item.profile);
+    final wide = _split(context);
+    final inset = wide ? 24.0 : 16.0;
+    final short = MediaQuery.sizeOf(context).height < 480;
+    return ColoredBox(
+      color: const Color(0xff12131b),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              inset,
+              short ? 0 : 10,
+              inset - 6,
+              short ? 0 : 10,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    if (Navigator.canPop(context) &&
-                        live &&
-                        m.authorized &&
-                        m.server.fresh &&
-                        m.server.running.contains(item.profile))
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          icon: const Icon(Icons.visibility_outlined, size: 18),
-                          onPressed: () =>
-                              Navigator.pop(context, (m.server, item.profile)),
-                          label: const Text('Watch profile screen'),
-                        ),
-                      ),
-                    if (!item.hasSession)
-                      const Text(
-                        'Hermes did not link a session to this work item. No step history is available.',
+                    Icon(
+                      live ? Icons.circle : Icons.history,
+                      size: live ? 8 : 16,
+                      color: live ? mint : muted,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        [
+                          if (wide) _profile(m, w),
+                          m.label,
+                          if (!live)
+                            _status(m, w)
+                          else if (item.waiting)
+                            'Needs input',
+                        ].join('  ·  '),
                         style: caption,
-                      )
-                    else ...[
-                      if (w.missing)
-                        const Text(
-                          'Couldn’t refresh session details.',
-                          style: caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (canWatch)
+                      IconButton(
+                        tooltip: 'Watch profile screen',
+                        icon: const Icon(Icons.visibility_outlined, size: 20),
+                        onPressed: () =>
+                            Navigator.pop(context, (m.server, item.profile)),
+                      ),
+                    if (item.hasSession)
+                      TextButton.icon(
+                        icon: Icon(
+                          brief ? Icons.timeline : Icons.subject_rounded,
+                          size: 17,
                         ),
-                      if (report != null)
-                        Text(
-                          [
-                            if (report.model.isNotEmpty ||
-                                item.model.isNotEmpty)
-                              report.model.isNotEmpty
-                                  ? report.model
-                                  : item.model,
-                            if (report.tools != null &&
-                                (report.tools! > 0 || tool == null))
-                              '${report.tools} tool calls',
-                            if (report.calls != null && report.calls! > 0)
-                              '${report.calls} API calls',
-                          ].join('  ·  '),
-                          style: caption,
-                        ),
-                      const SizedBox(height: 10),
-                      if (m.authorized)
-                        _Steps(
-                          server: m.server,
-                          item: item,
-                          live: live,
-                          archived: w.archived,
-                          onTool: (step) {
-                            if (w.updateTool(step)) update();
-                          },
-                        ),
-                    ],
+                        label: Text(brief ? 'Steps' : 'Brief'),
+                        onPressed: () => setState(() => brief = !brief),
+                      ),
                   ],
                 ),
-              ),
-            ],
-          ],
-        ),
+                if (!short)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8, bottom: 3),
+                    child: Text(
+                      w.title,
+                      maxLines: wide ? 3 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: heading.copyWith(
+                        fontSize: wide ? 20 : 16,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: !item.hasSession
+                ? const Center(
+                    child: Text(
+                      'No step history for this task.',
+                      style: caption,
+                    ),
+                  )
+                : _Steps(
+                    server: m.server,
+                    item: item,
+                    live: live,
+                    archived: w.archived,
+                    brief: brief,
+                    work: w,
+                    onTool: (step) {
+                      if (w.updateTool(step)) widget.onChange();
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -731,10 +953,13 @@ class _ActivityViewState extends State<ActivityView>
 class _Steps extends StatefulWidget {
   final Server server;
   final WorkItem item;
-  final bool live, archived;
+  final bool live, archived, brief;
+  final _Work work;
   final ValueChanged<WorkStep?> onTool;
   const _Steps({
     required this.archived,
+    required this.work,
+    required this.brief,
     required this.onTool,
     required this.server,
     required this.item,
@@ -749,15 +974,16 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   final feed = WorkFeed();
   WorkDetails? details;
   bool fetching = false, failed = false;
-  bool showRequest = false, showReply = false;
+
   int reads = 0;
-  bool expandAll = false;
+
   bool loading = true, unavailable = false, polling = false;
   Timer? timer;
 
   @override
   void initState() {
     super.initState();
+    scroll.addListener(position);
     WidgetsBinding.instance.addObserver(this);
     unawaited(history());
     if (!widget.archived) {
@@ -794,41 +1020,12 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     }
   }
 
-  Widget message(
-    String heading,
-    String body,
-    bool expanded,
-    VoidCallback toggle,
-  ) {
-    final long = body.length > 400 || '\n'.allMatches(body).length > 5;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            heading,
-            style: caption.copyWith(color: iris, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 6),
-          if (long && !expanded)
-            Text(body, maxLines: 6, overflow: TextOverflow.ellipsis)
-          else
-            SelectableText(body, style: const TextStyle(height: 1.4)),
-          if (long)
-            TextButton(
-              onPressed: toggle,
-              child: Text(expanded ? 'Show less' : 'Show full text'),
-            ),
-        ],
-      ),
-    );
-  }
-
   Future<void> poll() async {
     if (polling || !visible) return;
     polling = true;
+    bool changed = true;
     try {
+      final previousRequests = feed.needsInput, previousGap = feed.gap;
       final item = widget.item;
       final rpc = await widget.server.gateway();
       if (!mounted) return;
@@ -846,6 +1043,12 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
         unawaited(history());
       }
       if (mounted && widget.live) widget.onTool(feed.latestTool);
+      changed =
+          loading ||
+          unavailable ||
+          previous != feed.steps.firstOrNull ||
+          previousRequests != feed.needsInput ||
+          previousGap != feed.gap;
       unavailable = false;
     } catch (_) {
       if (mounted && unavailable && widget.live) unawaited(history());
@@ -854,7 +1057,9 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       polling = false;
     }
     if (!mounted) return;
-    setState(() => loading = false);
+    if (changed) {
+      setState(() => loading = false);
+    }
     if (widget.live && visible) {
       timer = Timer(Duration(seconds: unavailable ? 12 : 1), poll);
     }
@@ -863,6 +1068,10 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(_Steps oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.brief != oldWidget.brief) {
+      pinned = null;
+      pinnedDetails = null;
+    }
     if (oldWidget.live != widget.live) {
       timer?.cancel();
       unawaited(poll());
@@ -874,140 +1083,239 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   void dispose() {
     timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    scroll.dispose();
     super.dispose();
+  }
+
+  // Freeze just the displayed snapshot while reading older entries. Continue
+  // polling into the bounded feed so returning to the top is instantaneous.
+  final scroll = ScrollController(keepScrollOffset: false);
+  List<WorkStep>? pinned;
+  WorkDetails? pinnedDetails;
+  bool get newer =>
+      pinned != null &&
+      (feed.steps.firstOrNull != pinned!.firstOrNull ||
+          details?.reply != pinnedDetails?.reply ||
+          details?.tools.firstOrNull?.key !=
+              pinnedDetails?.tools.firstOrNull?.key);
+
+  void position() {
+    if (!scroll.hasClients) return;
+    if (scroll.offset > 48 && pinned == null) {
+      pinned = List.of(feed.steps);
+      pinnedDetails = details;
+    } else if (scroll.offset <= 0 && pinned != null) {
+      setState(() {
+        pinned = null;
+        pinnedDetails = null;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final events = feed.steps;
-    final saved = details?.tools ?? <WorkStep>[];
+    final events = pinned ?? feed.steps;
+    final info = pinned == null ? details : pinnedDetails;
+    final saved = info?.tools ?? const <WorkStep>[];
     final indexed = {
-      for (final step in saved)
-        if (step.key.isNotEmpty) step.key: step,
+      for (final s in saved)
+        if (s.key.isNotEmpty) s.key: s,
     };
-    final recorded = saved
-        .where(
-          (s) =>
-              s.key.isEmpty ||
-              (identical(indexed[s.key], s) &&
-                  !events.any((e) => e.key == s.key)),
-        )
-        .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (details case final info?) ...[
-          if (info.request.isNotEmpty)
-            message(
-              'Latest request',
-              info.request,
-              showRequest,
-              () => setState(() => showRequest = !showRequest),
-            )
-          else
-            const Text(
-              'No request in the recent session history.',
-              style: caption,
-            ),
-          if (info.reply.isNotEmpty)
-            message(
-              'Latest agent update',
-              info.reply,
-              showReply,
-              () => setState(() => showReply = !showReply),
-            ),
-        ] else if (!failed)
-          const Text('Loading task details…', style: caption),
-        if (failed)
-          TextButton.icon(
-            onPressed: history,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Retry task details'),
-          ),
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 10,
-          children: [
-            Text(
-              widget.archived ? 'Saved activity' : 'Latest steps',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            if (widget.live ||
-                saved.isNotEmpty ||
-                events.any((e) => e.state != WorkStepState.update))
-              TextButton.icon(
-                icon: Icon(
-                  expandAll ? Icons.unfold_less : Icons.unfold_more,
-                  size: 17,
-                ),
-                label: Text(expandAll ? 'Collapse tools' : 'Expand tools'),
-                onPressed: () => setState(() => expandAll = !expandAll),
-              ),
+    final keys = {
+      for (final e in events)
+        if (e.key.isNotEmpty) e.key,
+    };
+    final liveSteps = [
+      for (final e in events)
+        if (e.state != WorkStepState.update) e.withHistory(indexed[e.key]),
+    ];
+    final recorded = [
+      for (final s in saved)
+        if (s.key.isEmpty ||
+            (identical(indexed[s.key], s) && !keys.contains(s.key)))
+          s,
+    ];
+    final tools = [...liveSteps, ...recorded];
+    Key keyFor(WorkStep step) => step.key.isNotEmpty
+        ? ValueKey(step.key)
+        : step.sequence != null
+        ? ValueKey(step.sequence)
+        : ObjectKey(step);
+    final positions = {
+      for (final (i, step) in tools.indexed) keyFor(step): i + 1,
+    };
+    final w = widget.work;
+    final report = w.report;
+    final item = widget.item;
+    final status = report?.status ?? '';
+    final wait = RegExp(
+      r'waiting for provider response \((\d+)s',
+      caseSensitive: false,
+    ).firstMatch(status);
+    final update = events.firstOrNull;
+    final waitingForInput = widget.live && (feed.needsInput || item.waiting);
+    final inset = _split(context) ? 24.0 : 16.0;
+    final padding = EdgeInsets.fromLTRB(inset, 16, inset, 36);
+    final meta = [
+      item.category,
+      if (report != null && report.source.isNotEmpty) report.source,
+      if (report?.model.isNotEmpty == true)
+        report!.model
+      else if (item.model.isNotEmpty)
+        item.model,
+      if ((report?.tools ?? 0) > 0) '${report!.tools} tool calls',
+      if ((report?.calls ?? 0) > 0) '${report!.calls} API calls',
+    ].join('  ·  ');
+    final retry = TextButton.icon(
+      onPressed: history,
+      icon: const Icon(Icons.refresh),
+      label: const Text('Retry task details'),
+    );
+    if (widget.brief) {
+      return ListView(
+        key: const ValueKey('brief'),
+        primary: false,
+        padding: padding,
+        children: [
+          Text(meta, style: caption),
+          const SizedBox(height: 18),
+          if (info == null && !failed) const LinearProgressIndicator(),
+          if (failed) retry,
+          if (w.missing)
+            const Text('Couldn’t refresh session details.', style: caption),
+          if (info != null) ...[
+            if (info.request.isEmpty)
+              const Text('No saved request.', style: caption)
+            else
+              message('Latest request', info.request),
+            if (info.reply.isNotEmpty)
+              message('Latest agent update', info.reply),
           ],
-        ),
-        if (expandAll)
-          const Text(
-            'Tool inputs and results can contain private text.',
-            style: caption,
-          ),
-        if (loading) const LinearProgressIndicator(),
-        if (unavailable)
-          const Text(
-            'Live steps unavailable for this session.',
-            style: caption,
-          ),
-        if (feed.gap)
-          const Text('Some earlier events are unavailable.', style: caption),
-        if (feed.needsInput && widget.live)
-          const Text(
-            'Waiting for input in Hermes',
-            style: TextStyle(color: amber),
-          ),
-        for (final step in events) stepRow(step.withHistory(indexed[step.key])),
-        if (recorded.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          const Text('Recent saved tool calls', style: caption),
-          for (final step in recorded) stepRow(step),
-        ],
-        if (!loading &&
-            details != null &&
-            recorded.isEmpty &&
-            !events.any((e) => e.state != WorkStepState.update))
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: Text(
-              'Hermes hasn’t reported any tool calls for this turn. Tools run inside an external provider may be invisible here.',
+          if (status.isNotEmpty)
+            Text(
+              [
+                status,
+                if (report?.lastReport != null) _age(report!.lastReport!),
+              ].join('  ·  '),
               style: caption,
+            ),
+        ],
+      );
+    }
+    final noTools = tools.isEmpty;
+    final notices = <Widget>[
+      if (loading && noTools) const LinearProgressIndicator(minHeight: 2),
+      if (waitingForInput)
+        const Text(
+          'Waiting for input in Hermes',
+          style: TextStyle(color: amber),
+        ),
+      if (unavailable && !widget.archived)
+        const Text('Live steps unavailable for this session.', style: caption),
+      if (failed) retry,
+      if (noTools && !loading && !unavailable && !waitingForInput)
+        Text(
+          wait != null && widget.live
+              ? 'Waiting for provider · ${_duration(int.tryParse(wait[1]!) ?? 0)}'
+              : widget.live && update != null && update.name != 'Turn started'
+              ? update.name
+              : widget.live
+              ? 'No tool calls reported yet'
+              : 'No saved tool calls',
+          style: caption,
+        ),
+      if (info != null &&
+          info.reply.isNotEmpty &&
+          (noTools || update?.name == 'Reply ready' || !widget.live))
+        _Excerpt(
+          text: info.reply,
+          lines: 4,
+          style: const TextStyle(color: ink, height: 1.45),
+        ),
+      if (noTools && info != null && info.request.isNotEmpty)
+        _Excerpt(
+          text: info.request,
+          lines: 6,
+          style: const TextStyle(color: muted, height: 1.45),
+        ),
+    ];
+    return Stack(
+      children: [
+        ListView.builder(
+          key: const ValueKey('steps'),
+          controller: scroll,
+          padding: padding,
+          itemCount: tools.length + 2,
+          findChildIndexCallback: (key) => positions[key],
+          itemBuilder: (context, i) {
+            if (i == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final n in notices)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: n,
+                    ),
+                ],
+              );
+            }
+            if (i > tools.length) {
+              return feed.gap
+                  ? const Text(
+                      'Some earlier events are unavailable.',
+                      style: caption,
+                    )
+                  : const SizedBox.shrink();
+            }
+            final step = tools[i - 1];
+            return _ToolRow(
+              key: keyFor(step),
+              server: widget.server,
+              item: item,
+              step: step,
+            );
+          },
+        ),
+        if (newer)
+          Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: FilledButton.icon(
+                onPressed: () => scroll.jumpTo(0),
+                icon: const Icon(Icons.arrow_upward, size: 17),
+                label: const Text('New activity'),
+              ),
             ),
           ),
       ],
     );
   }
 
-  Widget stepRow(WorkStep step) => _ToolRow(
-    key: step.state == WorkStepState.update
-        ? null
-        : step.key.isNotEmpty
-        ? ValueKey(step.key)
-        : step.sequence != null
-        ? ValueKey(step.sequence)
-        : ObjectKey(step),
-    server: widget.server,
-    item: widget.item,
-    step: step,
-    expanded: expandAll,
+  Widget message(String label, String body) => Padding(
+    padding: const EdgeInsets.only(bottom: 20),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: caption.copyWith(color: iris, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        SelectableText(body, style: const TextStyle(height: 1.45)),
+      ],
+    ),
   );
 }
 
 class _ToolRow extends StatefulWidget {
   final WorkStep step;
-  final bool expanded;
   final WorkItem item;
   final Server server;
   const _ToolRow({
     super.key,
     required this.step,
-    required this.expanded,
     required this.item,
     required this.server,
   });
@@ -1015,16 +1323,9 @@ class _ToolRow extends StatefulWidget {
   State<_ToolRow> createState() => _ToolRowState();
 }
 
-class _ToolRowState extends State<_ToolRow> {
-  late bool open = widget.expanded;
+class _ToolRowState extends State<_ToolRow> with AutomaticKeepAliveClientMixin {
   bool loading = false, failed = false;
   ToolText? full;
-
-  @override
-  void didUpdateWidget(_ToolRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.expanded != widget.expanded) open = widget.expanded;
-  }
 
   Future<void> read() async {
     if (loading || widget.server.locked || widget.server.removed) return;
@@ -1040,93 +1341,213 @@ class _ToolRowState extends State<_ToolRow> {
     if (mounted) setState(() => loading = false);
   }
 
+  bool open = false;
+  @override
+  bool get wantKeepAlive => open;
+
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final step = widget.step;
-    final (icon, color, label) = switch (step.state) {
-      WorkStepState.started => (Icons.build_outlined, sky, 'Started'),
-      WorkStepState.completed => (
-        Icons.check_circle_outline,
-        mint,
-        'Completed',
-      ),
-      WorkStepState.failed => (Icons.error_outline, amber, 'Failed'),
-      WorkStepState.recorded => (Icons.history, muted, 'Saved'),
-      WorkStepState.update => (Icons.chat_bubble_outline, iris, ''),
+    final name = _toolName(step.name);
+    final (glyph, accent) = switch (name) {
+      'Terminal' => (Icons.terminal_rounded, iris),
+      'Read' => (Icons.description_outlined, sky),
+      'Edit' || 'Write' => (Icons.edit_outlined, amber),
+      'Search' || 'Find files' => (Icons.search_rounded, mint),
+      _ => (Icons.build_outlined, iris),
     };
-    final isTool = step.state != WorkStepState.update;
+    final (label, color, icon) = switch (step.state) {
+      WorkStepState.started => ('Running', mint, Icons.bolt_rounded),
+      WorkStepState.failed => ('Failed', amber, Icons.error_outline_rounded),
+      WorkStepState.recorded => ('Saved', muted, Icons.history),
+      _ => ('Completed', muted, Icons.done_rounded),
+    };
     final output = full ?? step.output;
+    final input = step.input;
+    final running = step.state == WorkStepState.started;
+    final error = step.state == WorkStepState.failed;
+    final compact = MediaQuery.sizeOf(context).width < 540;
+    final target = step.target;
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
+      padding: EdgeInsets.only(bottom: open ? 12 : 5),
       child: Material(
-        color: isTool ? bg : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
         clipBehavior: Clip.antiAlias,
+        color: open
+            ? panel
+            : running
+            ? const Color(0xff172726)
+            : Colors.transparent,
+        shape: outline(
+          13,
+          open
+              ? accent.withValues(alpha: .42)
+              : running
+              ? mint.withValues(alpha: .20)
+              : Colors.transparent,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            InkWell(
-              onTap: isTool ? () => setState(() => open = !open) : null,
-              child: Padding(
-                padding: EdgeInsets.all(isTool ? 10 : 4),
-                child: Row(
-                  children: [
-                    Icon(icon, size: 17, color: color),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text(step.description)),
-                    if (isTool) ...[
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          [
-                            label,
-                            if (step.duration != null)
-                              '${step.duration!.toStringAsFixed(1)}s',
-                          ].join(' · '),
-                          style: caption.copyWith(color: color),
+            Semantics(
+              button: true,
+              expanded: open,
+              child: InkWell(
+                onTap: () {
+                  setState(() => open = !open);
+                  updateKeepAlive();
+                },
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 8 : 12,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: .11),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(7),
+                          child: Icon(glyph, size: 17, color: accent),
                         ),
                       ),
-                      Icon(
-                        open ? Icons.expand_less : Icons.expand_more,
-                        color: muted,
-                        size: 18,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Tooltip(
+                              message: step.name,
+                              child: Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: ink,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 14.5,
+                                ),
+                              ),
+                            ),
+                            if (target.isNotEmpty)
+                              Text(
+                                target,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: caption.copyWith(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Tooltip(
+                        message: label,
+                        child: Icon(
+                          icon,
+                          size: 16,
+                          color: color,
+                          semanticLabel: label,
+                        ),
+                      ),
+                      if (!compact || running || error)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: Text(
+                            label,
+                            style: caption.copyWith(color: color, fontSize: 12),
+                          ),
+                        ),
+                      if (step.duration != null &&
+                          (!compact || (!running && !error)))
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: Text(
+                            '${step.duration!.toStringAsFixed(1)}s',
+                            style: caption.copyWith(fontSize: 12),
+                          ),
+                        ),
+                      const SizedBox(width: 6),
+                      AnimatedRotation(
+                        turns: open ? 0.5 : 0,
+                        duration: const Duration(milliseconds: 150),
+                        child: const Icon(
+                          Icons.expand_more_rounded,
+                          color: muted,
+                          size: 19,
+                        ),
                       ),
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
-            if (open && isTool)
+            if (open)
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (step.input case final input?)
-                      _Payload('Arguments', input),
-                    if (output != null)
-                      _Payload('Result', output)
-                    else
-                      Text(
-                        step.state == WorkStepState.started
-                            ? 'Awaiting a result from Hermes…'
-                            : 'No result supplied by Hermes.',
-                        style: caption,
-                      ),
-                    if (output?.truncated == true &&
-                        full == null &&
-                        step.resultId != null)
-                      TextButton(
-                        onPressed: loading ? null : read,
-                        child: Text(
-                          loading
-                              ? 'Loading…'
-                              : failed
-                              ? 'Retry saved result'
-                              : 'Load saved result',
+                padding: const EdgeInsets.fromLTRB(7, 0, 7, 7),
+                child: Material(
+                  color: const Color(0xff0f1018),
+                  borderRadius: BorderRadius.circular(9),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (input?.command case final cmd?) ...[
+                        _CodeBlock(
+                          label: 'Command',
+                          data: ToolText(cmd, truncated: input!.truncated),
+                          accent: accent,
+                          command: true,
                         ),
-                      ),
-                  ],
+                        if (input.parameters case final rest?)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                            child: SelectableText(rest, style: caption),
+                          ),
+                      ] else if (input != null)
+                        _CodeBlock(
+                          label: 'Arguments',
+                          data: input,
+                          accent: accent,
+                        ),
+                      if (input != null) const Divider(height: 1, color: line),
+                      if (output != null)
+                        _CodeBlock(
+                          label: error ? 'Error' : 'Result',
+                          data: output,
+                          accent: error ? amber : mint,
+                          output: true,
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Text(
+                            running
+                                ? 'Awaiting a result…'
+                                : 'No result supplied',
+                            style: caption,
+                          ),
+                        ),
+                      if (output?.truncated == true &&
+                          full == null &&
+                          step.resultId != null)
+                        TextButton(
+                          onPressed: loading ? null : read,
+                          child: Text(
+                            loading
+                                ? 'Loading…'
+                                : failed
+                                ? 'Retry saved result'
+                                : 'Load saved result',
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
           ],
@@ -1136,61 +1557,193 @@ class _ToolRowState extends State<_ToolRow> {
   }
 }
 
-class _Payload extends StatelessWidget {
+class _CodeBlock extends StatelessWidget {
   final String label;
   final ToolText data;
-  const _Payload(this.label, this.data);
+  final Color accent;
+  final bool command, output;
+  const _CodeBlock({
+    required this.label,
+    required this.data,
+    required this.accent,
+    this.command = false,
+    this.output = false,
+  });
+
+  Future<void> copy(BuildContext context) async {
+    String message;
+    try {
+      await Clipboard.setData(ClipboardData(text: data.display));
+      message = '$label copied';
+    } catch (_) {
+      message = 'Couldn’t copy text';
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(message), duration: const Duration(seconds: 1)),
+      );
+  }
 
   @override
   Widget build(BuildContext context) {
-    const code = TextStyle(
+    final text = data.display;
+    final style = TextStyle(
       fontFamily: 'monospace',
       fontSize: 13,
-      height: 1.45,
-      color: ink,
+      height: 1.55,
+      color: output ? const Color(0xffc2c7d9) : ink,
     );
-    final text = data.text;
-    final long = text.length > 800 || '\n'.allMatches(text).length >= 8;
-    final heading = data.truncated ? '$label · partial' : label;
     return Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      padding: const EdgeInsets.fromLTRB(14, 3, 6, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(heading, style: caption.copyWith(color: iris)),
-          const SizedBox(height: 4),
-          if (!long)
-            SelectableText(text, style: code)
-          else ...[
-            Text(
-              text.substring(0, text.length.clamp(0, 800)),
-              maxLines: 8,
-              overflow: TextOverflow.ellipsis,
-              style: code,
-            ),
-            TextButton.icon(
-              icon: const Icon(Icons.open_in_full, size: 16),
-              label: const Text('Inspect text'),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => Scaffold(
-                      backgroundColor: bg,
-                      appBar: AppBar(title: Text(heading)),
-                      body: SafeArea(
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(18),
-                          child: SelectableText(text, style: code),
-                        ),
-                      ),
-                    ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  data.truncated ? '$label · partial' : label,
+                  style: caption.copyWith(
+                    color: accent,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
                   ),
-                );
-              },
+                ),
+              ),
+              IconButton(
+                tooltip: 'Copy ${label.toLowerCase()}',
+                onPressed: () => copy(context),
+                icon: const Icon(Icons.copy_rounded, size: 16, color: muted),
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (command) ...[
+                  Text(r'$', style: style.copyWith(color: iris)),
+                  const SizedBox(width: 9),
+                ],
+                Expanded(
+                  child: SelectableText.rich(
+                    _highlight(text, command),
+                    style: style,
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ],
       ),
     );
   }
+}
+
+// Color a limited set of shell tokens or diff lines. Text selection and
+// copying always use the original masked payload, including whitespace.
+final _shellToken = RegExp(
+  r'''(?:^|(?<=\s))(?:(?:[\w./-]+)(?=\s|$)|"[^"\n]*"|'[^'\n]*'|&&|\|\||\|)''',
+  multiLine: true,
+);
+final _diffLine = RegExp(r'^[+-][^\n]*', multiLine: true);
+
+TextSpan _highlight(String text, bool command) {
+  if (text.length > 16384) return TextSpan(text: text);
+  final spans = <TextSpan>[];
+  int cursor = 0;
+  bool executable = true;
+  for (final m in (command ? _shellToken : _diffLine).allMatches(text)) {
+    if (spans.length >= 256) break;
+    final token = m[0]!;
+    Color? color;
+    if (command) {
+      final pipe = token == '&&' || token == '|' || token == '||';
+      if (pipe) {
+        color = iris;
+      } else if (executable) {
+        color = mint;
+      } else if (token.startsWith('-')) {
+        color = sky;
+      } else if (token.startsWith('"') || token.startsWith("'")) {
+        color = amber;
+      }
+      executable = pipe;
+    } else {
+      color = token.startsWith('+') ? mint : const Color(0xffffa4aa);
+    }
+    if (color == null) continue;
+    if (m.start > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, m.start)));
+    }
+    spans.add(
+      TextSpan(
+        text: token,
+        style: TextStyle(color: color),
+      ),
+    );
+    cursor = m.end;
+  }
+  if (cursor < text.length) spans.add(TextSpan(text: text.substring(cursor)));
+  return TextSpan(children: spans);
+}
+
+class _Excerpt extends StatefulWidget {
+  final String text;
+  final int lines;
+  final TextStyle style;
+  const _Excerpt({
+    required this.text,
+    required this.lines,
+    required this.style,
+  });
+  @override
+  State<_Excerpt> createState() => _ExcerptState();
+}
+
+class _ExcerptState extends State<_Excerpt> {
+  bool expanded = false;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      // Measure only a short prefix. A saved result can contain hundreds of KB.
+      final text = widget.text;
+      final prefix = text.length > 1200 ? text.substring(0, 1200) : text;
+      final measure = TextPainter(
+        text: TextSpan(text: prefix, style: widget.style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: widget.lines,
+      )..layout(maxWidth: box.maxWidth);
+      final long = prefix.length != text.length || measure.didExceedMaxLines;
+      measure.dispose();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (long && !expanded)
+            Text(
+              prefix,
+              style: widget.style,
+              maxLines: widget.lines,
+              overflow: TextOverflow.ellipsis,
+            )
+          else
+            SelectableText(text, style: widget.style),
+          if (long)
+            TextButton(
+              onPressed: () => setState(() => expanded = !expanded),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.only(right: 10),
+              ),
+              child: Text(expanded ? 'Show less' : 'Show more'),
+            ),
+        ],
+      );
+    },
+  );
 }

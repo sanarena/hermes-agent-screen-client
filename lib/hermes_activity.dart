@@ -122,7 +122,7 @@ String _target(Object? args) {
     }
   }
   if (args is! Map) return '';
-  final command = _string(args['command']);
+  final command = _string(args['command'] ?? args['cmd']);
   if (command.isNotEmpty) {
     final words = command.split(RegExp(r'\s+'));
     final bin = words.first.split('/').last;
@@ -156,7 +156,16 @@ String _target(Object? args) {
 class ToolText {
   final String text;
   final bool truncated;
-  const ToolText(this.text, {this.truncated = false});
+  final String? _display;
+  final String? command, parameters;
+  const ToolText(
+    this.text, {
+    this.truncated = false,
+    this._display,
+    this.command,
+    this.parameters,
+  });
+  String get display => _display ?? text;
 
   static final _private = RegExp(
     r'''(?:\b(?:authorization|proxy-authorization|set-cookie|cookie|password|passwd|secret|access[_-]?token|refresh[_-]?token|api[_-]?key|token|private[_-]?key)\b["']?\s*[:=]|\bBearer\s+\S+|--(?:password|token|api-key)\s+|://[^/\s]+:[^/\s]+@|\b(?:sk-|ghp_)[\w-]{12,}|-----BEGIN [\w ]*PRIVATE KEY)''',
@@ -191,9 +200,12 @@ class ToolText {
     String render(Object? v) =>
         v is String ? v : const JsonEncoder.withIndent('  ').convert(v);
     String text;
+    String? display;
+    String? command, parameters;
     if (value is Json) {
       clipped = clipped || value['truncated'] == true;
       final parts = <String>[];
+      int? commandIndex;
       var length = 0;
       for (final entry in value.entries) {
         if (length >= limit) {
@@ -205,19 +217,53 @@ class ToolText {
         final body = _private.hasMatch('$name=')
             ? '[Sensitive value hidden]'
             : _safe(render(entry.value));
+        if ((name == 'command' || name == 'cmd') &&
+            entry.value is String &&
+            commandIndex == null &&
+            body.isNotEmpty &&
+            body.length <= limit) {
+          commandIndex = parts.length;
+          command = body;
+        }
+        if (parts.isEmpty &&
+            const {
+              'command',
+              'cmd',
+              'output',
+              'stdout',
+              'path',
+              'file_path',
+            }.contains(name) &&
+            body.length <= limit) {
+          display = body.isEmpty ? '(empty)' : body;
+        } else {
+          display = null;
+        }
         final part = body.contains('\n') ? '$name\n$body' : '$name  $body';
         parts.add(part);
         length += part.length;
       }
       text = parts.isEmpty ? '{}' : parts.join('\n');
+      if (commandIndex != null && parts.length > 1 && text.length <= limit) {
+        parts.removeAt(commandIndex);
+        parameters = parts.join('\n');
+      }
     } else {
       text = _safe(render(value));
     }
     if (text.length > limit) {
       text = text.substring(0, limit);
       clipped = true;
+      command = null;
+      display = null;
     }
-    return ToolText(text.isEmpty ? '(empty)' : text, truncated: clipped);
+    return ToolText(
+      text.isEmpty ? '(empty)' : text,
+      truncated: clipped,
+      display: display,
+      command: command,
+      parameters: parameters,
+    );
   }
 }
 
@@ -258,7 +304,7 @@ class WorkStep {
       target: target,
       duration: duration,
       sequence: sequence,
-      input: saved.input ?? input,
+      input: input != null && !input!.truncated ? input : saved.input ?? input,
       output: preferSaved ? saved.output : output,
       resultId: saved.resultId,
     );

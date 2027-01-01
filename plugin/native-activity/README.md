@@ -6,7 +6,7 @@ This optional plugin is for a Smart Picker installation that already passes stru
 
 1. Check that everyone with access to the profile's Hermes session events may see commands, paths, edits and output. Masking catches some sensitive values and can miss others. Hermes controls access and retention.
 2. Copy this directory to `$HERMES_HOME/plugins/native-activity` in the relevant profile. Add `native-activity` to its existing `plugins.enabled` list. Keep the existing provider and other plugin entries intact.
-3. Use a newly started managed worker. In ScreenRobin open **Activity**, select the task and choose **Expand tools**. Look for `native.` events. A command may already be finished when its runner first reports it.
+3. Use a newly started managed worker. In ScreenRobin open **Activity**, select the task and click a tool row to see its input and result. Hover over the tool name to see the original `native.` event name. A command may already be finished when its runner first reports it.
 
 Remove the entry from that profile's enabled list to disable forwarding for new workers. Already running workers keep their loaded code until they exit. The plugin cannot replay earlier calls.
 
