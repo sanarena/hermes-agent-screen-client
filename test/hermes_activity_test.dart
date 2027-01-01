@@ -53,6 +53,7 @@ class _Api extends Hermes {
   _Api() : super(Uri.parse('https://host.test:9120'), 'pin', {}, (_) async {});
   final rpc = _Gateway();
   List<Json> rows = [worker];
+  final pages = <Json>[];
   int checks = 0, details = 0;
   Problem? error;
   @override
@@ -68,11 +69,17 @@ class _Api extends Hermes {
     expectSync(uri.queryParameters['profile'], 'team A');
     if (uri.path.endsWith('/messages')) {
       expectSync(uri.queryParameters['inline_images'], 'false');
+      if (pages.isNotEmpty)
+        return {
+          'profile': 'team A',
+          'session_id': 'test',
+          ...pages.removeAt(0),
+        };
       return {
         'profile': 'team A',
         'session_id': 'test',
         'messages': [
-          {'role': 'user', 'content': 'private-prompt'},
+          {'role': 'user', 'content': 'Compile the latest version'},
           {
             'role': 'assistant',
             'tool_calls': [
@@ -123,6 +130,51 @@ Widget page(Server s) => MaterialApp(
 );
 
 void main() {
+  test(
+    'latest task and visible reply stay paired across page boundaries',
+    () async {
+      final api = _Api();
+      addTearDown(api.close);
+      api.pages.addAll([
+        {
+          'messages': [
+            {
+              'role': 'assistant',
+              'display_content': 'Testing now',
+              'content': 'raw',
+            },
+            {'role': 'assistant', 'display_kind': 'hidden', 'content': 'skip'},
+            {'role': 'tool', 'content': 'result'},
+            {
+              'role': 'assistant',
+              'content': [
+                {'type': 'thinking', 'text': 'skip'},
+              ],
+            },
+          ],
+          'pagination': {'has_more': true, 'next_cursor': 'next-page'},
+        },
+        {
+          'messages': [
+            {'role': 'user', 'content': 'old request'},
+            {'role': 'assistant', 'content': 'old reply'},
+            {
+              'role': 'user',
+              'content': 'handoff\n# Kanban task Q-1: Check build\n\nWorkspace: hidden\n## Body\nRun the test suite.\n\n## Comment thread\nPrevious work',
+            },
+          ],
+        },
+      ]);
+      final data = await WorkDetails.load(api, WorkItem(worker));
+      expect(
+        data.request,
+        'Kanban task Q-1: Check build\n\nRun the test suite.',
+      );
+      expect(data.reply, 'Testing now');
+      expect(api.pages, isEmpty);
+    },
+  );
+
   test(
     'work identities separate sibling delegations and hide process arguments',
     () {
@@ -258,6 +310,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('terminal  ·  git status'), findsOneWidget);
       expect(find.text('read_file  ·  test.dart'), findsOneWidget);
+      expect(find.text('Compile the latest version'), findsOneWidget);
       expect(find.textContaining('private-'), findsNothing);
       expect(api.rpc.reads, 1);
       await t.pump(const Duration(seconds: 2));

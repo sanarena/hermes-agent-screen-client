@@ -4,7 +4,7 @@ import 'dart:math';
 import 'hermes.dart';
 
 // Activity stays in memory for the lifetime of the monitor. Never retain the
-// transport payload, which can include prompts, tool outputs and route keys.
+// raw transport payload. Only the expanded panel holds visible message text.
 String _string(Object? value) => value is String ? value.trim() : '';
 
 String _label(Object? value, [int limit = 160]) {
@@ -164,17 +164,88 @@ class WorkStep {
     this.duration,
   });
   String get description => [name, if (target.isNotEmpty) target].join('  ·  ');
+}
 
-  static Future<List<WorkStep>> saved(Hermes api, WorkItem item) async {
-    final data = await api.request(
-      '${item.path('/messages')}&order=latest&limit=16&inline_images=false&tool_preview_chars=64',
-    );
-    if (data['session_id'] != item.session || data['profile'] != item.profile) {
-      return [];
+// Read the user-facing turn only when a task is selected. Keep the question
+// and reply paired, even when several turns share the same session title.
+class WorkDetails {
+  final String request, reply;
+  final List<WorkStep> tools;
+  const WorkDetails(this.request, this.reply, this.tools);
+
+  static String _visibleText(Json message) {
+    final content = message['display_content'] ?? message['content'];
+    if (content is String) return content.trim();
+    if (content is! List) return '';
+    return content
+        .whereType<Json>()
+        .where((block) => block['type'] == 'text')
+        .map((block) => _string(block['text']))
+        .join('\n')
+        .trim();
+  }
+
+  static String _assignment(String text) {
+    // Managed workers can receive a long handoff before the actual brief.
+    final header = RegExp(
+      r'^# Kanban task [^\n]+',
+      multiLine: true,
+    ).firstMatch(text);
+    if (header == null) return text;
+    final task = text.substring(header.start);
+    final body = RegExp(r'^## Body\s*$', multiLine: true).firstMatch(task);
+    if (body == null) return header.group(0)!.substring(2);
+    final rest = task.substring(body.end).trimLeft();
+    final next = RegExp(
+      r'^## (?:Attachments|Prior attempts|Parent task results|Recent work by|Comment thread|Parent results|Recent comments|Comments|Role history|Upstream|Previous attempts)\b',
+      multiLine: true,
+    ).firstMatch(rest);
+    return '${header.group(0)!.substring(2)}\n\n${rest.substring(0, next?.start).trim()}';
+  }
+
+  static Future<WorkDetails> load(Hermes api, WorkItem item) async {
+    final messages = <Json>[];
+    String? cursor;
+    for (var page = 0; page < 3; page++) {
+      final data = await api.request(
+        '${item.path('/messages')}&order=latest&limit=16&inline_images=false&tool_preview_chars=64'
+        '${cursor == null ? "" : "&before_cursor=${Uri.encodeQueryComponent(cursor)}"}',
+      );
+      if (data['session_id'] != item.session ||
+          data['profile'] != item.profile) {
+        throw const FormatException('Different session');
+      }
+      final rows = (data['messages'] as List)
+          .whereType<Json>()
+          .where(
+            (m) =>
+                m['display_kind'] != 'hidden' &&
+                m['is_compaction_summary'] != true &&
+                m['display_kind'] != 'compaction',
+          )
+          .toList();
+      messages.insertAll(0, rows);
+      if (rows.any((m) => m['role'] == 'user')) break;
+      final pagination = data['pagination'];
+      if (pagination is! Json ||
+          pagination['has_more'] != true ||
+          pagination['next_cursor'] is! String) {
+        break;
+      }
+      cursor = pagination['next_cursor'];
     }
+    final start = messages.lastIndexWhere((m) => m['role'] == 'user');
+    final request = start < 0 ? '' : _assignment(_visibleText(messages[start]));
+    var reply = '';
     final steps = <WorkStep>[];
-    for (final msg in (data['messages'] as List).whereType<Json>()) {
+    for (final msg in messages.skip(start + 1)) {
       if (msg['role'] != 'assistant') continue;
+      final text = _visibleText(msg);
+      if (text.isNotEmpty &&
+          !text.contains('<think>') &&
+          !text.contains('<analysis>')) {
+        reply = text;
+      }
       final calls = msg['tool_calls'];
       if (calls is! List) continue;
       for (final call in calls.whereType<Json>()) {
@@ -193,7 +264,7 @@ class WorkStep {
         }
       }
     }
-    return steps.reversed.take(12).toList();
+    return WorkDetails(request, reply, steps.reversed.take(12).toList());
   }
 }
 

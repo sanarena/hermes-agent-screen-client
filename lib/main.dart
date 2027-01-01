@@ -38,6 +38,13 @@ const windows = MethodChannel('dev.hermesscreens/windows');
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isMacOS) {
+    if (Platform.environment['SCREENROBIN_ACTIVITY_ONLY'] == '1') {
+      final servers = await Library.activityServers(
+        await SharedPreferences.getInstance(),
+      );
+      runApp(Screens.window(ActivityView(servers: servers)));
+      return;
+    }
     final item = await windows.invokeMapMethod<String, dynamic>('initial');
     if (item != null) {
       final server = Server(

@@ -254,7 +254,7 @@ class Server extends ChangeNotifier {
     'stars': stars.toList(),
     if (_swappedButtons.isNotEmpty) 'swappedButtons': _swappedButtons.toList(),
   };
-  Future<void> restore() async {
+  Future<void> restore({bool refreshScreens = true}) async {
     if (direct) {
       if (!device!.kind.viewOnly) {
         try {
@@ -295,7 +295,7 @@ class Server extends ChangeNotifier {
     locked = !api.signedIn;
     if (!removed) {
       notifyListeners();
-      if (!locked) unawaited(refresh());
+      if (!locked && refreshScreens) unawaited(refresh());
     }
   }
 
@@ -533,6 +533,28 @@ class Library extends ChangeNotifier {
       server.ssh && servers.any((s) => s.device?.via == server.key);
   final SharedPreferences prefs;
   final List<Server> servers = [];
+  // A standalone Activity window must not start hosting, restore remote
+  // desktops or write a partial library over the user's full list.
+  static Future<Map<Server, String>> activityServers(
+    SharedPreferences prefs,
+  ) async {
+    final servers = <Server, String>{};
+    for (final data in (jsonDecode(
+      prefs.getString('servers') ?? '[]',
+    ) as List).whereType<Json>()) {
+      final uri = Uri.tryParse(data['url'] ?? '');
+      if (data['device'] != null || uri == null || uri.scheme != 'https') {
+        continue;
+      }
+      final server = Server(data['label'], uri, data['pin'], () {}, data: data);
+      servers[server] = server.label;
+    }
+    await Future.wait(
+      servers.keys.map((s) => s.restore(refreshScreens: false)),
+    );
+    return servers;
+  }
+
   Library(this.prefs) {
     final saved = prefs.getString('servers');
     if (saved != null) {

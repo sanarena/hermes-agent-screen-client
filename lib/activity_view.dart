@@ -470,7 +470,8 @@ class _ActivityViewState extends State<ActivityView>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (live &&
+                    if (Navigator.canPop(context) &&
+                        live &&
                         m.authorized &&
                         m.server.fresh &&
                         m.server.running.contains(item.profile))
@@ -536,7 +537,10 @@ class _Steps extends StatefulWidget {
 class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   bool visible = true;
   final feed = WorkFeed();
-  List<WorkStep> saved = [];
+  WorkDetails? details;
+  bool fetching = false, failed = false;
+  bool showRequest = false, showReply = false;
+  int reads = 0;
   bool loading = true, unavailable = false, polling = false;
   Timer? timer;
 
@@ -558,10 +562,52 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   }
 
   Future<void> history() async {
+    if (fetching || !visible) return;
+    fetching = true;
     try {
-      final rows = await WorkStep.saved(widget.server.api, widget.item);
-      if (mounted) setState(() => saved = rows);
-    } catch (_) {}
+      final rows = await WorkDetails.load(widget.server.api, widget.item);
+      if (mounted) {
+        setState(() {
+          details = rows;
+          failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => failed = true);
+    } finally {
+      fetching = false;
+    }
+  }
+
+  Widget message(
+    String heading,
+    String body,
+    bool expanded,
+    VoidCallback toggle,
+  ) {
+    final long = body.length > 400 || '\n'.allMatches(body).length > 5;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            heading,
+            style: caption.copyWith(color: iris, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          if (long && !expanded)
+            Text(body, maxLines: 6, overflow: TextOverflow.ellipsis)
+          else
+            SelectableText(body, style: const TextStyle(height: 1.4)),
+          if (long)
+            TextButton(
+              onPressed: toggle,
+              child: Text(expanded ? 'Show less' : 'Show full text'),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> poll() async {
@@ -571,12 +617,22 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       final item = widget.item;
       final rpc = await widget.server.gateway();
       if (!mounted) return;
+      final previous = feed.steps.firstOrNull;
       await feed.read(item, (args) async {
         if (!mounted || !visible) throw StateError('Closed');
         return rpc.call('session.events.since', item.profile, args);
       });
+      if (mounted &&
+          widget.live &&
+          (++reads % 12 == 0 ||
+              (previous != null &&
+                  previous != feed.steps.firstOrNull &&
+                  feed.steps.firstOrNull?.state == WorkStepState.update))) {
+        unawaited(history());
+      }
       unavailable = false;
     } catch (_) {
+      if (mounted && unavailable && widget.live) unawaited(history());
       unavailable = true;
     } finally {
       polling = false;
@@ -608,12 +664,41 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final events = feed.steps;
-    final history = saved
+    final saved = details?.tools ?? <WorkStep>[];
+    final recorded = saved
         .where((s) => s.key.isEmpty || !events.any((e) => e.key == s.key))
         .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (details case final info?) ...[
+          if (info.request.isNotEmpty)
+            message(
+              'Latest request',
+              info.request,
+              showRequest,
+              () => setState(() => showRequest = !showRequest),
+            )
+          else
+            const Text(
+              'No request in the recent session history.',
+              style: caption,
+            ),
+          if (info.reply.isNotEmpty)
+            message(
+              'Latest agent update',
+              info.reply,
+              showReply,
+              () => setState(() => showReply = !showReply),
+            ),
+        ] else if (!failed)
+          const Text('Loading task details…', style: caption),
+        if (failed)
+          TextButton.icon(
+            onPressed: history,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Retry task details'),
+          ),
         const Text(
           'Latest steps',
           style: TextStyle(fontWeight: FontWeight.w600),
@@ -632,13 +717,13 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
             style: TextStyle(color: amber),
           ),
         for (final step in events) stepRow(step),
-        if (history.isNotEmpty) ...[
+        if (recorded.isNotEmpty) ...[
           const SizedBox(height: 12),
           const Text('Recent saved tool calls', style: caption),
-          for (final step in history) stepRow(step),
+          for (final step in recorded) stepRow(step),
         ],
         if (!loading &&
-            history.isEmpty &&
+            recorded.isEmpty &&
             !events.any((e) => e.state != WorkStepState.update))
           const Padding(
             padding: EdgeInsets.only(top: 8),
