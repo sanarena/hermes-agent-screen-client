@@ -9,10 +9,7 @@ String _string(Object? value) => value is String ? value.trim() : '';
 
 String _label(Object? value, [int limit = 160]) {
   final text = _string(value).replaceAll(RegExp(r'\s+'), ' ');
-  if (RegExp(
-    r'(?:bearer\s|password|passwd|token|secret|api[-_ ]?key|authorization|://[^/ ]+@|[?&]\w+=|sk-[\w-]{10})',
-    caseSensitive: false,
-  ).hasMatch(text)) {
+  if (ToolText._private.hasMatch(text) || ToolText._opaque.hasMatch(text)) {
     return 'Details hidden';
   }
   return text.length > limit ? '${text.substring(0, limit)}…' : text;
@@ -167,15 +164,51 @@ class ToolText {
   });
   String get display => _display ?? text;
 
-  static final _private = RegExp(
-    r'''(?:\b(?:authorization|proxy-authorization|set-cookie|cookie|password|passwd|secret|access[_-]?token|refresh[_-]?token|api[_-]?key|token|private[_-]?key)\b["']?\s*[:=]|\bBearer\s+\S+|--(?:password|token|api-key)\s+|://[^/\s]+:[^/\s]+@|\b(?:sk-|ghp_)[\w-]{12,}|-----BEGIN [\w ]*PRIVATE KEY)''',
+  static const _mask = '[Sensitive value hidden]';
+  static const _key =
+      r'(?:authorization|(?:set[-_])?cookie|passw(?:or)?d|passphrase|secret|credentials?|'
+      r'token|(?:api|private|access|client|session|secret)[_-]?key|session[_-]?id|'
+      r'(?:access|refresh|id|auth|api|session)[_-]?token)';
+  static final _privateKey = RegExp(_key + r'$', caseSensitive: false);
+  static final _opaque = RegExp(
+    r'''-----BEGIN [\w ]*PRIVATE KEY|(?:<|")/?(?:think|thinking|reasoning|analysis)[>"]''',
     caseSensitive: false,
+  );
+  static final _private = RegExp(
+    '$_key'
+    r'''["']?[ \t]*[:=]|--'''
+    '$_key'
+    r'(?:[ \t]+|$)|\bbearer(?:[ \t]+\S+|[ \t]*$)|'
+    r'\b(?:sk-|gh[pousr]_|github[_-]pat[_-]|xox[baprs]-|AKIA)[a-z0-9_-]{10,}|'
+    r'://[^/\s]{1,256}@|[?&](?:key|code|sig|signature|x-amz-signature|x-goog-signature)=|'
+    r'\b(?:curl|wget)\b[^\n]{0,256}\s(?:-u|--user\b|-b\s)|'
+    r'\b(?:mysql|mysqldump|mariadb)\b[^\n]{0,256}\s-p\S+|'
+    r'\beyJ[\w-]{8,}\.[\w-]+\.[\w-]+',
+    caseSensitive: false,
+    multiLine: true,
   );
 
   static String _safe(String value) {
-    if (_private.hasMatch(value)) return '[Sensitive value hidden]';
-    return value;
+    if (_opaque.hasMatch(value)) return _mask;
+    if (!_private.hasMatch(value)) return value;
+    final lines = value.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (!_private.hasMatch(line)) continue;
+      if (line.endsWith('\\') ||
+          '"'.allMatches(line).length.isOdd ||
+          "'".allMatches(line).length.isOdd ||
+          _continuation.hasMatch(line)) {
+        return _mask;
+      }
+      lines[i] = _mask;
+    }
+    return lines.join('\n');
   }
+
+  static final _continuation = RegExp(
+    r'''(?:[:=]\s*[|>]?\s*|\b[Bb][Ee][Aa][Rr][Ee][Rr]\s*|--[\w-]+\s*)$''',
+  );
 
   static ToolText? parse(
     Object? raw, {
@@ -214,8 +247,8 @@ class ToolText {
         }
         if (entry.key == 'truncated' && entry.value == true) continue;
         final name = entry.key;
-        final body = _private.hasMatch('$name=')
-            ? '[Sensitive value hidden]'
+        final body = _privateKey.hasMatch(name)
+            ? _mask
             : _safe(render(entry.value));
         if ((name == 'command' || name == 'cmd') &&
             entry.value is String &&

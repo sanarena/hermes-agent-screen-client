@@ -176,6 +176,27 @@ Widget page(Server s) => MaterialApp(
 );
 
 void main() {
+  test('ordinary activity stays visible around sensitive lines', () {
+    const title = 'Check password reset and cookie banner token count';
+    expect(WorkItem({...worker, 'title': title}).title, title);
+    const command = 'curl "https://example.test/items?page=1&sort=date"';
+    expect(ToolText.parse({'command': command})?.command, command);
+    const lines = 'running tests\nDB_PASSWORD=dummy\npassed';
+    expect(
+      ToolText.parse({'output': lines})?.display,
+      'running tests\n[Sensitive value hidden]\npassed',
+    );
+    for (final sensitive in [
+      'token: |\ndummy',
+      '--token\ndummy',
+      'password="one\ndummy"',
+      'curl -u dummy https://example.test',
+      'mysql -pdummy',
+    ]) {
+      expect(ToolText.parse(sensitive)?.display, isNot(contains('dummy')));
+    }
+  });
+
   testWidgets(
     'copy buttons copy only their own payload, without UI formatting',
     (t) async {

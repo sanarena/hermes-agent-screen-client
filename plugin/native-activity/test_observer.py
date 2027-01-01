@@ -75,6 +75,32 @@ class Checks(unittest.TestCase):
             self.calls.end('read', value)
             self.assertEqual(json.loads(self.agent.events[-1][4])['output'], observer._MASK)
 
+    def test_normal_commands_and_results_survive(self):
+        examples = [
+            "rg 'token|password|credential' tests",
+            'git log -pHEAD -- tests/password_reset.py',
+            'find src -name "*.dart" -print',
+            'curl "https://example.test/items?page=1&sort=date"',
+            'head .env.example',
+        ]
+        result = 'cookie banner OK\nToken count 52\n' + 'a4' * 32
+        for cmd in examples:
+            self.calls.begin('tool', 'Bash', {'command':cmd})
+            self.calls.end('tool',result)
+            self.assertEqual(self.agent.events[-2][3]['command'],cmd)
+            self.assertEqual(json.loads(self.agent.events[-1][4])['output'],result)
+
+    def test_preserve_adjacent_lines_and_protect_echoes(self):
+        self.assertEqual(observer._redact("test passed\nDB_PASSWORD=dummy\nexit 0"),
+                         "test passed\n" + observer._MASK + "\nexit 0")
+        for example in ('token: |\ndummy', 'password="one\ndummy"', '--token\ndummy',
+                        'curl -u dummy https://example.test', 'mysql -pdummy'):
+            self.assertNotIn('dummy', observer._redact(example))
+        self.calls.begin('tool','Bash',{'command':'client --token dummy','cwd':'project'})
+        self.calls.end('tool','dummy')
+        self.assertEqual(self.agent.events[-2][3]['cwd'],'project')
+        self.assertNotIn('dummy',repr(self.agent.events))
+
     def test_unchanged_if_monitor_fails(self):
         def run(*, on_event):
             return on_event('example')

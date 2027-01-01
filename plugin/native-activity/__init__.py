@@ -18,19 +18,45 @@ _LIMIT = 8192
 _QUEUE = 24
 _LOCK = threading.Lock()
 _OWNERS = weakref.WeakKeyDictionary()
-_SECRET = re.compile(
-    r'''(?ix)
-    (?:authorization|bearer|set-cookie|cookie|password|passwd|passphrase|secret|credential|token|
-       api[_-]?key|private[_-]?key|access[_-]?key|session[_-]?key|client[_-]?key)\b
-    |(?:sk-|gh[pousr]_|github[_-]pat[_-]|xox[baprs]-|AKIA)[a-z0-9_-]{10,}
-    |://[^/\s]{1,256}@|[?&][^\s=]{1,120}=|(?:^|\s)-p\S+|(?:mysql|sshpass|curl)\b[^\n]{0,100}-[pu]\s+
-    |(?:\.env\b|\.ssh/|\.gnupg/|\.aws/|id_rsa|id_ed25519|\.netrc|\.pem\b)
-    |-----BEGIN|(?:^|[\s"'])[\w+]{64,}(?:[\s"']|$)
-    |(?:<|")/?(?:think|thinking|reasoning|analysis)[>"]
-    '''
-)
-_NAME = re.compile(r'^[A-Za-z0-9_.:/-]{1,100}$')
 _MASK = '[Sensitive value hidden]'
+_NAME = re.compile(r'^[A-Za-z0-9_.:/-]{1,100}$')
+# Match a value or a credential source, not a feature name like "token count".
+_KEY = (r'(?:authorization|(?:set[-_])?cookie|passw(?:or)?d|passphrase|secret|credentials?|'
+        r'token|(?:api|private|access|client|session|secret)[_-]?key|session[_-]?id|'
+        r'(?:access|refresh|id|auth|api|session)[_-]?token)')
+_FIELD = re.compile(_KEY + r'$', re.I)
+_SOURCE = re.compile(
+    r'''(?ix)(?:^|[/\s"'=])(?:\.env(?!\.(?:example|sample|template)\b)\b|\.ssh/|\.gnupg/|\.aws/|
+       id_rsa\b|id_ed25519\b|\.netrc\b)|\.pem\b|
+       (?:^|[\s;&|])(?:printenv|env\s*$)|\b(?:keychain|bitwarden|sshpass)\b''')
+_OPAQUE = re.compile(
+    r'''(?i)-----BEGIN [\w ]*PRIVATE KEY|(?:<|")/?(?:think|thinking|reasoning|analysis)[>"]''')
+_LINE = re.compile(
+    _KEY + r'''["']?[ \t]*[:=]|--''' + _KEY + r'''(?:[ \t]+|$)|\bbearer(?:[ \t]+\S+|[ \t]*$)|
+        \b(?:sk-|gh[pousr]_|github[_-]pat[_-]|xox[baprs]-|AKIA)[a-z0-9_-]{10,}|
+        ://[^/\s]{1,256}@|[?&](?:key|code|sig|signature|x-amz-signature|x-goog-signature)=|
+        \b(?:curl|wget)\b[^\n]{0,256}\s(?:-u|--user\b|-b\s)|
+        \b(?:mysql|mysqldump|mariadb)\b[^\n]{0,256}\s-p\S+|
+        \beyJ[\w-]{8,}\.[\w-]+\.[\w-]+''', re.I | re.X | re.M)
+_CONTINUATION = re.compile(r'(?:[:=]\s*[|>]?\s*|\b[Bb][Ee][Aa][Rr][Ee][Rr]\s*|--[\w-]+\s*|\\)$')
+
+
+def _redact(text):
+    """Keep adjacent diagnostics. Multiline secrets cannot be split safely."""
+    if _OPAQUE.search(text):
+        return _MASK
+    if not _LINE.search(text):
+        return text
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        if not _LINE.search(line):
+            continue
+        if line.count('"') % 2 or line.count("'") % 2 or _CONTINUATION.search(line):
+            return _MASK
+        lines[i] = _MASK
+    return '\n'.join(lines)
+
+
 # No environment maps, system messages, headers, attachments, or raw frames.
 _FIELDS = frozenset('command cmd script path file_path filepath filename cwd workdir directory pattern '
                     'glob offset limit start_line end_line old_string new_string oldString newString '
@@ -51,19 +77,26 @@ def _plain(value):
 
 
 def _fields(name, args):
-    if _SECRET.search(name) or re.search(r'(?i)credential|vault|bitwarden|password|keychain|secret|login|unlock|authenticat',name):
+    if _FIELD.search(name) or re.search(r'(?i)credential|vault|bitwarden|password|keychain|secret|login|unlock|authenticat',name):
         return 'protected', {'details': _MASK}, True
     args = args if isinstance(args, dict) else {}
     entries = {}
     remaining = _LIMIT
+    protect_result = False
     for key, value in args.items():
-        if _SECRET.search(key):
-            return name, {'details': _MASK}, True
+        if _FIELD.search(key):
+            protect_result = True
+            continue
         if key not in _FIELDS or not isinstance(value, (str, int, float, bool)):
             continue
-        if _SECRET.search(str(value)):
-            return name, {'details': _MASK}, True
+        if isinstance(value, str):
+            safe = _MASK if _SOURCE.search(value) else _redact(value)
+            if safe != value:
+                # A result can echo an input without its key or flag.
+                protect_result = True
+                value = safe
         if remaining <= 0:
+            protect_result = True
             entries['truncated'] = True
             break
         if isinstance(value, str) and len(value) > remaining:
@@ -71,7 +104,7 @@ def _fields(name, args):
             value = value[:remaining]
         entries[key] = value
         remaining -= len(str(value))
-    return name, entries, False
+    return name, entries, protect_result
 
 
 class _Calls:
@@ -101,8 +134,7 @@ class _Calls:
             return
         identity, masked = call
         value = _plain(output)
-        if masked or _SECRET.search(value):
-            value = _MASK
+        value = _MASK if masked else _redact(value)
         result = {'error' if failed else 'output': value[:_LIMIT]}
         if len(value) > _LIMIT:
             result['truncated'] = True

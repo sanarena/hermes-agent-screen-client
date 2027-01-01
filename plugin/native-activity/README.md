@@ -14,6 +14,8 @@ Remove the entry from that profile's enabled list to disable forwarding for new 
 
 The pre-request hook checks the current session, managed-worker callbacks and loaded runner interface. It wraps the runner's event callback in memory. It leaves the original files, requests, subprocess settings and return values alone. The provider callback runs first. The reader offers a line to a bounded queue without waiting for space. A background thread parses supported tool records and uses the worker's existing display callbacks. The plugin creates no separate network service or log.
 
+The adapter checks for credential assignments and recognizable credential formats. Ordinary references to tokens, password features, search flags and URL parameters can appear in the feed. A matching line of output is masked while adjacent diagnostics usually remain readable. The adapter can withhold an entire result when a command supplies a credential that could be echoed, reads a protected file, or contains a multiline secret. Masking is best effort. A client cannot recover content that was already filtered before transmission.
+
 The adapter skips ordinary assistant text, reasoning blocks and unrecognized records. It handles structured tool use and result blocks, command and file change items, and some tool state updates. It can miss events on overload, at worker exit, or when the provider changes its format. It skips lines over 131,072 characters and limits displayed inputs and outputs to about 8,192 characters each. Hermes can shorten them further. Treat this as a live aid, not a complete audit trail.
 
 Run `python3 -B test_observer.py` from this directory with Python 3.11 or later for offline tests using synthetic events.
