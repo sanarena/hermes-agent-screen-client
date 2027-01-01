@@ -42,6 +42,13 @@ class _Api extends Hermes {
   Future<List<String>?> live() async => screens;
   @override
   Future<Json> request(String path, {Json? body, bool post = false}) async {
+    if (path == '/api/hermes/update/active-work') {
+      return {
+        'active_work': [
+          {'kind': 'cron', 'title': 'Scheduled review'},
+        ],
+      };
+    }
     expect(path, '/api/profiles');
     requests++;
     return {
@@ -169,6 +176,22 @@ void main() {
       await tap(t, 'Close');
     },
   );
+
+  testWidgets('Activity opens from a single server without Agent Screen', (
+    t,
+  ) async {
+    await add('Test', _Api(missing));
+    await t.pumpWidget(Screens(library));
+    await t.pumpAndSettle();
+    await tap(t, 'Activity');
+    expect(find.text('Hermes activity'), findsOneWidget);
+    await tap(t, 'Scheduled review');
+    expect(find.textContaining('No step history'), findsOneWidget);
+    expect(find.text('Watch profile screen'), findsNothing);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.text('Activity'), findsOneWidget);
+  });
 
   for (final size in [
     const Size(320, 640),

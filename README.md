@@ -248,6 +248,14 @@ The Agent Zero extension queues new `code_execution_tool` calls containing commo
 
 Choose **Hermes Agent Screens**, enter the Hermes Webapp IP or hostname, allow Local Network access and sign in. The default HTTPS port is 9120. Verify the SHA-256 certificate fingerprint on the host before trusting a new address. If the certificate changes, disconnect the server’s windows, forget the server, and add it again after verifying the new fingerprint.
 
+### See what Hermes is doing
+
+Open **Activity** below the library search box. You can monitor signed-in Hermes gateways even if you have no Agent Screen or Kanban installed. Search by profile, task, source or tool, or choose **Needs input**. Select a work item to see its latest reported steps. If the profile has a running desktop, choose **Watch profile screen**.
+
+- ScreenRobin checks for work every eight seconds while the page is visible. It reads live events every two seconds for the expanded item. Session reports and saved tool calls can lag behind the gateway. A model can be busy without making a tool call.
+- The gateway can list several workers for one job. Some standalone runs, restart-safe scheduled jobs and work that starts and ends between checks can be missing. **No longer reported** means the item left the gateway list. It does not confirm success.
+- Activity needs a Hermes version and account that can read gateway work. Some items have no linked session. The monitor uses read-only reports and event replay, without resuming or controlling the session. It displays task titles and selected tool details such as filenames, site hosts and command names. It keeps this view in memory only.
+
 ## Set up Agent Screen
 
 Agent Screen gives each Hermes profile its own remote Linux desktop. You can watch an agent use a browser or other desktop apps, take control, and hand the screen back. Your own desktop stays separate.

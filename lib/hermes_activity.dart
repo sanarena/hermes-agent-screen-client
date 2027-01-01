@@ -1,0 +1,290 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'hermes.dart';
+
+// Activity stays in memory for the lifetime of the monitor. Never retain the
+// transport payload, which can include prompts, tool outputs and route keys.
+String _string(Object? value) => value is String ? value.trim() : '';
+
+String _label(Object? value, [int limit = 160]) {
+  final text = _string(value).replaceAll(RegExp(r'\s+'), ' ');
+  if (RegExp(
+    r'(?:bearer\s|password|passwd|token|secret|api[-_ ]?key|authorization|://[^/ ]+@|[?&]\w+=|sk-[\w-]{10})',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return 'Details hidden';
+  }
+  return text.length > limit ? '${text.substring(0, limit)}…' : text;
+}
+
+int? _number(Object? v) => v is num && v.isFinite ? v.toInt() : null;
+
+String _process(Object? title) {
+  final command = _target({'command': title});
+  if (command.isEmpty || command == 'Background') return 'Background process';
+  return 'Background process · $command';
+}
+
+class WorkItem {
+  final String id, kind, profile, session, title, tool, model;
+  final int? elapsed;
+  final bool waiting;
+  WorkItem(Json raw)
+    : kind = _string(raw['kind']),
+      profile = _string(raw['profile']).isEmpty
+          ? 'default'
+          : _string(raw['profile']),
+      session = _string(raw['session_id']),
+      id = digest(
+        jsonEncode([
+          raw['profile'],
+          raw['kind'],
+          raw['session_id'] ?? raw['session_key'],
+          raw['work_id'] ?? raw['job_id'] ?? raw['pid'] ?? raw['title'],
+        ]),
+      ),
+      title = raw['kind'] == 'process'
+          ? _process(raw['title'])
+          : _label(raw['title']),
+      tool = _label(raw['current_tool'], 64),
+      model = _label(raw['model'], 80),
+      elapsed = _number(raw['elapsed_s']),
+      waiting = raw['waiting_for_user'] == true;
+
+  bool get hasSession =>
+      session.isNotEmpty && session != '.' && session != '..';
+  (String, String) get sessionKey => (profile, session);
+  String path([String suffix = '']) =>
+      '/api/sessions/${Uri.encodeComponent(session)}$suffix?profile=${Uri.encodeQueryComponent(profile)}';
+
+  String get category => switch (kind) {
+    'managed' => 'Worker',
+    'session' => 'Session',
+    'cron' => 'Scheduled job',
+    'side_agent' => 'Side agent',
+    'delegation' => 'Delegated task',
+    'process' => 'Process',
+    'api' => 'API',
+    '' => 'Work',
+    _ => kind.replaceAll('_', ' '),
+  };
+
+  static Future<List<WorkItem>> load(Hermes api) async {
+    final response = await api.request('/api/hermes/update/active-work');
+    final rows = response['active_work'];
+    if (rows is! List ||
+        rows.any((row) => row is! Json || row['kind'] is! String)) {
+      throw const FormatException('Unknown work report');
+    }
+    return rows.cast<Json>().map(WorkItem.new).toList();
+  }
+}
+
+class SessionReport {
+  final String source, title, status, model;
+  final DateTime? lastReport;
+  final int? tools, calls;
+
+  SessionReport(Json data)
+    : source = _label(data['source'], 48),
+      title = _label(data['title']),
+      status = _label(data['last_activity_description']),
+      model = _label(data['model'], 80),
+      tools = _number(data['tool_call_count']),
+      calls = _number(data['api_call_count']),
+      lastReport = _timestamp(data['last_activity_at']);
+
+  static DateTime? _timestamp(Object? value) {
+    if (value is! num || !value.isFinite || value <= 0 || value > 1e11) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch((value * 1000).round());
+  }
+
+  static Future<SessionReport> load(Hermes api, WorkItem item) async {
+    final row = await api.request(item.path());
+    if (row['id'] != item.session || row['profile'] != item.profile) {
+      throw const FormatException('Different session');
+    }
+    return SessionReport(row);
+  }
+}
+
+// Only describe structured targets. Don't print shell arguments, request
+// bodies, model text, or the gateway's free-form tool preview.
+String _target(Object? args) {
+  if (args is String && args.length < 16384) {
+    try {
+      args = jsonDecode(args);
+    } on FormatException {
+      return '';
+    }
+  }
+  if (args is! Map) return '';
+  final command = _string(args['command']);
+  if (command.isNotEmpty) {
+    final words = command.split(RegExp(r'\s+'));
+    final bin = words.first.split('/').last;
+    if (!RegExp(r'^[a-zA-Z][\w.+-]{0,30}$').hasMatch(bin)) return '';
+    if (const {
+          'git',
+          'flutter',
+          'dart',
+          'npm',
+          'cargo',
+          'docker',
+          'kubectl',
+          'go',
+        }.contains(bin) &&
+        words.length > 1 &&
+        RegExp(r'^[a-z][a-z-]{0,18}$').hasMatch(words[1])) {
+      return _label('$bin ${words[1]}');
+    }
+    return _label(bin);
+  }
+  final url = Uri.tryParse(_string(args['url']));
+  if (url != null && url.hasAuthority) return _label(url.host);
+  final path = _string(args['path'] ?? args['file_path'] ?? args['filename']);
+  if (path.isNotEmpty) return _label(path.split(RegExp(r'[/\\]')).last, 72);
+  return _label(args['action'], 40);
+}
+
+enum WorkStepState { started, completed, failed, recorded, update }
+
+class WorkStep {
+  final String name, target, key;
+  final WorkStepState state;
+  final num? duration;
+  const WorkStep(
+    this.name,
+    this.state, {
+    this.target = '',
+    this.key = '',
+    this.duration,
+  });
+  String get description => [name, if (target.isNotEmpty) target].join('  ·  ');
+
+  static Future<List<WorkStep>> saved(Hermes api, WorkItem item) async {
+    final data = await api.request(
+      '${item.path('/messages')}&order=latest&limit=16&inline_images=false&tool_preview_chars=64',
+    );
+    if (data['session_id'] != item.session || data['profile'] != item.profile) {
+      return [];
+    }
+    final steps = <WorkStep>[];
+    for (final msg in (data['messages'] as List).whereType<Json>()) {
+      if (msg['role'] != 'assistant') continue;
+      final calls = msg['tool_calls'];
+      if (calls is! List) continue;
+      for (final call in calls.whereType<Json>()) {
+        final fn = call['function'];
+        if (fn is! Json) continue;
+        final name = _label(fn['name'], 64);
+        if (name.isNotEmpty) {
+          steps.add(
+            WorkStep(
+              name,
+              WorkStepState.recorded,
+              target: _target(fn['arguments']),
+              key: _string(call['id']),
+            ),
+          );
+        }
+      }
+    }
+    return steps.reversed.take(12).toList();
+  }
+}
+
+typedef ReadEvents = Future<Json> Function(Json params);
+
+class WorkFeed {
+  String? _epoch;
+  int _cursor = 0;
+  bool gap = false, needsInput = false;
+  final steps = <WorkStep>[];
+
+  Future<void> read(WorkItem item, ReadEvents request) async {
+    Future<Json> fetch(int last, String? epoch) => request({
+      'session_id': item.session,
+      'last_seen': last,
+      'replay_epoch': ?epoch,
+    });
+    var page = await fetch(_cursor, _epoch);
+    // A first request may only negotiate the epoch. A ring overrun
+    // requires a replay starting within the retained sequence range.
+    for (final window in [64, 16, 2]) {
+      if (page['truncated'] != true) break;
+      final latest = _number(page['latest_seq'])!;
+      final start = max(0, latest - window);
+      if (start > 0) gap = true;
+      page = await fetch(start, _string(page['epoch']));
+    }
+    final epoch = _string(page['epoch']);
+    final latest = _number(page['latest_seq'])!;
+    if (epoch != _epoch || latest < _cursor) {
+      if (_epoch != null) gap = true;
+      steps.clear();
+      _cursor = 0;
+      _epoch = epoch;
+    }
+    final requests = page['open_requests'];
+    needsInput = requests is List && requests.isNotEmpty;
+    if (page['truncated'] == true) gap = true;
+    for (final event in (page['events'] as List).whereType<Json>()) {
+      final seq = _number(event['seq']);
+      if (seq == null || seq <= _cursor) continue;
+      if (seq > _cursor + 1) gap = true;
+      _cursor = seq;
+      _event(event);
+    }
+    _cursor = max(latest, _cursor);
+  }
+
+  void _event(Json event) {
+    final type = event['type'];
+    final payload = event['payload'];
+    final summary = switch (type) {
+      'message.start' => 'Turn started',
+      'message.delta' => 'Writing a reply',
+      'message.complete' => 'Reply ready',
+      _ => null,
+    };
+    if (summary != null) {
+      if (steps.firstOrNull?.name == summary) return;
+      steps.insert(0, WorkStep(summary, WorkStepState.update));
+    } else if (const {
+          'tool.start',
+          'tool.progress',
+          'tool.complete',
+        }.contains(type) &&
+        payload is Json) {
+      final key = _string(payload['tool_call_id'] ?? payload['tool_id']);
+      final index = key.isEmpty
+          ? -1
+          : steps.indexWhere((step) => step.key == key);
+      final previous = index < 0 ? null : steps[index];
+      final name = _label(payload['name'] ?? payload['tool_name'], 64);
+      if (name.isEmpty && previous == null) return;
+      final target = _target(payload['args']);
+      final state = type != 'tool.complete'
+          ? WorkStepState.started
+          : payload['is_error'] == true
+          ? WorkStepState.failed
+          : WorkStepState.completed;
+      if (index >= 0) steps.removeAt(index);
+      steps.insert(
+        0,
+        WorkStep(
+          name.isEmpty ? previous!.name : name,
+          state,
+          key: key,
+          target: target.isEmpty ? previous?.target ?? '' : target,
+          duration: payload['duration_s'] is num ? payload['duration_s'] : null,
+        ),
+      );
+    }
+    if (steps.length > 32) steps.removeLast();
+  }
+}

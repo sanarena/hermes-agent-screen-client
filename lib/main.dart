@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hermes.dart';
 import 'design.dart';
+import 'activity_view.dart';
 import 'direct.dart';
 import 'rdp.dart';
 import 'phone_share.dart';
@@ -1304,7 +1305,9 @@ class _HomeState extends State<Home> {
                             ] else ...[
                               SizedBox(height: small ? 16 : 24),
                               searchBar(small),
-                              if (lib.servers.length > 1) organization(),
+                              if (lib.servers.length > 1 ||
+                                  lib.servers.any((s) => !s.direct))
+                                organization(),
                               ...libraryResults(columns, small),
                             ],
                           ],
@@ -1658,41 +1661,71 @@ class _HomeState extends State<Home> {
       child: Wrap(
         spacing: 8,
         children: [
-          for (final choice in [true, false])
-            Semantics(
-              selected: combined == choice,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(
-                      width: 2,
-                      color: combined == choice ? iris : Colors.transparent,
+          if (lib.servers.length > 1)
+            for (final choice in [true, false])
+              Semantics(
+                selected: combined == choice,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        width: 2,
+                        color: combined == choice ? iris : Colors.transparent,
+                      ),
+                    ),
+                  ),
+                  child: TextButton.icon(
+                    onPressed: () {
+                      if (combined == choice) return;
+                      setState(() => combined = choice);
+                      lib.prefs.setBool('combineServers', choice);
+                    },
+                    style: TextButton.styleFrom(
+                      foregroundColor: combined == choice ? iris : muted,
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    icon: Icon(
+                      choice ? Icons.layers_outlined : Icons.dns_outlined,
+                      size: 17,
+                    ),
+                    label: Text(
+                      choice ? 'All servers' : 'By server',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
-                child: TextButton.icon(
-                  onPressed: () {
-                    if (combined == choice) return;
-                    setState(() => combined = choice);
-                    lib.prefs.setBool('combineServers', choice);
-                  },
-                  style: TextButton.styleFrom(
-                    foregroundColor: combined == choice ? iris : muted,
-                    minimumSize: const Size(0, 42),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+          if (lib.servers.any((s) => !s.direct))
+            TextButton.icon(
+              onPressed: () async {
+                final servers = {
+                  for (final server in lib.servers)
+                    if (!server.direct) server: source(server),
+                };
+                final result = await Navigator.of(context).push(
+                  MaterialPageRoute<(Server, String)>(
+                    builder: (_) => ActivityView(servers: servers),
                   ),
-                  icon: Icon(
-                    choice ? Icons.layers_outlined : Icons.dns_outlined,
-                    size: 17,
-                  ),
-                  label: Text(
-                    choice ? 'All servers' : 'By server',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
+                );
+                if (mounted &&
+                    result != null &&
+                    !result.$1.removed &&
+                    result.$1.running.contains(result.$2)) {
+                  await open(result.$1, result.$2, watch: true);
+                }
+              },
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 42),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              icon: const Icon(Icons.monitor_heart_outlined, size: 17),
+              label: const Text(
+                'Activity',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
               ),
             ),
         ],
