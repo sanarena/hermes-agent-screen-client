@@ -176,6 +176,54 @@ class Checks(unittest.TestCase):
             self.calls.say(str(i) + 'x'*5000)
         self.assertLessEqual(sum(map(len, self.calls.messages)), 4096)
 
+    def test_retained_history_is_filtered_and_paginated(self):
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            history = observer._History('abc')
+            history._open_at(home)
+            self.calls.history = history
+            self.calls.say('Checking the example.')
+            self.calls.say('<think>skip</think>')
+            for i in range(75):
+                self.calls.begin(str(i), 'terminal', {'command': 'read ' + str(i)})
+                self.calls.end(str(i), 'password=skip')
+            history.close()
+            self.assertFalse(history.disabled)
+            files = list((home / 'screenrobin-history').glob('*.sqlite'))
+            self.assertEqual(len(files), 1)
+            self.assertEqual(files[0].stat().st_mode & 0o077, 0)
+            self.assertNotIn(b'skip', files[0].read_bytes())
+            api = Path(__file__).parent / 'dashboard/plugin_api.py'
+            spec = importlib.util.spec_from_file_location('history_api', api)
+            module = importlib.util.module_from_spec(spec)
+            from unittest.mock import MagicMock
+            with patch.dict(sys.modules, {'fastapi': MagicMock()}):
+                spec.loader.exec_module(module)
+            data = []
+            cursor = 0
+            while True:
+                batch, cursor = module._page(home, 'abc', cursor)
+                self.assertLessEqual(len(batch), 32)
+                data.extend(batch)
+                if cursor is None:
+                    break
+            self.assertEqual(len(data), 76)
+            self.assertEqual(data[-1]['message'], 'Checking the example.')
+            self.assertEqual(data[0]['args'], {'command': 'read 74'})
+            self.assertTrue(all(row['result'] for row in data[:-1]))
+            self.assertEqual(module._page(home, 'other', 0), ([], None))
+
+    def test_history_failure_does_not_change_live_events(self):
+        history = observer._History('test')
+        self.calls.history = history
+        with patch.object(history, '_open', side_effect=OSError):
+            self.calls.begin('1','Read',{'path':'sample'})
+            self.calls.end('1','sample')
+        self.assertTrue(history.disabled)
+        self.assertEqual(len(self.agent.events), 2)
+
     def test_cost(self):
         data = [event('text', part={'type': 'text', 'text': 'sample'}) for _ in range(5000)]
         def read(*, on_event):

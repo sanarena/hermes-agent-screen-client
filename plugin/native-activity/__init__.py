@@ -1,7 +1,7 @@
 """Opt-in adapter for the native JSONL callback in Smart Picker.
 
-Only managed workers have an isolated gateway channel. No subprocess, file
-logging, independent listener, credentials, or remote endpoint is needed.
+Only managed workers have an isolated gateway channel. Optional history
+contains filtered viewer records only. No raw frames or separate listener.
 """
 import functools
 import inspect
@@ -122,8 +122,63 @@ def _fields(name, args):
     return name, entries, protect_result
 
 
+class _History:
+    """One local file per session, used only by the observer thread."""
+    def __init__(self, session):
+        self.session = session
+        self.db = None
+        self.disabled = False
+
+    def _open(self):
+        from pathlib import Path
+        from hermes_constants import get_hermes_home
+        if not Path(__file__).resolve().with_name('retain-history').is_file():
+            self.disabled = True
+            return
+        self._open_at(get_hermes_home())
+
+    def _open_at(self, home):
+        import hashlib
+        from pathlib import Path
+        import sqlite3
+        import os
+        directory = Path(home) / 'screenrobin-history'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_mode & 0o077:
+            self.disabled = True
+            return
+        path = directory / (hashlib.sha256(self.session.encode()).hexdigest() + '.sqlite')
+        if path.is_symlink():
+            self.disabled = True
+            return
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600))
+        self.db = sqlite3.connect(path, timeout=.1, isolation_level=None)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=NORMAL')
+        self.db.execute('CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+                        'call_id TEXT UNIQUE, body TEXT NOT NULL)')
+
+    def save(self, call_id, record):
+        if self.disabled:
+            return
+        try:
+            if self.db is None:
+                self._open()
+            if self.db is not None:
+                self.db.execute('INSERT OR REPLACE INTO activity(call_id,body) VALUES (?,?)',
+                                (call_id, json.dumps(record, ensure_ascii=False)))
+        except Exception:
+            # A full disk or unavailable store must never break live delivery.
+            self.disabled = True
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+
+
 class _Calls:
-    def __init__(self, start, complete):
+    def __init__(self, start, complete, history=None):
+        self.history = history
         self.start, self.complete = start, complete
         self.prefix = uuid.uuid4().hex[:16]
         self.pending = {}
@@ -146,6 +201,8 @@ class _Calls:
             text = text[:4095] + '…'
         if self.messages and text == self.messages[-1]:
             return
+        if self.history:
+            self.history.save(None, {'message': text})
         self.messages.append(text)
         while len(self.messages) > 6 or sum(map(len, self.messages)) > 4096:
             self.messages.pop(0)
@@ -173,6 +230,16 @@ class _Calls:
         identity = (f'native-{self.prefix}-{self.counter}', 'native.' + name, fields)
         self.pending[key] = (identity, masked)
         self.start(*identity)
+        self.record(identity)
+
+    def record(self, identity, result=None, failed=False):
+        if self.history:
+            call_id, name, args = identity
+            self.history.save(call_id, {
+                'tool_id': call_id, 'name': name,
+                'args': {k: v for k,v in args.items() if k != '_screenrobin_messages'},
+                'result': result, 'is_error': bool(failed),
+            })
 
     def end(self, key, output, failed=False, code=None):
         call = self.pending.pop(key, None)
@@ -187,6 +254,7 @@ class _Calls:
         if type(code) is int:
             result['exit_code'] = code
         self.complete(*identity, json.dumps(result, ensure_ascii=False))
+        self.record(identity, result, failed)
 
     def observe(self, line):
         event = json.loads(line)
@@ -286,6 +354,13 @@ class _Observer:
                 pass
 
     def _consume(self):
+        try:
+            self._drain()
+        finally:
+            if self.calls.history:
+                self.calls.history.close()
+
+    def _drain(self):
         while True:
             try:
                 line = self.lines.get(timeout=0.25)
@@ -320,7 +395,7 @@ def _wrap(original):
             with _LOCK:
                 session = _OWNERS.get(agent) if agent is not None else None
             if session and callable(callback) and session == agent.session_id:
-                observer = _Observer(_Calls(agent.tool_start_callback, agent.tool_complete_callback))
+                observer = _Observer(_Calls(agent.tool_start_callback, agent.tool_complete_callback, _History(session)))
 
                 def relay(line):
                     result = callback(line)

@@ -1,0 +1,9 @@
+{
+  "name": "native-activity",
+  "label": "ScreenRobin Activity",
+  "version": "1.2.0",
+  "description": "Read retained activity for a managed worker",
+  "icon": "Activity",
+  "tab": {"hidden": true},
+  "api": "plugin_api.py"
+}

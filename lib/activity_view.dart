@@ -1192,6 +1192,65 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   int boardRevision = 0, pinnedBoardRevision = 0;
   bool fetching = false, failed = false, finalReadPending = false;
 
+  // Archive pages load independently of the live socket and saved messages.
+  // Never send this request from a sidebar preview.
+  NativeHistory archive = const NativeHistory([], [], null);
+  NativeHistory? pinnedArchive;
+  bool readingArchive = false, archiveFailed = false, archiveAbsent = false;
+  bool readingOlder = false, replaying = false;
+  int archiveRevision = 0, pinnedArchiveRevision = 0;
+
+  Future<void> readArchive() async {
+    if (!mounted || !visible || readingArchive || archiveAbsent) return;
+    if (widget.item.kind != 'managed' && !widget.archived && !feed.gap) return;
+    setState(() {
+      readingArchive = true;
+      archiveFailed = false;
+    });
+    final calls = <String, WorkStep>{};
+    final messages = <String>[];
+    int? before;
+    try {
+      do {
+        final page = await NativeHistory.page(
+          widget.server.api,
+          widget.item,
+          before,
+        );
+        if (!mounted || !visible) return;
+        for (final tool in page.tools) {
+          calls.putIfAbsent(tool.key, () => tool);
+        }
+        messages.addAll(page.messages);
+        before = page.before;
+        if (before == null ||
+            archive.tools.length < calls.length ||
+            archive.messages.length < messages.length) {
+          setState(() {
+            archive = NativeHistory(
+              calls.values.toList(),
+              messages.reversed.toList(),
+              before,
+            );
+            archiveRevision++;
+          });
+        }
+        if (before != null) await Future<void>.delayed(Duration.zero);
+      } while (before != null && mounted && visible);
+    } catch (error) {
+      if (!mounted) return;
+      if (error is Problem && const [401, 403, 404, 405].contains(error.code)) {
+        archiveAbsent = true;
+        archive = const NativeHistory([], [], null);
+        pinnedArchive = null;
+      } else {
+        archiveFailed = true;
+      }
+    } finally {
+      if (mounted) setState(() => readingArchive = false);
+    }
+  }
+
   int reads = 0;
   bool expanded = false;
 
@@ -1204,6 +1263,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     scroll.addListener(position);
     WidgetsBinding.instance.addObserver(this);
     unawaited(history());
+    unawaited(readArchive());
     if (!widget.archived) {
       unawaited(poll());
     } else {
@@ -1218,7 +1278,10 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     visible = show;
     timer?.cancel();
     if (show && widget.live) unawaited(poll());
-    if (show && finalReadPending) unawaited(history());
+    if (show && (finalReadPending || details?.head == null)) {
+      unawaited(history());
+    }
+    if (show && (archive.before != null || feed.gap)) unawaited(readArchive());
   }
 
   Future<void> history() async {
@@ -1226,7 +1289,23 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     finalReadPending = false;
     fetching = true;
     try {
-      final rows = await WorkDetails.load(widget.server.api, widget.item);
+      final rows = await WorkDetails.load(
+        widget.server.api,
+        widget.item,
+        previous: details,
+        active: () => mounted && visible,
+        onPage: (partial) {
+          if (!mounted) return;
+          setState(() {
+            readingOlder = true;
+            if (details == null || details!.head == null) details = partial;
+          });
+        },
+      );
+      if (!visible) {
+        finalReadPending = true;
+        return;
+      }
       if (mounted) {
         setState(() {
           if (details?.board?.id != rows.board?.id ||
@@ -1274,6 +1353,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       if (mounted) setState(() => failed = true);
     } finally {
       fetching = false;
+      if (mounted && readingOlder) setState(() => readingOlder = false);
       if (mounted && finalReadPending) unawaited(history());
     }
   }
@@ -1289,10 +1369,28 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       if (!mounted) return;
       final previous = feed.steps.firstOrNull;
       final revision = feed.chatRevision;
-      await feed.read(item, (args) async {
-        if (!mounted || !visible) throw StateError('Closed');
-        return rpc.call('session.events.since', item.profile, args);
-      });
+      await feed.read(
+        item,
+        (args) async {
+          if (!mounted || !visible) throw StateError('Closed');
+          return rpc.call('session.events.since', item.profile, args);
+        },
+        onRecent: () {
+          if (mounted) {
+            setState(() {
+              loading = false;
+              replaying = true;
+            });
+          }
+        },
+      );
+      if (mounted &&
+          !previousGap &&
+          feed.gap &&
+          !readingArchive &&
+          archive.tools.isEmpty) {
+        unawaited(readArchive());
+      }
       if (mounted &&
           widget.live &&
           (++reads % 24 == 0 ||
@@ -1315,6 +1413,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       unavailable = true;
     } finally {
       polling = false;
+      if (mounted && replaying) setState(() => replaying = false);
     }
     if (!mounted) return;
     if (changed) {
@@ -1333,11 +1432,13 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       pinnedDetails = null;
       pinnedMessages = null;
       pinnedPosts = null;
+      pinnedArchive = null;
     }
     if (oldWidget.live != widget.live) {
       timer?.cancel();
       unawaited(poll());
       if (!widget.live) {
+        unawaited(readArchive());
         finalReadPending = true;
         unawaited(history());
       }
@@ -1353,7 +1454,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   }
 
   // Freeze just the displayed snapshot while reading older entries. Continue
-  // polling into the bounded feed so returning to the top is instantaneous.
+  // polling into the live feed so returning to the top is instantaneous.
   final scroll = ScrollController(keepScrollOffset: false);
   List<WorkStep>? pinned;
   WorkDetails? pinnedDetails;
@@ -1361,10 +1462,13 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   int pinnedRevision = 0;
   bool get newer =>
       pinned != null &&
-      (boardRevision != pinnedBoardRevision ||
+      (archiveRevision != pinnedArchiveRevision ||
+          boardRevision != pinnedBoardRevision ||
           feed.chatRevision != pinnedRevision ||
           feed.steps.firstOrNull != pinned!.firstOrNull ||
           details?.reply != pinnedDetails?.reply ||
+          details?.tools.length != pinnedDetails?.tools.length ||
+          details?.earlier.length != pinnedDetails?.earlier.length ||
           details?.tools.firstOrNull?.key !=
               pinnedDetails?.tools.firstOrNull?.key);
 
@@ -1376,6 +1480,8 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       pinnedMessages = feed.messages(details);
       pinnedRevision = feed.chatRevision;
       pinnedPosts = posts;
+      pinnedArchive = archive;
+      pinnedArchiveRevision = archiveRevision;
       pinnedBoardRevision = boardRevision;
     } else if (scroll.offset <= 0 && pinned != null) {
       setState(() {
@@ -1383,6 +1489,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
         pinnedDetails = null;
         pinnedMessages = null;
         pinnedPosts = null;
+        pinnedArchive = null;
       });
     }
   }
@@ -1391,9 +1498,10 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final events = pinned ?? feed.steps;
     final info = pinned == null ? details : pinnedDetails;
-    final saved = info?.tools ?? const <WorkStep>[];
+    final retained = pinnedArchive ?? archive;
+    final saved = [...retained.tools, ...?info?.tools];
     final indexed = {
-      for (final s in saved)
+      for (final s in saved.reversed)
         if (s.key.isNotEmpty) s.key: s,
     };
     final keys = {
@@ -1404,14 +1512,19 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       for (final e in events)
         if (e.state != WorkStepState.update) e.withHistory(indexed[e.key]),
     ];
+    // A provider can reuse a call id on a later turn. Only the newest
+    // occurrence belongs to the live row. Preserve earlier occurrences.
     final recorded = [
       for (final s in saved)
-        if (s.key.isEmpty ||
-            (identical(indexed[s.key], s) && !keys.contains(s.key)))
-          s,
+        if (!keys.contains(s.key) || !identical(indexed[s.key], s)) s,
     ];
     final tools = [...liveSteps, ...recorded];
-    Key keyFor(WorkStep step) => step.key.isNotEmpty
+    Key keyFor(WorkStep step) =>
+        step.sequence == null &&
+            step.key.isNotEmpty &&
+            !identical(indexed[step.key], step)
+        ? ObjectKey(step)
+        : step.key.isNotEmpty
         ? ValueKey(step.key)
         : step.sequence != null
         ? ValueKey(step.sequence)
@@ -1476,12 +1589,21 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       );
     }
     final noTools = tools.isEmpty;
-    final messages = pinnedMessages ?? feed.messages(info);
+    final chat = pinnedMessages ?? feed.messages(info);
+    final existing = chat.toSet();
+    final messages = [
+      for (final text in retained.messages)
+        if (!existing.contains(text)) text,
+      ...chat,
+    ];
     final showCommands = expanded && !noTools;
     final board = pinnedPosts ?? posts;
     final boardTexts = board.map((entry) => entry.text).toSet();
     final boardUpdates = board
-        .where((entry) => !messages.contains(entry.text))
+        .where(
+          (entry) =>
+              entry.kind == BoardKind.comment || !messages.contains(entry.text),
+        )
         .toList();
     final notes = <String, String>{};
     for (final step in tools.reversed) {
@@ -1577,13 +1699,37 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
               : 'No saved messages',
           style: caption,
         ),
-      if (feed.gap && (showCommands || board.isEmpty))
-        const Text('Some earlier events are unavailable.', style: caption),
+      if (info != null && info.earlier.isNotEmpty) ...[
+        const Divider(),
+        const Text('Earlier conversation · newest first', style: caption),
+        for (final (user, text) in info.earlier)
+          message(user ? 'Request' : 'Reply', text),
+      ],
+      if (archiveFailed)
+        TextButton.icon(
+          onPressed: readArchive,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Retry earlier activity'),
+        )
+      else if (feed.gap &&
+          showCommands &&
+          !replaying &&
+          !readingArchive &&
+          !readingOlder)
+        const Text(
+          'Showing retained commands. Hermes may have expired older live events.',
+          style: caption,
+        ),
     ];
     final toolCount = showCommands ? tools.length : 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (readingOlder || readingArchive || replaying)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: inset, vertical: 4),
+            child: const Text('Loading earlier activity…', style: caption),
+          ),
         if (!noTools)
           _CommandSummary(
             steps: tools,

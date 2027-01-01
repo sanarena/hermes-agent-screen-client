@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -84,9 +86,14 @@ class _Api extends Hermes {
   final pages = <Json>[];
   int checks = 0, details = 0, boardReads = 0;
   Json? board;
+  Future<Json> Function(String)? archive;
   Problem? error;
   @override
   Future<Json> request(String path, {Json? body, bool post = false}) async {
+    if (path.startsWith('/api/plugins/native-activity/history?')) {
+      if (archive == null) throw const Problem('Missing', 404);
+      return archive!(path);
+    }
     expectSync(post, isFalse);
     expectSync(body, isNull);
     if (path == '/api/hermes/update/active-work') {
@@ -191,6 +198,216 @@ Widget page(Server s) => MaterialApp(
 
 Finder get commands => find.byKey(const ValueKey('activity-commands'));
 void main() {
+  test(
+    'recover a full Hermes ring and continue from its high water mark',
+    () async {
+      final feed = WorkFeed();
+      final work = WorkItem(worker);
+      final calls = <int>[];
+      await feed.read(work, (args) async {
+        final seen = args['last_seen'] as int;
+        calls.add(seen);
+        expect(calls.length, lessThan(10));
+        return {
+          'epoch': 'r',
+          'latest_seq': 1200,
+          'truncated': seen < 688,
+          'events': [
+            if (seen >= 688)
+              for (var i = seen + 1; i <= 1200; i++)
+                {
+                  'type': 'tool.complete',
+                  'seq': i,
+                  'payload': {'name': 'check', 'tool_id': 'test-$i'},
+                },
+          ],
+        };
+      });
+      expect(feed.steps.length, 512);
+      expect(calls, [0, 1136, 0, 688, 687]);
+      await feed.read(work, (args) async {
+        expect(args['last_seen'], 1200);
+        return {
+          'epoch': 'r',
+          'latest_seq': 1201,
+          'events': [
+            {
+              'type': 'tool.complete',
+              'seq': 1201,
+              'payload': {'name': 'check', 'tool_id': 'new'},
+            },
+          ],
+        };
+      });
+      expect(feed.steps.length, 513);
+    },
+  );
+
+  test(
+    'retain all board comments even when different authors use the same words',
+    () async {
+      final api = _Api();
+      addTearDown(api.close);
+      api.board = {
+        'task': {'id': 't_example'},
+        'comments': [
+          for (int i = 1; i <= 65; i++)
+            {'author': 'Team $i', 'body': 'Reviewed', 'created_at': i},
+        ],
+      };
+      final posts = await const BoardLink(
+        't_example',
+        'mobile',
+      ).load(api, WorkItem(worker));
+      expect(posts.length, 65);
+      expect(posts.first.author, 'Team 65');
+      expect(posts.last.author, 'Team 1');
+    },
+  );
+
+  test(
+    'a negotiated tail paints before full replay, without a false gap',
+    () async {
+      final feed = WorkFeed();
+      final sizes = <int>[];
+      final seen = <int>[];
+      await feed.read(WorkItem(worker), (args) async {
+        final last = args['last_seen'] as int;
+        seen.add(last);
+        final cold = args['replay_epoch'] == null;
+        return {
+          'epoch': 'r',
+          'latest_seq': 134,
+          'truncated': cold,
+          'events': [
+            if (!cold)
+              for (var i = last + 1; i <= 134; i++)
+                {
+                  'type': 'tool.complete',
+                  'seq': i,
+                  'payload': {'tool_id': 'id-$i', 'name': 'read_file'},
+                },
+          ],
+        };
+      }, onRecent: () => sizes.add(feed.steps.length));
+      expect(sizes, [64]);
+      expect(seen, [0, 70, 0]);
+      expect(feed.steps.length, 134);
+      expect(feed.gap, false);
+    },
+  );
+
+  test('transcript streams beyond three pages, pairs cross-page tools and stops on a bad cursor', () async {
+    final api = _Api();
+    addTearDown(api.close);
+    final sizes = <int>[];
+    for (int i = 0; i < 6; i++) {
+      api.pages.add({
+        'messages': [
+          if (i == 5) {'role': 'user', 'content': 'Run checks'},
+          if (i == 1)
+            {
+              'role': 'assistant',
+              'tool_calls': [
+                {
+                  'id': 'cross',
+                  'function': {'name': 'check'},
+                },
+              ],
+            },
+          if (i == 0)
+            {'role': 'tool', 'tool_call_id': 'cross', 'content': 'confirmed'},
+          for (var j = 0; j < 12; j++)
+            {
+              'role': 'assistant',
+              'tool_calls': [
+                {
+                  'id': '$i-$j',
+                  'function': {'name': 'check'},
+                },
+              ],
+            },
+        ],
+        'pagination': {'has_more': i < 5, 'next_cursor': 'next $i'},
+      });
+    }
+    final data = await WorkDetails.load(
+      api,
+      WorkItem(worker),
+      onPage: (page) => sizes.add(page.tools.length),
+    );
+    expect(sizes, [12, 25, 37, 49, 61]);
+    expect(data.tools.length, 73);
+    expect(data.request, 'Run checks');
+    expect(
+      data.tools.singleWhere((s) => s.key == 'cross').output?.text,
+      'confirmed',
+    );
+    for (int i = 0; i < 2; i++) {
+      api.pages.add({
+        'messages': [],
+        'pagination': {'has_more': true, 'next_cursor': 'again'},
+      });
+    }
+    await expectLater(
+      WorkDetails.load(api, WorkItem(worker)),
+      throwsFormatException,
+    );
+  });
+
+  testWidgets(
+    'a slow archive follows its cursor and merges a live command by id',
+    (t) async {
+      final api = _Api();
+      final hold = Completer<Json>();
+      api.archive = (path) async {
+        if (path.endsWith('&before=12')) return hold.future;
+        return {
+          'profile': 'team A',
+          'session_id': 'test',
+          'before': 12,
+          'records': [
+            {
+              'tool_id': 'native-1',
+              'name': 'native.Read',
+              'args': {'path': 'sample.dart'},
+            },
+            {'message': 'I am checking the changelog.'},
+          ],
+        };
+      };
+      api.rpc.extraEvents.add({
+        'seq': 2,
+        'type': 'tool.complete',
+        'payload': {
+          'name': 'native.Read',
+          'tool_id': 'native-1',
+          'result': 'done',
+        },
+      });
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      expect(find.text('3 commands'), findsOneWidget);
+      expect(find.text('I am checking the changelog.'), findsOneWidget);
+      expect(find.text('Loading earlier activity…'), findsOneWidget);
+      hold.complete({
+        'profile': 'team A',
+        'session_id': 'test',
+        'before': null,
+        'records': [
+          for (int i = 2; i <= 20; i++)
+            {'tool_id': 'native-$i', 'name': 'native.Read'},
+          {'message': 'Starting checks.'},
+        ],
+      });
+      await t.pumpAndSettle();
+      expect(find.text('22 commands'), findsOneWidget);
+      expect(find.text('Starting checks.'), findsOneWidget);
+      expect(find.text('Loading earlier activity…'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   const handoff =
       'handoff\n# Kanban task t_example: Compile\nWorkspace: scratch @ /kanban/boards/mobile/workspaces/t_example\n## Body\nRun the phone checks.\n## Comment thread\nprivate-raw';
   test(
@@ -388,7 +605,7 @@ void main() {
       await t.pumpWidget(page(_server(api)));
       await t.pumpAndSettle();
       expect(find.text('Checking the layout.'), findsOneWidget);
-      expect(find.text('Some earlier events are unavailable.'), findsOneWidget);
+      expect(find.text('Some earlier events are unavailable.'), findsNothing);
       expect(find.textContaining('skip'), findsNothing);
       expect(find.text('Tool activity'), findsNothing);
       await t.tap(commands);
@@ -992,6 +1209,7 @@ void main() {
         'Kanban task Q-1: Check build\n\nRun the test suite.',
       );
       expect(data.reply, 'Testing now');
+      expect(data.earlier, [(true, 'old request'), (false, 'old reply')]);
       expect(api.pages, isEmpty);
     },
   );
@@ -1084,10 +1302,10 @@ void main() {
     expect(feed.needsInput, false);
   });
 
-  test('large event streams stay bounded and expose replay gaps', () async {
+  test('a true overrun finds the earliest retained cursor', () async {
     final feed = WorkFeed();
     await feed.read(WorkItem(worker), (args) async {
-      if (args['last_seen'] == 0) {
+      if ((args['last_seen'] as int) < 11) {
         return {
           'epoch': 'r',
           'latest_seq': 100,
@@ -1095,12 +1313,12 @@ void main() {
           'events': [],
         };
       }
-      expect(args['last_seen'], 36);
+      final last = args['last_seen'] as int;
       return {
         'epoch': 'r',
         'latest_seq': 100,
         'events': [
-          for (int i = 37; i <= 100; i++)
+          for (int i = last + 1; i <= 100; i++)
             {
               'seq': i,
               'type': 'tool.complete',
@@ -1112,7 +1330,7 @@ void main() {
         ],
       };
     });
-    expect(feed.steps.length, 32);
+    expect(feed.steps.length, 89);
     expect(feed.steps.first.target, 'file100');
     expect(feed.gap, true);
   });

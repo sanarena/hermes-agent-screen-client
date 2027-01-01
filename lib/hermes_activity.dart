@@ -496,7 +496,7 @@ class BoardLink {
       entries.add(
         BoardEntry(
           kind,
-          text.length > 16384 ? '${text.substring(0, 16384)}…' : text,
+          text,
           _label(author, 48),
           SessionReport._timestamp(stamp),
           previous || runId != null && run != null && runId != run,
@@ -583,8 +583,11 @@ class BoardLink {
     });
     final seen = <String>{};
     return entries
-        .where((e) => seen.add(e.text.replaceAll(RegExp(r'\s+'), ' ')))
-        .take(40)
+        .where(
+          (e) =>
+              e.kind == BoardKind.comment ||
+              seen.add(e.text.replaceAll(RegExp(r'\s+'), ' ')),
+        )
         .toList();
   }
 }
@@ -597,7 +600,16 @@ class WorkDetails {
   String get reply => replies.lastOrNull ?? '';
   final List<WorkStep> tools;
   final BoardLink? board;
-  const WorkDetails(this.request, this.replies, this.tools, [this.board]);
+  final List<(bool, String)> earlier;
+  final String? head;
+  const WorkDetails(
+    this.request,
+    this.replies,
+    this.tools, [
+    this.board,
+    this.earlier = const [],
+    this.head,
+  ]);
 
   static String _visibleText(Json message) {
     final content = message['display_content'] ?? message['content'];
@@ -629,68 +641,87 @@ class WorkDetails {
     return '${header.group(0)!.substring(2)}\n\n${rest.substring(0, next?.start).trim()}';
   }
 
-  static Future<WorkDetails> load(Hermes api, WorkItem item) async {
-    final messages = <Json>[];
-    String? cursor;
-    for (var page = 0; page < 3; page++) {
+  // The endpoint returns each page in chronological order, newest page
+  // first. Consume it backwards so a result can precede its call by a page.
+  static Future<WorkDetails> load(
+    Hermes api,
+    WorkItem item, {
+    void Function(WorkDetails)? onPage,
+    bool Function()? active,
+    WorkDetails? previous,
+  }) async {
+    final results = <String, Json>{};
+    final seen = <int>{};
+    final cursors = <String>{};
+    final replies = <String>[],
+        older = <(bool, String)>[],
+        steps = <WorkStep>[];
+    final earlierReplies = <String>[];
+    String? cursor, raw, head;
+    while (true) {
       final data = await api.request(
-        '${item.path('/messages')}&order=latest&limit=16&inline_images=false&tool_preview_chars=4096'
+        '${item.path('/messages')}&order=latest&limit=${cursor == null ? 16 : 64}&inline_images=false&include_compacted=true&tool_preview_chars=4096'
         '${cursor == null ? "" : "&before_cursor=${Uri.encodeQueryComponent(cursor)}"}',
       );
       if (data['session_id'] != item.session ||
           data['profile'] != item.profile) {
         throw const FormatException('Different session');
       }
-      final rows = (data['messages'] as List)
-          .whereType<Json>()
-          .where(
-            (m) =>
-                !const {
-                  'hidden',
-                  'thinking',
-                  'reasoning',
-                }.contains(m['display_kind']) &&
-                m['hidden'] != true &&
-                m['is_compaction_summary'] != true &&
-                m['display_kind'] != 'compaction',
-          )
-          .toList();
-      messages.insertAll(0, rows);
-      if (rows.any((m) => m['role'] == 'user')) break;
-      final pagination = data['pagination'];
-      if (pagination is! Json ||
-          pagination['has_more'] != true ||
-          pagination['next_cursor'] is! String) {
-        break;
+      if (cursor == null) {
+        head = digest(jsonEncode(data));
+        if (previous != null && previous.head == head) return previous;
       }
-      cursor = pagination['next_cursor'];
-    }
-    final start = messages.lastIndexWhere((m) => m['role'] == 'user');
-    final raw = start < 0 ? '' : _visibleText(messages[start]);
-    final request = ToolText._safe(_assignment(raw));
-    final replies = <String>[];
-    final steps = <WorkStep>[];
-    final turn = messages.skip(start + 1);
-    final results = {
-      for (final row in turn)
-        if (row['role'] == 'tool' && _string(row['tool_call_id']).isNotEmpty)
-          _string(row['tool_call_id']): row,
-    };
-    for (final msg in turn) {
-      if (msg['role'] != 'assistant') continue;
-      final text = _replyText(_visibleText(msg));
-      if (text.isNotEmpty && text != replies.lastOrNull) {
-        replies.add(text);
-      }
-      final calls = msg['tool_calls'];
-      if (calls is! List) continue;
-      for (final call in calls.whereType<Json>()) {
-        final fn = call['function'];
-        if (fn is! Json) continue;
-        final name = _label(fn['name'], 64);
-        if (name.isNotEmpty && !name.startsWith('_thinking')) {
+      for (final msg in (data['messages'] as List).reversed.whereType<Json>()) {
+        final rowId = _number(msg['id']);
+        if ((rowId != null && !seen.add(rowId)) ||
+            const {
+              'hidden',
+              'thinking',
+              'reasoning',
+              'compaction',
+            }.contains(msg['display_kind']) ||
+            msg['hidden'] == true ||
+            msg['is_compaction_summary'] == true) {
+          continue;
+        }
+        final role = msg['role'];
+        if (role == 'user') {
+          final value = _visibleText(msg);
+          if (raw == null) {
+            raw = value;
+          } else {
+            if (value.isNotEmpty) {
+              older.add((true, ToolText._safe(_assignment(value))));
+            }
+            older.addAll(earlierReplies.reversed.map((s) => (false, s)));
+            earlierReplies.clear();
+          }
+          results.clear();
+          continue;
+        }
+        if (role == 'tool') {
+          final key = _string(msg['tool_call_id']);
+          if (key.isNotEmpty) results[key] = msg;
+          continue;
+        }
+        if (role != 'assistant') continue;
+        final text = _replyText(_visibleText(msg));
+        if (text.isNotEmpty) {
+          if (raw == null) {
+            replies.add(text);
+          } else {
+            earlierReplies.add(text);
+          }
+        }
+        final calls = msg['tool_calls'];
+        if (calls is! List) continue;
+        for (final call in calls.reversed.whereType<Json>()) {
+          final fn = call['function'];
+          if (fn is! Json) continue;
+          final name = _label(fn['name'], 64);
+          if (name.isEmpty || name.startsWith('_thinking')) continue;
           final id = _string(call['id']);
-          final result = results[id];
+          final result = results.remove(id);
           steps.add(
             WorkStep(
               name,
@@ -708,13 +739,78 @@ class WorkDetails {
           );
         }
       }
+      final pagination = data['pagination'];
+      final more = pagination is Json && pagination['has_more'] == true;
+      final snapshot = WorkDetails(
+        ToolText._safe(_assignment(raw ?? '')),
+        replies.reversed.toList(),
+        List.of(steps),
+        BoardLink.fromRequest(raw ?? ''),
+        [...older, for (final reply in earlierReplies.reversed) (false, reply)],
+        more ? null : head,
+      );
+      if (!more || active?.call() == false) return snapshot;
+      onPage?.call(snapshot);
+      cursor = _string(pagination['next_cursor']);
+      if (cursor.isEmpty || !cursors.add(cursor)) {
+        throw const FormatException('Invalid history cursor');
+      }
+      await Future<void>.delayed(Duration.zero);
+      if (active?.call() == false) return snapshot;
     }
-    return WorkDetails(
-      request,
-      replies,
-      steps.reversed.take(32).toList(),
-      BoardLink.fromRequest(raw),
+  }
+}
+
+// Optional native records have no position in the Hermes transcript. The
+// server returns newest first. Tool ids join them to live gateway events.
+class NativeHistory {
+  final List<WorkStep> tools;
+  final List<String> messages;
+  final int? before;
+  const NativeHistory(this.tools, this.messages, this.before);
+  static Future<NativeHistory> page(
+    Hermes api,
+    WorkItem item, [
+    int? before,
+  ]) async {
+    final data = await api.request(
+      '/api/plugins/native-activity/history?owner=${Uri.encodeQueryComponent(item.profile)}'
+      '&session_id=${Uri.encodeQueryComponent(item.session)}${before == null ? "" : "&before=$before"}',
     );
+    if (data['session_id'] != item.session || data['profile'] != item.profile) {
+      throw const FormatException('Different history');
+    }
+    final cursor = _number(data['before']);
+    if (cursor != null && (cursor <= 0 || before != null && cursor >= before)) {
+      throw const FormatException('Invalid archive cursor');
+    }
+    final steps = <WorkStep>[], messages = <String>[];
+    for (final row in (data['records'] as List).whereType<Json>()) {
+      final text = _replyText(_string(row['message']));
+      if (text.isNotEmpty) {
+        messages.add(text);
+        continue;
+      }
+      final id = _string(row['tool_id']), name = _label(row['name'], 64);
+      if (!id.startsWith('native-') || !name.startsWith('native.')) continue;
+      final args = row['args'];
+      steps.add(
+        WorkStep(
+          name,
+          row['is_error'] == true
+              ? WorkStepState.failed
+              : row['result'] == null
+              ? WorkStepState.recorded
+              : WorkStepState.completed,
+          key: id,
+          input: ToolText.parse(args),
+          output: ToolText.parse(row['result']),
+          note: _taskNote(name, args),
+          target: _target(args),
+        ),
+      );
+    }
+    return NativeHistory(steps, messages, cursor);
   }
 }
 
@@ -745,7 +841,6 @@ class _ReplyStream {
         continue;
       }
       _native.add(text);
-      if (_native.length > 32) _native.removeAt(0);
       revision++;
     }
   }
@@ -805,7 +900,6 @@ class _ReplyStream {
       value = value.substring(0, min(value.length, 65536));
       if (value != old) {
         _segments[segment] = value;
-        if (_segments.length > 32) _segments.remove(_segments.keys.first);
         revision++;
       }
     }
@@ -871,22 +965,92 @@ class WorkFeed {
   bool gap = false, needsInput = false;
   final steps = <WorkStep>[];
 
-  Future<void> read(WorkItem item, ReadEvents request) async {
+  Future<void> read(
+    WorkItem item,
+    ReadEvents request, {
+    void Function()? onRecent,
+  }) async {
     Future<Json> fetch(int last, String? epoch) => request({
       'session_id': item.session,
       'last_seen': last,
       'replay_epoch': ?epoch,
     });
-    var page = await fetch(_cursor, _epoch);
-    // A first request may only negotiate the epoch. A ring overrun
-    // requires a replay starting within the retained sequence range.
-    for (final window in (summaryOnly ? [8, 2] : [64, 16, 2])) {
-      if (page['truncated'] != true) break;
-      final latest = _number(page['latest_seq'])!;
-      final start = max(0, latest - window);
-      if (start > 0) gap = true;
-      page = await fetch(start, _string(page['epoch']));
+    final since = _cursor, priorEpoch = _epoch;
+    var page = await fetch(since, priorEpoch);
+    // A cold reader must negotiate the epoch even for an intact ring.
+    // Paint a small tail before retrieving the rest of the replay.
+    final negotiated = page['truncated'] == true;
+    final initial = _number(page['latest_seq'])!;
+    final epoch = _string(page['epoch']);
+    final floor = priorEpoch == epoch && since <= initial ? since : 0;
+    var start = floor;
+    if (negotiated) {
+      for (final size in (summaryOnly ? [8, 2] : [64, 16, 2, 1])) {
+        start = max(floor, initial - size);
+        page = await fetch(start, epoch);
+        if (page['truncated'] != true) break;
+        if (start == initial) break;
+      }
     }
+    if (page['truncated'] == true) {
+      gap = true;
+      return;
+    }
+
+    if (!summaryOnly &&
+        negotiated &&
+        start > floor &&
+        _string(page['epoch']) == epoch) {
+      if (onRecent != null && priorEpoch == null) {
+        _apply(page);
+        onRecent();
+      }
+      // Hermes responds with no events if the cursor is one event too
+      // old. Search for the first accepted cursor, keeping each successful
+      // response. A concurrent eviction must not discard the first page.
+      int rejected = floor - 1;
+      var probe = floor;
+      while (start > rejected + 1) {
+        Json candidate;
+        try {
+          candidate = await fetch(probe, epoch);
+        } catch (_) {
+          // Keep the already painted tail. Re-negotiate before advancing
+          // past the failed backfill on the next poll.
+          if (priorEpoch == null) {
+            _epoch = null;
+            _cursor = 0;
+          }
+          rethrow;
+        }
+        if (_string(candidate['epoch']) != epoch) break;
+        if (candidate['truncated'] == true) {
+          rejected = probe;
+        } else {
+          start = probe;
+          page = candidate;
+        }
+        // Try the usual ring capacity before bisecting a byte-limited
+        // ring. Verify the boundary rather than assuming a fixed size.
+        if (probe == floor && rejected == floor && initial - 512 > floor) {
+          probe = initial - 512;
+        } else if (start == initial - 512 && rejected == floor) {
+          probe = start - 1;
+        } else {
+          probe = (rejected + start) ~/ 2;
+        }
+      }
+      if (priorEpoch == null && onRecent != null) {
+        _cursor = 0;
+        steps.clear();
+        _chat.reset();
+        gap = false;
+      }
+    }
+    _apply(page);
+  }
+
+  void _apply(Json page) {
     final epoch = _string(page['epoch']);
     final latest = _number(page['latest_seq'])!;
     if (epoch != _epoch || latest < _cursor) {
@@ -985,6 +1149,6 @@ class WorkFeed {
         ),
       );
     }
-    if (steps.length > (summaryOnly ? 4 : 32)) steps.removeLast();
+    if (summaryOnly && steps.length > 4) steps.removeLast();
   }
 }
