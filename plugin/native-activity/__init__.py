@@ -62,6 +62,19 @@ _FIELDS = frozenset('command cmd script path file_path filepath filename cwd wor
                     'glob offset limit start_line end_line old_string new_string oldString newString '
                     'old_text new_text content text patch diff patchText action query url description '
                     'replace_all timeout changes operation args'.split())
+_NOTES = {
+    'kanban_comment': ('body',), 'kanban_complete': ('summary', 'result'),
+    'kanban_request_review': ('summary',), 'kanban_heartbeat': ('note',),
+    'kanban_block': ('reason',), 'kanban_request_changes': ('reason',),
+}
+
+
+def _visible(record):
+    return (isinstance(record, dict) and not any(record.get(k) for k in (
+        'hidden', 'is_hidden', 'internal', 'synthetic', 'ignored', 'is_compaction_summary'))
+        and record.get('display_kind') in (None, 'text', 'message', 'assistant')
+        and record.get('role') in (None, 'assistant')
+        and record.get('channel') in (None, 'commentary', 'final'))
 
 
 def _plain(value):
@@ -80,6 +93,8 @@ def _fields(name, args):
     if _FIELD.search(name) or re.search(r'(?i)credential|vault|bitwarden|password|keychain|secret|login|unlock|authenticat',name):
         return 'protected', {'details': _MASK}, True
     args = args if isinstance(args, dict) else {}
+    notes = next((fields for tool, fields in _NOTES.items()
+                  if name == tool or name.endswith(('_' + tool, '/' + tool, '.' + tool))), ())
     entries = {}
     remaining = _LIMIT
     protect_result = False
@@ -87,7 +102,7 @@ def _fields(name, args):
         if _FIELD.search(key):
             protect_result = True
             continue
-        if key not in _FIELDS or not isinstance(value, (str, int, float, bool)):
+        if (key not in _FIELDS and key not in notes) or not isinstance(value, (str, int, float, bool)):
             continue
         if isinstance(value, str):
             safe = _MASK if _SOURCE.search(value) else _redact(value)
@@ -114,16 +129,47 @@ class _Calls:
         self.pending = {}
         self.counter = 0
         self.session = None
+        self.messages = []
+        self.next_message = 0
+
+    def say(self, value, *records):
+        # Never route native commentary through the agent's answer stream.
+        if not isinstance(value, str) or not all(map(_visible, records)):
+            return
+        text = value.strip()
+        if not text or _OPAQUE.search(text):
+            return
+        text = _redact(text)
+        if text == _MASK:
+            return
+        if len(text) > 4096:
+            text = text[:4095] + '…'
+        if self.messages and text == self.messages[-1]:
+            return
+        self.messages.append(text)
+        while len(self.messages) > 6 or sum(map(len, self.messages)) > 4096:
+            self.messages.pop(0)
+        self.next_message = self.counter + 1
 
     def begin(self, key, name, args):
         if not isinstance(key, str) or not key or len(key) > 256 or key in self.pending:
             return
+        if name in ('mcp_tool_use', 'call_mcp_tool') and isinstance(args, dict):
+            inner = args.get('name') or args.get('ToolName')
+            params = args.get('arguments') or args.get('Arguments')
+            if isinstance(inner, str) and isinstance(params, dict):
+                name, args = inner, params
         if not isinstance(name, str) or not _NAME.fullmatch(name) or name.startswith('_'):
             return
         if len(self.pending) >= 64:
             self.pending.pop(next(iter(self.pending)))
         self.counter += 1
         name, fields, masked = _fields(name, args)
+        # Carry a bounded snapshot on the next real viewer event. Refresh it
+        # occasionally so a late viewer can recover text after a replay gap.
+        if self.messages and self.counter >= self.next_message:
+            fields['_screenrobin_messages'] = list(self.messages)
+            self.next_message = self.counter + 8
         identity = (f'native-{self.prefix}-{self.counter}', 'native.' + name, fields)
         self.pending[key] = (identity, masked)
         self.start(*identity)
@@ -148,15 +194,26 @@ class _Calls:
             return
         kind = event.get('type')
         part = event.get('part') or {}
-        session = event.get('session_id') or event.get('sessionID') or part.get('sessionID')
+        session = (event.get('session_id') or event.get('sessionID') or part.get('sessionID')
+                   or event.get('thread_id') or event.get('conversation_id')
+                   or (event.get('step_update') or {}).get('conversation_id'))
         if session:
             if self.session and self.session != session:
                 return
             self.session = session
-        if kind in ('assistant', 'user'):
-            content = (event.get('message') or {}).get('content')
+        if kind == 'text' and part.get('type') in (None, 'text'):
+            self.say(part.get('text'), event, part)
+        elif kind in ('assistant', 'user'):
+            message = event.get('message') or {}
+            content = message.get('content')
+            if kind == 'assistant' and isinstance(content, str):
+                self.say(content, event, message)
             if not isinstance(content, list):
                 return
+            if kind == 'assistant':
+                for block in content[:32]:
+                    if isinstance(block, dict) and block.get('type') == 'text':
+                        self.say(block.get('text'), event, message, block)
             for block in content[:32]:
                 if not isinstance(block, dict):
                     continue
@@ -168,7 +225,9 @@ class _Calls:
             item = event.get('item') or {}
             key = item.get('id')
             tool = item.get('type')
-            if tool == 'command_execution':
+            if tool == 'agent_message' and kind == 'item.completed':
+                self.say(item.get('text'), event, item)
+            elif tool == 'command_execution':
                 self.begin(key, 'terminal', {'command': item.get('command')})
                 if kind == 'item.completed':
                     code = item.get('exit_code')
@@ -198,6 +257,9 @@ class _Calls:
                          state.get('status') == 'error' or code not in (0, None), code)
         elif event.get('event') == 'step_update':
             body = event.get('step_update') or {}
+            if body.get('step_type') == 'agent_response' and body.get('state') == 'DONE':
+                self.say(body.get('response') or body.get('text'), event, body)
+                return
             if body.get('step_type') != 'tool' or body.get('state') not in ('DONE', 'ERROR'):
                 return
             info = body.get('tool_info') or {}

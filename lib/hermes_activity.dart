@@ -154,13 +154,14 @@ class ToolText {
   final String text;
   final bool truncated;
   final String? _display;
-  final String? command, parameters;
+  final String? command, parameters, excerpt;
   const ToolText(
     this.text, {
     this.truncated = false,
     this._display,
     this.command,
     this.parameters,
+    this.excerpt,
   });
   String get display => _display ?? text;
 
@@ -234,7 +235,7 @@ class ToolText {
         v is String ? v : const JsonEncoder.withIndent('  ').convert(v);
     String text;
     String? display;
-    String? command, parameters;
+    String? command, parameters, excerpt;
     if (value is Json) {
       clipped = clipped || value['truncated'] == true;
       final parts = <String>[];
@@ -250,6 +251,18 @@ class ToolText {
         final body = _privateKey.hasMatch(name)
             ? _mask
             : _safe(render(entry.value));
+        if (const {
+              'output',
+              'stdout',
+              'stderr',
+              'error',
+              'text',
+              'message',
+            }.contains(name) &&
+            entry.value is String &&
+            body.trim().isNotEmpty) {
+          excerpt ??= body;
+        }
         if ((name == 'command' || name == 'cmd') &&
             entry.value is String &&
             commandIndex == null &&
@@ -283,6 +296,7 @@ class ToolText {
       }
     } else {
       text = _safe(render(value));
+      if (value is String) excerpt = text;
     }
     if (text.length > limit) {
       text = text.substring(0, limit);
@@ -296,14 +310,44 @@ class ToolText {
       display: display,
       command: command,
       parameters: parameters,
+      excerpt: excerpt == null || excerpt.length > limit ? null : excerpt,
     );
   }
+}
+
+// Only these tools carry human-facing task updates. In particular a generic
+// request body or a write_file payload is never a chat message.
+String _taskNote(String name, Object? args) {
+  final match = RegExp(
+    r'(?:^|[_.:/])kanban_(comment|complete|request_review|request_changes|block|heartbeat)$',
+  ).firstMatch(name);
+  if (match == null) return '';
+  if (args is String && args.length <= 65536) {
+    try {
+      args = jsonDecode(args);
+    } on FormatException {
+      return '';
+    }
+  }
+  if (args is! Json) return '';
+  final fields = switch (match[1]) {
+    'comment' => const ['body'],
+    'complete' => const ['summary', 'result'],
+    'request_review' => const ['summary'],
+    'heartbeat' => const ['note'],
+    _ => const ['reason'],
+  };
+  return fields
+      .map((key) => _replyText(_string((args as Json)[key])))
+      .where((v) => v.isNotEmpty && v != ToolText._mask && v.length <= 8192)
+      .toSet()
+      .join('\n\n');
 }
 
 enum WorkStepState { started, completed, failed, recorded, update }
 
 class WorkStep {
-  final String name, target, key;
+  final String name, target, key, note;
   final WorkStepState state;
   final num? duration;
   final ToolText? input, output;
@@ -314,6 +358,7 @@ class WorkStep {
     this.name,
     this.state, {
     this.target = '',
+    this.note = '',
     this.key = '',
     this.duration,
     this.input,
@@ -335,6 +380,7 @@ class WorkStep {
       state,
       key: key,
       target: target,
+      note: note.isEmpty ? saved.note : note,
       duration: duration,
       sequence: sequence,
       input: input != null && !input!.truncated ? input : saved.input ?? input,
@@ -371,6 +417,178 @@ class WorkStep {
   }
 }
 
+enum BoardKind {
+  comment,
+  result,
+  summary,
+  blocked,
+  changes,
+  review,
+  scheduled,
+  error,
+  response,
+}
+
+class BoardEntry {
+  final BoardKind kind;
+  final String text, author;
+  final DateTime? time;
+  final bool previous;
+  const BoardEntry(this.kind, this.text, this.author, this.time, this.previous);
+}
+
+class BoardLink {
+  final String id, slug;
+  const BoardLink(this.id, this.slug);
+
+  static BoardLink? fromRequest(String request) {
+    final header = RegExp(
+      r'^# Kanban task (t_[a-zA-Z0-9_-]{1,64}):',
+      multiLine: true,
+    ).firstMatch(request);
+    if (header == null) return null;
+    final intro = request.substring(header.end).split('\n## ').first;
+    final workspace = RegExp(
+      r'^Workspace: [^\n]*',
+      multiLine: true,
+    ).firstMatch(intro);
+    if (workspace == null) return null;
+    final board = RegExp(r'/kanban/boards/([\w-]{1,80})/')
+        .firstMatch(workspace[0]!);
+    return BoardLink(header[1]!, board?[1] ?? '');
+  }
+
+  Future<List<BoardEntry>> load(Hermes api, WorkItem item) async {
+    final data = await api.request(
+      '/api/plugins/kanban/tasks/$id${slug.isEmpty ? "" : "?board=${Uri.encodeQueryComponent(slug)}"}',
+    );
+    final task = data['task'];
+    if (task is! Json || task['id'] != id) {
+      throw const FormatException('Different card');
+    }
+    Iterable<Json> rows(String key) => (data[key] as List? ?? const [])
+        .whereType<Json>()
+        .where((row) => row['task_id'] == null || row['task_id'] == id);
+    final events = rows('events');
+    final owners = events.where(
+      (e) => e['kind'] == 'owner_admitted' && e['payload'] is Json,
+    );
+    final owner = owners
+        .where((e) => e['payload']['session_id'] == item.session)
+        .lastOrNull;
+    if (owner == null &&
+        (owners.isNotEmpty || _string(task['session_id']).isNotEmpty) &&
+        task['session_id'] != item.session) {
+      throw const FormatException('Different worker');
+    }
+    final run = owner?['run_id'] ?? task['current_run_id'];
+    final entries = <BoardEntry>[];
+    void add(
+      BoardKind kind,
+      Object? value,
+      Object? stamp, {
+      Object? author,
+      Object? runId,
+      bool previous = false,
+    }) {
+      final text = _replyText(_string(value));
+      if (text.isEmpty || text == ToolText._mask) return;
+      entries.add(
+        BoardEntry(
+          kind,
+          text.length > 16384 ? '${text.substring(0, 16384)}…' : text,
+          _label(author, 48),
+          SessionReport._timestamp(stamp),
+          previous || runId != null && run != null && runId != run,
+        ),
+      );
+    }
+
+    final commentRuns = {
+      for (final e in events)
+        if (e['kind'] == 'commented' &&
+            e['payload'] is Json &&
+            e['payload']['comment_id'] != null)
+          e['payload']['comment_id']: e['run_id'],
+    };
+    for (final c in rows('comments')) {
+      add(
+        BoardKind.comment,
+        c['body'],
+        c['created_at'],
+        author: c['author'],
+        runId: commentRuns[c['id']],
+      );
+    }
+    for (final r in rows('runs')) {
+      final stamp = r['ended_at'] ?? r['started_at'];
+      add(
+        BoardKind.summary,
+        r['summary'],
+        stamp,
+        author: r['profile'],
+        runId: r['id'],
+      );
+      add(
+        BoardKind.error,
+        r['error'],
+        stamp,
+        author: r['profile'],
+        runId: r['id'],
+      );
+    }
+    for (final e in events) {
+      final p = e['payload'];
+      if (p is! Json) continue;
+      final kind = switch (e['kind']) {
+        'worker_result' => BoardKind.response,
+        'blocked' => BoardKind.blocked,
+        'changes_requested' => BoardKind.changes,
+        'review_requested' => BoardKind.review,
+        'scheduled' => BoardKind.scheduled,
+        _ => null,
+      };
+      if (kind != null) {
+        add(
+          kind,
+          p['reason'] ?? p['summary'] ?? p['last_output'],
+          e['created_at'],
+          runId: e['run_id'],
+        );
+      }
+    }
+    if (!entries.any((e) => e.kind == BoardKind.summary)) {
+      add(
+        BoardKind.summary,
+        task['latest_summary'],
+        task['completed_at'],
+        previous: task['status'] == 'running',
+      );
+    }
+    add(
+      BoardKind.result,
+      task['result'],
+      task['completed_at'],
+      previous: task['status'] == 'running',
+    );
+    entries.sort((a, b) {
+      final date = (b.time?.millisecondsSinceEpoch ?? 0).compareTo(
+        a.time?.millisecondsSinceEpoch ?? 0,
+      );
+      if (date != 0) return date;
+      if (a.kind == b.kind) return 0;
+      if (a.kind == BoardKind.result) return -1;
+      if (b.kind == BoardKind.result) return 1;
+      return b.kind.index.compareTo(a.kind.index);
+    });
+    final seen = <String>{};
+    return entries
+        .where((e) => seen.add(e.text.replaceAll(RegExp(r'\s+'), ' ')))
+        .take(40)
+        .toList();
+  }
+}
+
 // Read the user-facing turn only when a task is selected. Keep the question
 // and reply paired, even when several turns share the same session title.
 class WorkDetails {
@@ -378,7 +596,8 @@ class WorkDetails {
   final List<String> replies;
   String get reply => replies.lastOrNull ?? '';
   final List<WorkStep> tools;
-  const WorkDetails(this.request, this.replies, this.tools);
+  final BoardLink? board;
+  const WorkDetails(this.request, this.replies, this.tools, [this.board]);
 
   static String _visibleText(Json message) {
     final content = message['display_content'] ?? message['content'];
@@ -447,7 +666,8 @@ class WorkDetails {
       cursor = pagination['next_cursor'];
     }
     final start = messages.lastIndexWhere((m) => m['role'] == 'user');
-    final request = start < 0 ? '' : _assignment(_visibleText(messages[start]));
+    final raw = start < 0 ? '' : _visibleText(messages[start]);
+    final request = ToolText._safe(_assignment(raw));
     final replies = <String>[];
     final steps = <WorkStep>[];
     final turn = messages.skip(start + 1);
@@ -476,6 +696,7 @@ class WorkDetails {
               name,
               WorkStepState.recorded,
               target: _target(fn['arguments']),
+              note: _taskNote(name, fn['arguments']),
               key: id,
               input: ToolText.parse(fn['arguments']),
               output: ToolText.parse(
@@ -488,7 +709,12 @@ class WorkDetails {
         }
       }
     }
-    return WorkDetails(request, replies, steps.reversed.take(32).toList());
+    return WorkDetails(
+      request,
+      replies,
+      steps.reversed.take(32).toList(),
+      BoardLink.fromRequest(raw),
+    );
   }
 }
 
@@ -508,6 +734,22 @@ String _replyText(String text) {
 // offsets in UTF-16 units, matching Dart strings, even across a reconnect.
 class _ReplyStream {
   final _segments = <int, String>{};
+  final _native = <String>[];
+
+  void receiveNative(Object? messages) {
+    if (messages is! List) return;
+    for (final value in messages.take(6)) {
+      if (value is! String || value.length > 4096) continue;
+      final text = _replyText(value);
+      if (text.isEmpty || text == ToolText._mask || _native.contains(text)) {
+        continue;
+      }
+      _native.add(text);
+      if (_native.length > 32) _native.removeAt(0);
+      revision++;
+    }
+  }
+
   String _turn = '';
   int _current = 0;
   int revision = 0;
@@ -516,6 +758,7 @@ class _ReplyStream {
     _turn = turn;
     _current = 0;
     _segments.clear();
+    _native.clear();
     revision++;
   }
 
@@ -600,7 +843,11 @@ class _ReplyStream {
       if (last != null && text.startsWith(last)) messages.removeLast();
       messages.add(text);
     }
-    return messages;
+    return [
+      for (final note in _native)
+        if (!messages.any((m) => m == note || m.startsWith('$note\n'))) note,
+      ...messages,
+    ];
   }
 }
 
@@ -691,8 +938,19 @@ class WorkFeed {
       if (name.startsWith('_thinking') || name.isEmpty && previous == null) {
         return;
       }
-      final target = _target(payload['args']);
-      final args = payload['args'];
+      var args = payload['args'];
+      if (name.startsWith('native.') &&
+          key.startsWith('native-') &&
+          args is Json &&
+          args.containsKey('_screenrobin_messages')) {
+        final fields = Map<String, dynamic>.of(args);
+        final messages = fields.remove('_screenrobin_messages');
+        if (!summaryOnly && payload['hidden'] != true) {
+          _chat.receiveNative(messages);
+        }
+        args = fields;
+      }
+      final target = _target(args);
       final hasArgs = args is Map ? args.isNotEmpty : _string(args).isNotEmpty;
       final state = type != 'tool.complete'
           ? WorkStepState.started
@@ -707,6 +965,11 @@ class WorkFeed {
           state,
           key: key,
           sequence: _number(event['seq']),
+          note: summaryOnly
+              ? ''
+              : hasArgs
+              ? _taskNote(name, args)
+              : previous?.note ?? '',
           input: summaryOnly
               ? null
               : hasArgs

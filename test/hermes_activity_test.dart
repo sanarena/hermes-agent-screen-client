@@ -82,7 +82,8 @@ class _Api extends Hermes {
   final rpc = _Gateway();
   List<Json> rows = [worker];
   final pages = <Json>[];
-  int checks = 0, details = 0;
+  int checks = 0, details = 0, boardReads = 0;
+  Json? board;
   Problem? error;
   @override
   Future<Json> request(String path, {Json? body, bool post = false}) async {
@@ -105,6 +106,11 @@ class _Api extends Hermes {
           },
         ],
       };
+    }
+    if (path.startsWith('/api/plugins/kanban/tasks/')) {
+      expectSync(path, '/api/plugins/kanban/tasks/t_example?board=mobile');
+      boardReads++;
+      return board ?? (throw const Problem('Missing', 404));
     }
     final uri = Uri.parse(path);
     expectSync(uri.queryParameters['profile'], 'team A');
@@ -185,6 +191,288 @@ Widget page(Server s) => MaterialApp(
 
 Finder get commands => find.byKey(const ValueKey('activity-commands'));
 void main() {
+  const handoff =
+      'handoff\n# Kanban task t_example: Compile\nWorkspace: scratch @ /kanban/boards/mobile/workspaces/t_example\n## Body\nRun the phone checks.\n## Comment thread\nprivate-raw';
+  test(
+    'board matches the session, orders updates and excludes unrelated fields',
+    () async {
+      final api = _Api();
+      final work = WorkItem(worker);
+      final link = BoardLink.fromRequest(handoff)!;
+      expect(link.slug, 'mobile');
+      expect(BoardLink.fromRequest('# Kanban task ../x: Wrong'), isNull);
+      api.board = {
+        'task': {
+          'id': 't_example',
+          'result': 'Ready',
+          'completed_at': 500,
+          'status': 'done',
+        },
+        'comments': [
+          {'id': 7, 'author': 'qa', 'body': 'Please review', 'created_at': 330},
+          {'task_id': 'other', 'body': 'private-unrelated', 'created_at': 340},
+        ],
+        'runs': [
+          {'id': 3, 'summary': 'Ready', 'ended_at': 500},
+          {'id': 2, 'summary': 'First attempt', 'ended_at': 250},
+        ],
+        'events': [
+          {
+            'kind': 'owner_admitted',
+            'run_id': 3,
+            'payload': {'session_id': 'test'},
+          },
+          {
+            'kind': 'commented',
+            'run_id': 2,
+            'payload': {'comment_id': 7},
+          },
+          {
+            'kind': 'blocked',
+            'run_id': 3,
+            'created_at': 440,
+            'payload': {'reason': 'Need approval'},
+          },
+          {
+            'kind': 'worker_result',
+            'created_at': 200,
+            'payload': {'last_output': 'password=private-value'},
+          },
+          {
+            'kind': 'ai_metrics',
+            'payload': {'reason': 'private-metrics'},
+          },
+        ],
+      };
+      final posts = await link.load(api, work);
+      expect(posts.map((e) => e.text), [
+        'Ready',
+        'Need approval',
+        'Please review',
+        'First attempt',
+      ]);
+      expect(posts.first.kind, BoardKind.result);
+      expect(posts[1].kind, BoardKind.blocked);
+      expect(posts[2].author, 'qa');
+      expect(posts[2].previous, true);
+      await expectLater(
+        link.load(api, WorkItem({...worker, 'session_id': 'other'})),
+        throwsFormatException,
+      );
+      api.board = {
+        'task': {'id': 'wrong'},
+      };
+      await expectLater(link.load(api, work), throwsFormatException);
+    },
+  );
+
+  testWidgets(
+    'phone shows board comments and prior runs inline without expanding tools',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(375, 850);
+      addTearDown(t.view.reset);
+      final api = _Api();
+      api.pages.add({
+        'messages': [
+          {'role': 'user', 'content': handoff},
+        ],
+      });
+      api.board = {
+        'task': {'id': 't_example', 'current_run_id': 2},
+        'comments': [
+          {
+            'author': 'Test team',
+            'body': 'The **first** pass succeeded.',
+            'created_at': 730,
+          },
+        ],
+        'runs': [
+          {'id': 1, 'summary': 'Needs a second pass.', 'ended_at': 500},
+        ],
+      };
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      expect(api.boardReads, 0);
+      await t.tap(find.text('Compile sources'));
+      await t.pumpAndSettle();
+      expect(find.text('Kanban'), findsOneWidget);
+      expect(find.text('Test team'), findsOneWidget);
+      expect(
+        find.text('The first pass succeeded.', findRichText: true),
+        findsWidgets,
+      );
+      expect(find.text('Earlier run'), findsOneWidget);
+      expect(find.text('Needs a second pass.'), findsOneWidget);
+      expect(find.textContaining('private-'), findsNothing);
+      expect(api.boardReads, 1);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('missing board keeps the brief and tool activity available', (
+    t,
+  ) async {
+    final api = _Api();
+    api.pages.add({
+      'messages': [
+        {'role': 'user', 'content': handoff},
+      ],
+    });
+    await t.pumpWidget(page(_server(api)));
+    await t.pumpAndSettle();
+    expect(find.text('Tool activity'), findsOneWidget);
+    expect(find.text('Run the phone checks.'), findsOneWidget);
+    expect(find.textContaining('private-'), findsNothing);
+    expect(find.text('Kanban updates unavailable.'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'a quiet worker shows readable activity and output until a reply arrives',
+    (t) async {
+      final api = _Api();
+      api.rpc.extraEvents.add({
+        'type': 'tool.complete',
+        'seq': 2,
+        'payload': {
+          'name': 'terminal',
+          'tool_id': 't1',
+          'result': '{"output":"All browser checks passed.","exit_code":0}',
+        },
+      });
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      expect(find.text('Tool activity'), findsOneWidget);
+      expect(find.textContaining('Ran git status.'), findsOneWidget);
+      expect(find.text('Output · git status'), findsOneWidget);
+      expect(find.text('All browser checks passed.'), findsOneWidget);
+      expect(find.textContaining('private-'), findsNothing);
+      api.rpc.extraEvents.add({
+        'seq': 3,
+        'type': 'message.complete',
+        'payload': {'text': 'Ready for review.'},
+      });
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      expect(find.text('Ready for review.'), findsOneWidget);
+      expect(find.text('Tool activity'), findsNothing);
+      expect(find.text('All browser checks passed.'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'native updates survive a replay gap and are separate from command arguments',
+    (t) async {
+      final api = _Api();
+      api.rpc.extraEvents.addAll([
+        for (final seq in [77, 78])
+          {
+            'type': seq == 77 ? 'tool.start' : 'tool.complete',
+            'seq': seq,
+            'payload': {
+              'name': 'native.Bash',
+              'tool_id': 'native-abc-2',
+              'args': {
+                'command': 'flutter test',
+                '_screenrobin_messages': [
+                  'Checking the layout.',
+                  '<think>skip</think>',
+                ],
+              },
+              'result': 'done',
+            },
+          },
+      ]);
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      expect(find.text('Checking the layout.'), findsOneWidget);
+      expect(find.text('Some earlier events are unavailable.'), findsOneWidget);
+      expect(find.textContaining('skip'), findsNothing);
+      expect(find.text('Tool activity'), findsNothing);
+      await t.tap(commands);
+      await t.pumpAndSettle();
+      expect(find.text('flutter test'), findsOneWidget);
+      expect(find.textContaining('_screenrobin'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'native task notes are inline and ordinary tool bodies stay collapsed',
+    (t) async {
+      final api = _Api();
+      api.rpc.extraEvents.addAll([
+        {
+          'seq': 2,
+          'type': 'tool.complete',
+          'payload': {
+            'name': 'native.mcp__hermes-tools__kanban_comment',
+            'tool_id': 'native-a',
+            'args': {'body': 'Fixed the layout.'},
+          },
+        },
+        {
+          'seq': 3,
+          'type': 'tool.complete',
+          'payload': {
+            'name': 'http',
+            'args': {'body': 'private-body'},
+          },
+        },
+      ]);
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      expect(find.text('Task update'), findsOneWidget);
+      expect(find.text('Fixed the layout.'), findsOneWidget);
+      expect(find.textContaining('private-'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  test(
+    'native snapshots never enter sidebar state or duplicate saved replies',
+    () async {
+      final item = WorkItem(worker);
+      final full = WorkFeed(), preview = WorkFeed(summaryOnly: true);
+      Future<Json> events(Json args) async => {
+        'epoch': 'e',
+        'latest_seq': 2,
+        'events': [
+          for (final seq in [1, 2])
+            {
+              'seq': seq,
+              'type': 'tool.complete',
+              'payload': {
+                'name': 'native.kanban_complete',
+                'tool_id': 'native-abc-$seq',
+                'args': {
+                  'summary': 'Job done',
+                  '_screenrobin_messages': ['Working', 'Job done'],
+                },
+              },
+            },
+        ],
+      };
+      await full.read(item, events);
+      await preview.read(item, events);
+      expect(full.messages(const WorkDetails('', ['Job done'], [])), [
+        'Working',
+        'Job done',
+      ]);
+      expect(full.steps.first.note, 'Job done');
+      expect(preview.messages(null), isEmpty);
+      expect(preview.steps.first.note, isEmpty);
+      expect(preview.steps.first.input, isNull);
+      await full.read(
+        item,
+        (_) async => {'epoch': 'new', 'latest_seq': 1, 'events': []},
+      );
+      expect(full.messages(null), isEmpty);
+    },
+  );
+
   test(
     'visible reply segments merge with history and ignore overlap',
     () async {

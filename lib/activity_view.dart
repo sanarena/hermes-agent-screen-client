@@ -950,6 +950,218 @@ class _InspectorState extends State<_Inspector> {
   }
 }
 
+// Keep a quiet worker readable without inventing agent dialogue. Only use
+// structured targets and results already filtered for the selected inspector.
+String _action(WorkStep step) {
+  final name = _toolName(step.name);
+  final target = step.target;
+  final running = step.state == WorkStepState.started;
+  final what = target.isEmpty ? name : '$name · $target';
+  if (step.state == WorkStepState.failed) return '$what failed.';
+  if (step.state == WorkStepState.recorded) return 'Recorded $what.';
+  final (verb, object) = switch (name) {
+    'Terminal' => (
+      running ? 'Running' : 'Ran',
+      target.isEmpty ? 'a terminal command' : target,
+    ),
+    'Read' => (
+      running ? 'Reading' : 'Read',
+      target.isEmpty ? 'a file' : target,
+    ),
+    'Write' => (
+      running ? 'Writing' : 'Wrote',
+      target.isEmpty ? 'a file' : target,
+    ),
+    'Edit' => (
+      running ? 'Editing' : 'Edited',
+      target.isEmpty ? 'a file' : target,
+    ),
+    'Search' => (
+      running ? 'Searching' : 'Searched',
+      target.isEmpty ? 'the workspace' : target,
+    ),
+    _ => (running ? 'Running' : 'Finished', what),
+  };
+  return '$verb $object.';
+}
+
+String _recentActions(List<WorkStep> tools) {
+  final actions = tools.map(_action).toSet().take(3);
+  return actions.toList().reversed.join(' ');
+}
+
+(String, String)? _recentOutput(List<WorkStep> tools) {
+  for (final tool in tools.take(8)) {
+    final raw = tool.output?.excerpt;
+    if (raw == null) continue;
+    final text = raw.trim();
+    if (text.isEmpty || text.startsWith('{') || text.startsWith('[{')) continue;
+    final lines = text
+        .split('\n')
+        .map((line) => line.trimRight())
+        .where(
+          (line) =>
+              line.trim().isNotEmpty &&
+              !line.contains('[Sensitive value hidden]') &&
+              !line.contains('\u001b') &&
+              line.length <= 420,
+        )
+        .toList();
+    if (lines.isEmpty) continue;
+    final excerpt = lines
+        .skip(lines.length > 5 ? lines.length - 5 : 0)
+        .join('\n');
+    final source = tool.target.isEmpty ? _toolName(tool.name) : tool.target;
+    return (
+      '${tool.state == WorkStepState.failed ? 'Error' : 'Output'} · $source',
+      '${lines.length > 5 ? "…\n" : ""}$excerpt${tool.output!.truncated ? "…" : ""}',
+    );
+  }
+  return null;
+}
+
+// Render common board formatting locally. Do not fetch images or interpret
+// inline HTML, commands or links from a worker's message.
+class _Prose extends StatelessWidget {
+  final String value;
+  const _Prose(this.value);
+  static final _markup = RegExp(
+    r'^#{1,6} |^\s*[-*] |\*\*|^\x60\x60\x60|\x60[^\x60\n]+\x60',
+    multiLine: true,
+  );
+  static final _inline = RegExp(r'\*\*([^*\n]+)\*\*|\x60([^\x60\n]+)\x60');
+  static const code = TextStyle(
+    fontFamily: 'monospace',
+    fontSize: 13.5,
+    color: sky,
+    backgroundColor: panel,
+  );
+  static const body = TextStyle(fontSize: 15, height: 1.55, color: ink);
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_markup.hasMatch(value)) return SelectableText(value, style: body);
+    final pieces = <InlineSpan>[];
+    bool fenced = false;
+    for (var line in value.split('\n')) {
+      if (line.startsWith('```')) {
+        fenced = !fenced;
+        continue;
+      }
+      if (pieces.isNotEmpty) pieces.add(const TextSpan(text: '\n'));
+      if (fenced) {
+        pieces.add(TextSpan(text: line, style: code));
+        continue;
+      }
+      final title = RegExp(r'^#{1,6}\s+').firstMatch(line);
+      if (title != null) line = line.substring(title.end);
+      line = line.replaceFirstMapped(
+        RegExp(r'^(\s*)[-*] '),
+        (m) => '${m[1]}•  ',
+      );
+      final spans = <InlineSpan>[];
+      var start = 0;
+      for (final match in _inline.allMatches(line)) {
+        if (match.start > start) {
+          spans.add(TextSpan(text: line.substring(start, match.start)));
+        }
+        spans.add(
+          TextSpan(
+            text: match[1] ?? match[2],
+            style: match[1] != null
+                ? const TextStyle(fontWeight: FontWeight.w700)
+                : code,
+          ),
+        );
+        start = match.end;
+      }
+      spans.add(TextSpan(text: line.substring(start)));
+      pieces.add(
+        TextSpan(
+          children: spans,
+          style: title == null
+              ? null
+              : const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+        ),
+      );
+    }
+    return SelectableText.rich(TextSpan(children: pieces), style: body);
+  }
+}
+
+class _BoardPost extends StatelessWidget {
+  final BoardEntry entry;
+  const _BoardPost(this.entry);
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, icon, color) = switch (entry.kind) {
+      BoardKind.comment => ('Comment', Icons.chat_bubble_outline_rounded, sky),
+      BoardKind.result => ('Result', Icons.check_circle_outline_rounded, mint),
+      BoardKind.response => ('Worker reply', Icons.reply_rounded, iris),
+      BoardKind.summary => ('Run summary', Icons.notes_rounded, iris),
+      BoardKind.blocked => (
+        'Blocked',
+        Icons.pause_circle_outline_rounded,
+        amber,
+      ),
+      BoardKind.changes => (
+        'Changes requested',
+        Icons.edit_note_rounded,
+        amber,
+      ),
+      BoardKind.review => (
+        'Ready for review',
+        Icons.rate_review_outlined,
+        mint,
+      ),
+      BoardKind.scheduled => ('Scheduled', Icons.schedule_rounded, iris),
+      BoardKind.error => ('Run error', Icons.error_outline_rounded, amber),
+    };
+    final date = entry.time?.toLocal();
+    final loc = MaterialLocalizations.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: color, size: 15),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: caption.copyWith(
+                      color: color,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              if (entry.previous) const Text('Earlier run', style: caption),
+              if (entry.author.isNotEmpty)
+                Text(entry.author, style: caption.copyWith(color: ink)),
+              if (date != null)
+                Text(
+                  '${loc.formatMediumDate(date)} · ${TimeOfDay.fromDateTime(date).format(context)}',
+                  style: caption,
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _Prose(entry.text),
+        ],
+      ),
+    );
+  }
+}
+
 class _Steps extends StatefulWidget {
   final Server server;
   final WorkItem item;
@@ -973,7 +1185,12 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   bool visible = true;
   final feed = WorkFeed();
   WorkDetails? details;
-  bool fetching = false, failed = false;
+  List<BoardEntry> posts = const [];
+  List<BoardEntry>? pinnedPosts;
+  bool boardOffline = false;
+  DateTime? lastBoardRead;
+  int boardRevision = 0, pinnedBoardRevision = 0;
+  bool fetching = false, failed = false, finalReadPending = false;
 
   int reads = 0;
   bool expanded = false;
@@ -1001,23 +1218,63 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     visible = show;
     timer?.cancel();
     if (show && widget.live) unawaited(poll());
+    if (show && finalReadPending) unawaited(history());
   }
 
   Future<void> history() async {
     if (fetching || !visible) return;
+    finalReadPending = false;
     fetching = true;
     try {
       final rows = await WorkDetails.load(widget.server.api, widget.item);
       if (mounted) {
         setState(() {
+          if (details?.board?.id != rows.board?.id ||
+              details?.board?.slug != rows.board?.slug) {
+            posts = const [];
+            lastBoardRead = null;
+            boardOffline = false;
+          }
           details = rows;
           failed = false;
         });
+        final link = rows.board;
+        if (link != null &&
+            (!widget.live ||
+                lastBoardRead == null ||
+                DateTime.now().difference(lastBoardRead!).inSeconds >= 18)) {
+          lastBoardRead = DateTime.now();
+          try {
+            final list = await link.load(widget.server.api, widget.item);
+            if (!mounted) return;
+            setState(() {
+              if (list.length != posts.length ||
+                  list.indexed.any(
+                    (pair) => pair.$2.text != posts[pair.$1].text,
+                  )) {
+                boardRevision++;
+              }
+              posts = list;
+              boardOffline = false;
+            });
+          } catch (e) {
+            if (!mounted) return;
+            setState(() {
+              if (e is FormatException ||
+                  e is Problem && const [401, 403, 404].contains(e.code)) {
+                posts = const [];
+                pinnedPosts = const [];
+              }
+              boardOffline = true;
+            });
+          }
+        }
       }
     } catch (_) {
       if (mounted) setState(() => failed = true);
     } finally {
       fetching = false;
+      if (mounted && finalReadPending) unawaited(history());
     }
   }
 
@@ -1075,11 +1332,15 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       pinned = null;
       pinnedDetails = null;
       pinnedMessages = null;
+      pinnedPosts = null;
     }
     if (oldWidget.live != widget.live) {
       timer?.cancel();
       unawaited(poll());
-      if (!widget.live) unawaited(history());
+      if (!widget.live) {
+        finalReadPending = true;
+        unawaited(history());
+      }
     }
   }
 
@@ -1100,7 +1361,8 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   int pinnedRevision = 0;
   bool get newer =>
       pinned != null &&
-      (feed.chatRevision != pinnedRevision ||
+      (boardRevision != pinnedBoardRevision ||
+          feed.chatRevision != pinnedRevision ||
           feed.steps.firstOrNull != pinned!.firstOrNull ||
           details?.reply != pinnedDetails?.reply ||
           details?.tools.firstOrNull?.key !=
@@ -1113,11 +1375,14 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       pinnedDetails = details;
       pinnedMessages = feed.messages(details);
       pinnedRevision = feed.chatRevision;
+      pinnedPosts = posts;
+      pinnedBoardRevision = boardRevision;
     } else if (scroll.offset <= 0 && pinned != null) {
       setState(() {
         pinned = null;
         pinnedDetails = null;
         pinnedMessages = null;
+        pinnedPosts = null;
       });
     }
   }
@@ -1213,8 +1478,79 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     final noTools = tools.isEmpty;
     final messages = pinnedMessages ?? feed.messages(info);
     final showCommands = expanded && !noTools;
+    final board = pinnedPosts ?? posts;
+    final boardTexts = board.map((entry) => entry.text).toSet();
+    final boardUpdates = board
+        .where((entry) => !messages.contains(entry.text))
+        .toList();
+    final notes = <String, String>{};
+    for (final step in tools.reversed) {
+      if (step.note.isNotEmpty &&
+          !messages.contains(step.note) &&
+          !boardTexts.contains(step.note)) {
+        notes[step.note] = switch (step.state) {
+          WorkStepState.failed => 'Task update · failed',
+          WorkStepState.started => 'Task update · sending',
+          _ => 'Task update',
+        };
+      }
+    }
     final notices = <Widget>[
-      if (loading && noTools && messages.isEmpty)
+      for (final entry in notes.entries) message(entry.value, entry.key),
+      if (!noTools && !showCommands && messages.isEmpty && notes.isEmpty) ...[
+        message('Tool activity', _recentActions(tools)),
+        if (board.isEmpty)
+          if (_recentOutput(tools) case (final label, final output))
+            message(label, output),
+      ],
+      if (info?.board != null &&
+          board.isEmpty &&
+          messages.isEmpty &&
+          notes.isEmpty &&
+          !showCommands &&
+          info!.request.contains('\n\n'))
+        message(
+          'Assignment',
+          info.request.substring(info.request.indexOf('\n\n') + 2),
+        ),
+      if (boardUpdates.isNotEmpty) ...[
+        Row(
+          children: [
+            Text(
+              'Kanban',
+              style: caption.copyWith(
+                fontWeight: FontWeight.w600,
+                letterSpacing: .35,
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(child: Divider()),
+            if (info?.board?.slug.isNotEmpty == true) ...[
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * .32,
+                ),
+                child: Text(
+                  info!.board!.slug,
+                  textAlign: TextAlign.end,
+                  overflow: TextOverflow.ellipsis,
+                  style: caption,
+                ),
+              ),
+            ],
+          ],
+        ),
+        for (final entry in boardUpdates) _BoardPost(entry),
+      ],
+      if (boardOffline)
+        Text(
+          board.isEmpty
+              ? 'Kanban updates unavailable.'
+              : 'Showing the last Kanban updates.',
+          style: caption,
+        ),
+      if (loading && noTools && messages.isEmpty && board.isEmpty)
         const LinearProgressIndicator(minHeight: 2),
       if (waitingForInput)
         const Text(
@@ -1225,6 +1561,8 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
         const Text('Live steps unavailable for this session.', style: caption),
       if (failed) retry,
       if (noTools &&
+          board.isEmpty &&
+          info?.board == null &&
           messages.isEmpty &&
           !loading &&
           !unavailable &&
@@ -1239,7 +1577,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
               : 'No saved messages',
           style: caption,
         ),
-      if (feed.gap)
+      if (feed.gap && (showCommands || board.isEmpty))
         const Text('Some earlier events are unavailable.', style: caption),
     ];
     final toolCount = showCommands ? tools.length : 0;
@@ -1280,14 +1618,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
                   if (messageIndex < messages.length) {
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 18),
-                      child: SelectableText(
-                        messages[messageIndex],
-                        style: const TextStyle(
-                          fontSize: 15,
-                          height: 1.55,
-                          color: ink,
-                        ),
-                      ),
+                      child: _Prose(messages[messageIndex]),
                     );
                   }
                   return Padding(
@@ -1325,7 +1656,17 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
           style: caption.copyWith(color: iris, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 6),
-        SelectableText(body, style: const TextStyle(height: 1.45)),
+        if (label.startsWith('Output ·') || label.startsWith('Error ·'))
+          SelectableText(
+            body,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 13,
+              height: 1.55,
+            ),
+          )
+        else
+          _Prose(body),
       ],
     ),
   );

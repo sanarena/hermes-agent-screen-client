@@ -135,6 +135,47 @@ class Checks(unittest.TestCase):
             sink.closed = True
             pause.set()
 
+    def test_only_visible_native_messages_ride_actual_calls(self):
+        for line in [
+            event('text', part={'type': 'text', 'text': 'First', 'sessionID': 'root'}),
+            event('text', part={'type': 'text', 'text': 'skip', 'sessionID': 'other'}),
+            event('text', part={'type': 'reasoning', 'text': 'skip'}),
+            event('assistant', message={'content': [{'type': 'thinking', 'text': 'skip'},
+                {'type': 'text', 'text': 'skip', 'hidden': True},
+                {'type': 'text', 'text': 'Second'}]}),
+            event('assistant', parent_tool_use_id='child', message={'content': 'skip'}),
+            event('assistant', message={'role': 'user', 'content': 'skip'}),
+            event('assistant', message={'content': 'password=skip'}),
+            event('assistant', message={'content': '<analysis>skip</analysis>'}),
+            event('item.completed', item={'type': 'reasoning', 'text': 'skip'}),
+            event('item.completed', item={'type': 'agent_message', 'text': 'Third'}),
+            event('item.completed', item={'type': 'agent_message', 'text': 'Third'}),
+            json.dumps({'event': 'step_update', 'step_update': {'step_type': 'agent_response',
+                       'state': 'DONE', 'response': 'Fourth'}}),
+        ]:
+            self.calls.observe(line)
+        self.assertEqual(self.agent.events, [])
+        for i in range(10):
+            self.calls.begin(str(i), 'Read', {'path': 'a.txt'})
+            self.calls.end(str(i), 'data')
+        self.assertEqual(len(self.agent.events), 20)
+        for i, record in enumerate(self.agent.events[::2]):
+            self.assertEqual(record[3].get('_screenrobin_messages'),
+                             ['First', 'Second', 'Third', 'Fourth'] if i in (0, 8) else None)
+        self.assertNotIn('skip', repr(self.agent.events))
+
+    def test_task_notes_are_scoped_and_limited(self):
+        self.calls.begin('1', 'mcp_tool_use', {'name': 'hermes-tools_kanban_comment',
+                         'arguments': {'body': 'Note', 'headers': 'skip'}})
+        self.calls.begin('2', 'mcp__hermes-tools__kanban_complete', {'summary': 'Done', 'result': 'password=skip'})
+        self.calls.begin('3', 'http', {'body': 'skip', 'summary': 'skip'})
+        self.assertEqual(self.agent.events[0][3]['body'], 'Note')
+        self.assertEqual(self.agent.events[1][3]['summary'], 'Done')
+        self.assertNotIn('skip', repr(self.agent.events))
+        for i in range(20):
+            self.calls.say(str(i) + 'x'*5000)
+        self.assertLessEqual(sum(map(len, self.calls.messages)), 4096)
+
     def test_cost(self):
         data = [event('text', part={'type': 'text', 'text': 'sample'}) for _ in range(5000)]
         def read(*, on_event):

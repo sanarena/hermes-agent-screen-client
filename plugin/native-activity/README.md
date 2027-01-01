@@ -4,7 +4,7 @@ This optional plugin is for a Smart Picker installation that already passes stru
 
 ## Enable
 
-1. Check that everyone with access to the profile's Hermes session events may see commands, paths, edits and output. Masking catches some sensitive values and can miss others. Hermes controls access and retention.
+1. Check that everyone with access to the profile's Hermes session events may see assistant updates, task notes, commands, paths, edits and output. Masking catches some sensitive values and can miss others. Hermes controls access and retention.
 2. Copy this directory to `$HERMES_HOME/plugins/native-activity` in the relevant profile. Add `native-activity` to its existing `plugins.enabled` list. Keep the existing provider and other plugin entries intact.
 3. Use a newly started managed worker. In ScreenRobin open **Activity**, select the task and click the command count to see the tool inputs and results together. Hover over a tool name to see the original `native.` event name. A command may already be finished when its runner first reports it.
 
@@ -16,6 +16,8 @@ The pre-request hook checks the current session, managed-worker callbacks and lo
 
 The adapter checks for credential assignments and recognizable credential formats. Ordinary references to tokens, password features, search flags and URL parameters can appear in the feed. A matching line of output is masked while adjacent diagnostics usually remain readable. The adapter can withhold an entire result when a command supplies a credential that could be echoed, reads a protected file, or contains a multiline secret. Masking is best effort. A client cannot recover content that was already filtered before transmission.
 
-The adapter skips ordinary assistant text, reasoning blocks and unrecognized records. It handles structured tool use and result blocks, command and file change items, and some tool state updates. It can miss events on overload, at worker exit, or when the provider changes its format. It skips lines over 131,072 characters and limits displayed inputs and outputs to about 8,192 characters each. Hermes can shorten them further. Treat this as a live aid, not a complete audit trail.
+The adapter attaches recent, visible, top-level assistant text to the next real tool event in a reserved display field. It repeats a snapshot every eight calls so viewers who join late can recover updates. Each snapshot holds at most six messages and 4,096 characters. The viewer separates this text from the arguments. There are no synthetic calls or changes to the agent’s reply. Text with no following call relies on the regular Hermes reply stream or saved history. Earlier clients can display the extra field under tool arguments.
+
+Recognized Kanban calls may include a comment, summary, result, note or reason. Arbitrary request bodies are excluded. The adapter skips reasoning, hidden messages, nested sessions and unrecognized records. It handles structured tool use and result blocks, command and file change items, and some tool state updates. It can miss events on overload, at worker exit, or when the provider changes its format. It skips lines over 131,072 characters and limits displayed inputs and outputs to about 8,192 characters each. Hermes can shorten them further. Treat this as a live aid, not a complete audit trail.
 
 Run `python3 -B test_observer.py` from this directory with Python 3.11 or later for offline tests using synthetic events.
