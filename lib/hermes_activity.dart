@@ -411,6 +411,16 @@ class WorkDetails {
 typedef ReadEvents = Future<Json> Function(Json params);
 
 class WorkFeed {
+  final bool summaryOnly;
+  WorkFeed({this.summaryOnly = false});
+  WorkStep? get latestTool {
+    for (final step in steps) {
+      if (step.state != WorkStepState.update) return step;
+      if (step.name == 'Turn started') break;
+    }
+    return null;
+  }
+
   String? _epoch;
   int _cursor = 0;
   bool gap = false, needsInput = false;
@@ -425,7 +435,7 @@ class WorkFeed {
     var page = await fetch(_cursor, _epoch);
     // A first request may only negotiate the epoch. A ring overrun
     // requires a replay starting within the retained sequence range.
-    for (final window in [64, 16, 2]) {
+    for (final window in (summaryOnly ? [8, 2] : [64, 16, 2])) {
       if (page['truncated'] != true) break;
       final latest = _number(page['latest_seq'])!;
       final start = max(0, latest - window);
@@ -496,8 +506,14 @@ class WorkFeed {
           state,
           key: key,
           sequence: _number(event['seq']),
-          input: hasArgs ? ToolText.parse(args) : previous?.input,
-          output: type == 'tool.complete'
+          input: summaryOnly
+              ? null
+              : hasArgs
+              ? ToolText.parse(args)
+              : previous?.input,
+          output: summaryOnly
+              ? null
+              : type == 'tool.complete'
               ? ToolText.parse(payload['result'] ?? payload['result_text'])
               : previous?.output,
           target: target.isEmpty ? previous?.target ?? '' : target,
@@ -505,6 +521,6 @@ class WorkFeed {
         ),
       );
     }
-    if (steps.length > 32) steps.removeLast();
+    if (steps.length > (summaryOnly ? 4 : 32)) steps.removeLast();
   }
 }

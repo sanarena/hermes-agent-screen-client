@@ -1,0 +1,19 @@
+# Native activity for Hermes managed workers
+
+This optional plugin is for a Smart Picker installation that already passes structured JSON lines to its native runner's `on_event` callback. Standard Hermes tool calls already appear in ScreenRobin. A text-only provider cannot supply this extra detail.
+
+## Enable
+
+1. Check that everyone with access to the profile's Hermes session events may see commands, paths, edits and output. Masking catches some sensitive values and can miss others. Hermes controls access and retention.
+2. Copy this directory to `$HERMES_HOME/plugins/native-activity` in the relevant profile. Add `native-activity` to its existing `plugins.enabled` list. Keep the existing provider and other plugin entries intact.
+3. Use a newly started managed worker. In ScreenRobin open **Activity**, select the task and choose **Expand tools**. Look for `native.` events. A command may already be finished when its runner first reports it.
+
+Remove the entry from that profile's enabled list to disable forwarding for new workers. Already running workers keep their loaded code until they exit. The plugin cannot replay earlier calls.
+
+## Behavior and limits
+
+The pre-request hook checks the current session, managed-worker callbacks and loaded runner interface. It wraps the runner's event callback in memory. It leaves the original files, requests, subprocess settings and return values alone. The provider callback runs first. The reader offers a line to a bounded queue without waiting for space. A background thread parses supported tool records and uses the worker's existing display callbacks. The plugin creates no separate network service or log.
+
+The adapter skips ordinary assistant text, reasoning blocks and unrecognized records. It handles structured tool use and result blocks, command and file change items, and some tool state updates. It can miss events on overload, at worker exit, or when the provider changes its format. It skips lines over 131,072 characters and limits displayed inputs and outputs to about 8,192 characters each. Hermes can shorten them further. Treat this as a live aid, not a complete audit trail.
+
+Run `python3 -B test_observer.py` from this directory with Python 3.11 or later for offline tests using synthetic events.

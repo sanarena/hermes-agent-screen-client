@@ -29,6 +29,15 @@ class _Work {
   DateTime? checked, ended;
   bool missing = false, archived = false;
   _Work(this.item);
+  final preview = WorkFeed(summaryOnly: true);
+  DateTime? previewed;
+  (WorkStepState, String)? lastTool;
+  bool updateTool(WorkStep? step) {
+    final next = step == null ? null : (step.state, step.description);
+    if (next == lastTool) return false;
+    lastTool = next;
+    return true;
+  }
 
   String get title => item.title.isNotEmpty
       ? item.title
@@ -90,6 +99,67 @@ class _Monitor {
   String? error;
   bool busy = false, loadingReports = false, unsupported = false;
   bool get authorized => !server.removed && !server.locked;
+
+  // External runners may be busy inside an apparently silent provider call.
+  // Limit background reads to a small rotating set of these workers. Retain
+  // only brief labels on the list, never arguments or results.
+  bool sampling = false;
+  Future<void> sample(
+    bool Function() visible,
+    VoidCallback update,
+    _Work? selected,
+  ) async {
+    if (sampling || !visible() || !authorized || error != null) return;
+    final candidates =
+        work
+            .where(
+              (w) =>
+                  w != selected &&
+                  w.item.kind == 'managed' &&
+                  w.item.hasSession &&
+                  w.report?.status.toLowerCase().contains('waiting') == true &&
+                  (w.previewed == null ||
+                      DateTime.now().difference(w.previewed!).inSeconds >= 12),
+            )
+            .toList()
+          ..sort(
+            (a, b) => (a.previewed?.millisecondsSinceEpoch ?? 0).compareTo(
+              b.previewed?.millisecondsSinceEpoch ?? 0,
+            ),
+          );
+    if (candidates.isEmpty) return;
+    sampling = true;
+    final pending = candidates.take(6).iterator;
+    Future<void> worker() async {
+      while (visible() && authorized && pending.moveNext()) {
+        final w = pending.current;
+        try {
+          final rpc = await server.gateway();
+          await w.preview.read(w.item, (args) {
+            if (!visible() || !authorized || !work.contains(w)) {
+              throw StateError('Closed');
+            }
+            return rpc.call('session.events.since', w.item.profile, args);
+          });
+          if (visible() &&
+              authorized &&
+              work.contains(w) &&
+              w.updateTool(w.preview.latestTool)) {
+            update();
+          }
+        } catch (_) {
+          /* Optional on older gateways. */
+        }
+        w.previewed = DateTime.now();
+      }
+    }
+
+    try {
+      await Future.wait([worker(), worker()]);
+    } finally {
+      sampling = false;
+    }
+  }
 
   Future<void> refresh(
     bool Function() visible,
@@ -155,6 +225,7 @@ class _Monitor {
       update();
     }
     if (!visible() || error != null || loadingReports || !authorized) return;
+    unawaited(sample(visible, update, selected));
     loadingReports = true;
     try {
       final due =
@@ -198,6 +269,7 @@ class _Monitor {
       await Future.wait([worker(), worker()]);
     } finally {
       loadingReports = false;
+      unawaited(sample(visible, update, selected));
     }
   }
 }
@@ -461,11 +533,14 @@ class _ActivityViewState extends State<ActivityView>
     final report = w.report;
     final open = expanded == w;
     final live = !w.archived && w.ended == null && m.error == null;
+    final tool = w.lastTool;
     final color = !live
         ? muted
         : item.waiting
         ? amber
-        : item.tool.isNotEmpty
+        : tool?.$1 == WorkStepState.failed
+        ? amber
+        : item.tool.isNotEmpty || tool != null
         ? mint
         : sky;
     final wait = report == null
@@ -484,6 +559,12 @@ class _ActivityViewState extends State<ActivityView>
         ? 'Needs input'
         : item.tool.isNotEmpty
         ? 'Using ${item.tool}'
+        : tool != null
+        ? switch (tool.$1) {
+            WorkStepState.started => 'Tool started · ${tool.$2}',
+            WorkStepState.failed => 'Tool failed · ${tool.$2}',
+            _ => 'Last tool · ${tool.$2}',
+          }
         : wait != null
         ? 'Waiting for provider · ${_duration(int.tryParse(wait[1]!) ?? 0)}'
         : item.elapsed != null
@@ -512,7 +593,7 @@ class _ActivityViewState extends State<ActivityView>
                         Icon(
                           item.waiting
                               ? Icons.front_hand_outlined
-                              : item.tool.isNotEmpty
+                              : item.tool.isNotEmpty || tool != null
                               ? Icons.build_outlined
                               : Icons.monitor_heart_outlined,
                           size: 18,
@@ -556,6 +637,7 @@ class _ActivityViewState extends State<ActivityView>
                       style: caption,
                     ),
                     if (!w.archived &&
+                        tool == null &&
                         report != null &&
                         report.status.isNotEmpty) ...[
                       const SizedBox(height: 8),
@@ -615,9 +697,10 @@ class _ActivityViewState extends State<ActivityView>
                               report.model.isNotEmpty
                                   ? report.model
                                   : item.model,
-                            if (report.tools != null)
+                            if (report.tools != null &&
+                                (report.tools! > 0 || tool == null))
                               '${report.tools} tool calls',
-                            if (report.calls != null)
+                            if (report.calls != null && report.calls! > 0)
                               '${report.calls} API calls',
                           ].join('  ·  '),
                           style: caption,
@@ -629,6 +712,9 @@ class _ActivityViewState extends State<ActivityView>
                           item: item,
                           live: live,
                           archived: w.archived,
+                          onTool: (step) {
+                            if (w.updateTool(step)) update();
+                          },
                         ),
                     ],
                   ],
@@ -646,8 +732,10 @@ class _Steps extends StatefulWidget {
   final Server server;
   final WorkItem item;
   final bool live, archived;
+  final ValueChanged<WorkStep?> onTool;
   const _Steps({
     required this.archived,
+    required this.onTool,
     required this.server,
     required this.item,
     required this.live,
@@ -757,6 +845,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
                   feed.steps.firstOrNull?.state == WorkStepState.update))) {
         unawaited(history());
       }
+      if (mounted && widget.live) widget.onTool(feed.latestTool);
       unavailable = false;
     } catch (_) {
       if (mounted && unavailable && widget.live) unawaited(history());

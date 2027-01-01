@@ -245,6 +245,50 @@ void main() {
     );
   });
 
+  test(
+    'collapsed worker summary drops private data and resets for the next turn',
+    () async {
+      final feed = WorkFeed(summaryOnly: true);
+      final item = WorkItem(worker);
+      await feed.read(
+        item,
+        (_) async => {
+          'epoch': 'e',
+          'latest_seq': 1,
+          'events': [event],
+        },
+      );
+      expect(feed.latestTool?.description, 'terminal  ·  git status');
+      expect(feed.latestTool?.input, isNull);
+      await feed.read(
+        item,
+        (_) async => {
+          'epoch': 'e',
+          'latest_seq': 2,
+          'events': [
+            {
+              'seq': 2,
+              'type': 'tool.complete',
+              'payload': {'tool_id': 't1', 'result': 'private-output'},
+            },
+          ],
+        },
+      );
+      expect(feed.latestTool?.output, isNull);
+      expect(feed.latestTool?.state, WorkStepState.completed);
+      await feed.read(
+        item,
+        (_) async => {
+          'epoch': 'e',
+          'latest_seq': 3,
+          'events': [
+            {'seq': 3, 'type': 'message.start'},
+          ],
+        },
+      );
+      expect(feed.latestTool, isNull);
+    },
+  );
   testWidgets('expanded live command receives its result in place', (t) async {
     await t.binding.setSurfaceSize(const Size(900, 1200));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -464,24 +508,25 @@ void main() {
       await t.pumpWidget(page(s));
       await t.pumpAndSettle();
       expect(find.text('Compile sources'), findsOneWidget);
-      expect(find.text('Waiting for provider response'), findsOneWidget);
-      expect(api.rpc.reads, 0);
+      expect(find.textContaining('Tool started'), findsOneWidget);
+      expect(find.textContaining('private-'), findsNothing);
+      expect(api.rpc.reads, 1);
       await t.tap(find.text('Compile sources'));
       await t.pumpAndSettle();
       expect(find.text('terminal  ·  git status'), findsOneWidget);
       expect(find.text('read_file  ·  test.dart'), findsOneWidget);
       expect(find.text('Compile the latest version'), findsOneWidget);
       expect(find.textContaining('private-'), findsNothing);
-      expect(api.rpc.reads, 1);
-      await t.pump(const Duration(seconds: 1));
       expect(api.rpc.reads, 2);
+      await t.pump(const Duration(seconds: 1));
+      expect(api.rpc.reads, 3);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await t.pump();
       await t.pump(const Duration(seconds: 20));
       expect(api.checks, 1);
-      expect(api.rpc.reads, 2);
+      expect(api.rpc.reads, 3);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);

@@ -1,0 +1,7 @@
+name: native-activity
+version: 1.0.0
+manifest_version: 1
+kind: standalone
+description: Forward bounded native tool events to the owning Hermes managed session.
+provides_tools: []
+provides_hooks: [pre_api_request]

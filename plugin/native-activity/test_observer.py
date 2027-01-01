@@ -1,0 +1,129 @@
+"""Run with python3 -B test_observer.py. Uses only synthetic native events."""
+import importlib.util
+import json
+from pathlib import Path
+import statistics
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('observer', Path(__file__).with_name('__init__.py'))
+observer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(observer)
+
+
+def event(kind, **fields):
+    return json.dumps(dict(type=kind, **fields))
+
+
+class Agent:
+    def __init__(self):
+        self.events = []
+        self.session_id = 's'
+
+    def tool_start_callback(self, *args):
+        self.events.append(('start', *args))
+
+    def tool_complete_callback(self, *args):
+        self.events.append(('end', *args))
+
+
+class Checks(unittest.TestCase):
+    def setUp(self):
+        self.agent = Agent()
+        self.calls = observer._Calls(self.agent.tool_start_callback, self.agent.tool_complete_callback)
+        observer._OWNERS[self.agent] = 's'
+        self.enterContext(patch.object(observer, '_agent', return_value=self.agent))
+
+    def test_scoped_calls(self):
+        def send(role, block, session='root'):
+            self.calls.observe(event(role, message={'content': [block]}, session_id=session))
+        send('assistant', dict(type='thinking', text='skip'))
+        send('assistant', dict(type='tool_use', id='abc', name='Edit', input={'file_path': 'file.txt',
+             'old_string': 'old', 'new_string': 'new'}))
+        send('user', dict(type='tool_result', tool_use_id='abc', content='skip'), 'other')
+        send('user', dict(type='tool_result', tool_use_id='abc', content=[dict(type='text', text='edited')]))
+        start, end = self.agent.events
+        self.assertEqual(start[1:4], end[1:4])
+        self.assertEqual(start[3]['new_string'], 'new')
+        self.assertEqual(json.loads(end[4]), {'output': 'edited'})
+        self.assertNotIn('skip', repr(self.agent.events))
+
+    def test_providers_and_masking(self):
+        for kind in ['started', 'completed']:
+            self.calls.observe(event('item.' + kind, item=dict(id='1', type='command_execution',
+                       command='git status -- app', aggregated_output='unchanged', exit_code=0)))
+        self.calls.observe(event('tool_use', part={'type': 'tool', 'callID': '2', 'tool': 'read',
+            'state': {'status': 'completed', 'input': {'path': '/tmp/.env'}, 'output': 'skip'}}))
+        self.calls.observe(event('tool_use', part={'type': 'tool', 'callID': '3', 'tool': 'bash',
+            'state': {'status': 'error', 'input': {'command': 'run --token skip'}, 'error': 'skip'}}))
+        self.calls.observe(event('item.completed', item=dict(type='file_change',
+                                changes=[dict(kind='edit', path='src/a')])))
+        self.assertEqual(len(self.agent.events), 8)
+        text = repr(self.agent.events)
+        self.assertIn('git status -- app', text)
+        self.assertIn('unchanged', text)
+        self.assertIn('src/a', text)
+        self.assertNotIn('skip', text)
+        self.assertNotIn('/tmp/.env', text)
+
+    def test_mask_token_prefixes_in_results(self):
+        for separator in ('_', '-'):
+            value = separator.join(('github', 'pat', 'syntheticvalue'))
+            self.calls.begin('read', 'Read', {'path': 'sample.txt'})
+            self.calls.end('read', value)
+            self.assertEqual(json.loads(self.agent.events[-1][4])['output'], observer._MASK)
+
+    def test_unchanged_if_monitor_fails(self):
+        def run(*, on_event):
+            return on_event('example')
+        wrapped = observer._wrap(run)
+        with patch.object(observer, '_Observer', side_effect=RuntimeError):
+            self.assertEqual(wrapped(on_event=str.upper), 'EXAMPLE')
+        with patch.object(observer._Observer, 'offer', side_effect=ValueError):
+            self.assertEqual(wrapped(on_event=str.upper), 'EXAMPLE')
+        with self.assertRaisesRegex(ValueError, 'upstream'):
+            wrapped(on_event=lambda _: (_ for _ in ()).throw(ValueError('upstream')))
+        self.agent.session_id = 'other'
+        original = str.upper
+        self.assertIs(observer._wrap(lambda *, on_event: on_event)(on_event=original), original)
+
+    def test_saturated(self):
+        pause = threading.Event()
+        started = threading.Event()
+        def slow(_):
+            started.set()
+            pause.wait(4)
+        self.calls.observe = slow
+        sink = observer._Observer(self.calls)
+        try:
+            sink.offer('ignored')
+            self.assertTrue(started.wait(1))
+            now = time.monotonic()
+            for _ in range(5000):
+                sink.offer('ignored')
+            self.assertLess(time.monotonic() - now, 1)
+            self.assertEqual(sink.lines.qsize(), observer._QUEUE)
+        finally:
+            sink.closed = True
+            pause.set()
+
+    def test_cost(self):
+        data = [event('text', part={'type': 'text', 'text': 'sample'}) for _ in range(5000)]
+        def read(*, on_event):
+            return [on_event(x) for x in data]
+        wrapped = observer._wrap(read)
+        def run(fn):
+            now = time.monotonic_ns()
+            result = fn(on_event=len)
+            duration = time.monotonic_ns() - now
+            self.assertEqual(result, list(map(len, data)))
+            return duration
+        baseline = statistics.median(run(read) for _ in range(7))
+        monitored = statistics.median(run(wrapped) for _ in range(7))
+        print('Median added time per offered line (µs)', round((monitored-baseline)/len(data)/1e3, 2))
+
+
+if __name__ == '__main__':
+    unittest.main()
