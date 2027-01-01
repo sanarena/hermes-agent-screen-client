@@ -28,6 +28,7 @@ class _Gateway implements Rpc {
   @override
   bool closed = false;
   int reads = 0;
+  bool finish = false;
   @override
   Future<Json> call(
     String method,
@@ -38,6 +39,24 @@ class _Gateway implements Rpc {
     expectSync(profile, 'team A');
     expectSync(extra['session_id'], 'test');
     reads++;
+    if (finish) {
+      return {
+        'latest_seq': 2,
+        'epoch': 'test',
+        'events': [
+          {
+            'type': 'tool.complete',
+            'seq': 2,
+            'payload': {
+              'name': 'terminal',
+              'tool_id': 't1',
+              'result': 'done',
+              'is_error': false,
+            },
+          },
+        ],
+      };
+    }
     return {
       'latest_seq': 1,
       'epoch': 'test',
@@ -65,16 +84,42 @@ class _Api extends Hermes {
       if (error != null) throw error!;
       return {'active_work': rows};
     }
+    if (path.startsWith('/api/profiles/sessions?')) {
+      return {
+        'sessions': [
+          {
+            'id': 'test',
+            'profile': 'team A',
+            'title': 'Earlier task',
+            'ended_at': 100,
+            'source': 'cron',
+          },
+        ],
+      };
+    }
     final uri = Uri.parse(path);
     expectSync(uri.queryParameters['profile'], 'team A');
+    if (uri.path.endsWith('/messages/33')) {
+      return {
+        'session_id': 'test',
+        'profile': 'team A',
+        'message': {
+          'id': 33,
+          'role': 'tool',
+          'tool_call_id': 'saved',
+          'content': 'complete saved output',
+        },
+      };
+    }
     if (uri.path.endsWith('/messages')) {
       expectSync(uri.queryParameters['inline_images'], 'false');
-      if (pages.isNotEmpty)
+      if (pages.isNotEmpty) {
         return {
           'profile': 'team A',
           'session_id': 'test',
           ...pages.removeAt(0),
         };
+      }
       return {
         'profile': 'team A',
         'session_id': 'test',
@@ -130,6 +175,119 @@ Widget page(Server s) => MaterialApp(
 );
 
 void main() {
+  test('saved tool output is matched to its call and large results load by message ID', () async {
+    final api = _Api();
+    addTearDown(api.close);
+    api.pages.add({
+      'messages': [
+        {'role': 'user', 'content': 'Try the edit'},
+        {
+          'role': 'assistant',
+          'tool_calls': [
+            {
+              'id': 'saved',
+              'function': {
+                'name': 'patch',
+                'arguments': {
+                  'path': '/demo/app.dart',
+                  'old_string': 'apple',
+                  'new_string': 'pear',
+                },
+              },
+            },
+            {
+              'id': 'other',
+              'function': {
+                'name': 'terminal',
+                'arguments': {'command': 'pwd'},
+              },
+            },
+          ],
+        },
+        {'role': 'tool', 'id': 42, 'tool_call_id': 'other', 'content': '/demo'},
+        {
+          'role': 'tool',
+          'id': 33,
+          'tool_call_id': 'saved',
+          'content': 'partial',
+          'content_truncated': true,
+        },
+      ],
+    });
+    final work = WorkItem(worker);
+    final data = await WorkDetails.load(api, work);
+    expect(data.tools.first.output?.text, '/demo');
+    final patch = data.tools.last;
+    expect(patch.input?.text, contains('/demo/app.dart'));
+    expect(patch.input?.text, contains('new_string  pear'));
+    expect(patch.output?.truncated, isTrue);
+    expect((await patch.readResult(api, work)).text, 'complete saved output');
+    final wrong = WorkStep(
+      'other',
+      WorkStepState.recorded,
+      key: 'other',
+      resultId: 33,
+    );
+    await expectLater(wrong.readResult(api, work), throwsFormatException);
+  });
+
+  test('sensitive arguments are masked and partial responses are labelled', () {
+    final parsed = ToolText.parse({
+      'token': 'private-value',
+      'path': '/demo/path',
+      'command': 'run --password private-value',
+    });
+    expect(parsed?.text, isNot(contains('private-value')));
+    expect(parsed?.text, contains('/demo/path'));
+    expect(
+      ToolText.parse('{"output":"abc","truncated":true}')?.truncated,
+      true,
+    );
+  });
+
+  testWidgets('expanded live command receives its result in place', (t) async {
+    await t.binding.setSurfaceSize(const Size(900, 1200));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final api = _Api();
+    await t.pumpWidget(page(_server(api)));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Compile sources'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Expand tools'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('git status -- private-path'), findsOneWidget);
+    expect(find.textContaining('Awaiting a result'), findsOneWidget);
+    api.rpc.finish = true;
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(find.text('done'), findsOneWidget);
+    expect(find.text('Completed'), findsOneWidget);
+    expect(find.textContaining('git status -- private-path'), findsOneWidget);
+    expect(find.textContaining('private-preview'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'recent sessions show saved calls and expand on tap without live polling',
+    (t) async {
+      final api = _Api()..rows = [];
+      await t.pumpWidget(page(_server(api)));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Recent sessions'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Earlier task'));
+      await t.pumpAndSettle();
+      final step = find.text('read_file  ·  test.dart');
+      await t.ensureVisible(step);
+      await t.pumpAndSettle();
+      await t.tap(step);
+      await t.pumpAndSettle();
+      expect(find.textContaining('/private-dir/test.dart'), findsOneWidget);
+      expect(api.rpc.reads, 0);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   test(
     'latest task and visible reply stay paired across page boundaries',
     () async {
@@ -246,6 +404,8 @@ void main() {
     expect(feed.steps.length, 2);
     expect(feed.steps.last.state, WorkStepState.failed);
     expect(feed.steps.last.target, 'git status');
+    expect(feed.steps.last.input?.text, contains('git status -- private-path'));
+    expect(feed.steps.last.output?.text, 'private-result');
     await feed.read(
       work,
       (args) async => {
@@ -313,7 +473,7 @@ void main() {
       expect(find.text('Compile the latest version'), findsOneWidget);
       expect(find.textContaining('private-'), findsNothing);
       expect(api.rpc.reads, 1);
-      await t.pump(const Duration(seconds: 2));
+      await t.pump(const Duration(seconds: 1));
       expect(api.rpc.reads, 2);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);

@@ -150,20 +150,146 @@ String _target(Object? args) {
   return _label(args['action'], 40);
 }
 
+// Hermes emits structured arguments and a string (often JSON) result. Only
+// these two fields are eligible for the inspector. Never dump a message or
+// event envelope. The text is local to the selected task.
+class ToolText {
+  final String text;
+  final bool truncated;
+  const ToolText(this.text, {this.truncated = false});
+
+  static final _private = RegExp(
+    r'''(?:\b(?:authorization|proxy-authorization|set-cookie|cookie|password|passwd|secret|access[_-]?token|refresh[_-]?token|api[_-]?key|token|private[_-]?key)\b["']?\s*[:=]|\bBearer\s+\S+|--(?:password|token|api-key)\s+|://[^/\s]+:[^/\s]+@|\b(?:sk-|ghp_)[\w-]{12,}|-----BEGIN [\w ]*PRIVATE KEY)''',
+    caseSensitive: false,
+  );
+
+  static String _safe(String value) {
+    if (_private.hasMatch(value)) return '[Sensitive value hidden]';
+    return value;
+  }
+
+  static ToolText? parse(
+    Object? raw, {
+    bool clipped = false,
+    int limit = 65536,
+  }) {
+    if (raw == null) return null;
+    Object? value = raw;
+    if (raw is String) {
+      if (raw.length > limit * 2) {
+        // A cut JSON document can contain half of a sensitive field.
+        return const ToolText('[Oversized payload omitted]', truncated: true);
+      }
+      if (raw.trimLeft().startsWith('{')) {
+        try {
+          value = jsonDecode(raw);
+        } on FormatException {
+          /* plain output */
+        }
+      }
+    }
+    String render(Object? v) =>
+        v is String ? v : const JsonEncoder.withIndent('  ').convert(v);
+    String text;
+    if (value is Json) {
+      clipped = clipped || value['truncated'] == true;
+      final parts = <String>[];
+      var length = 0;
+      for (final entry in value.entries) {
+        if (length >= limit) {
+          clipped = true;
+          break;
+        }
+        if (entry.key == 'truncated' && entry.value == true) continue;
+        final name = entry.key;
+        final body = _private.hasMatch('$name=')
+            ? '[Sensitive value hidden]'
+            : _safe(render(entry.value));
+        final part = body.contains('\n') ? '$name\n$body' : '$name  $body';
+        parts.add(part);
+        length += part.length;
+      }
+      text = parts.isEmpty ? '{}' : parts.join('\n');
+    } else {
+      text = _safe(render(value));
+    }
+    if (text.length > limit) {
+      text = text.substring(0, limit);
+      clipped = true;
+    }
+    return ToolText(text.isEmpty ? '(empty)' : text, truncated: clipped);
+  }
+}
+
 enum WorkStepState { started, completed, failed, recorded, update }
 
 class WorkStep {
   final String name, target, key;
   final WorkStepState state;
   final num? duration;
+  final ToolText? input, output;
+  final int? resultId;
+  // Anonymous events need a stable identity while a tool is expanded.
+  final int? sequence;
   const WorkStep(
     this.name,
     this.state, {
     this.target = '',
     this.key = '',
     this.duration,
+    this.input,
+    this.output,
+    this.resultId,
+    this.sequence,
   });
   String get description => [name, if (target.isNotEmpty) target].join('  ·  ');
+  WorkStep withHistory(WorkStep? saved) {
+    if (saved == null || key.isEmpty || saved.key != key) return this;
+    final preferSaved =
+        output == null ||
+        (output!.truncated &&
+            saved.output != null &&
+            (!saved.output!.truncated ||
+                saved.output!.text.length > output!.text.length));
+    return WorkStep(
+      name,
+      state,
+      key: key,
+      target: target,
+      duration: duration,
+      sequence: sequence,
+      input: saved.input ?? input,
+      output: preferSaved ? saved.output : output,
+      resultId: saved.resultId,
+    );
+  }
+
+  Future<ToolText> readResult(Hermes api, WorkItem item) async {
+    final id = resultId;
+    if (id == null || id < 1 || key.isEmpty) {
+      throw const FormatException('Missing result');
+    }
+    final response = await api.request(
+      "${item.path('/messages/$id')}&inline_images=false",
+    );
+    final row = response['message'];
+    if (response['session_id'] != item.session ||
+        response['profile'] != item.profile ||
+        row is! Json ||
+        row['id'] != id ||
+        row['role'] != 'tool' ||
+        row['display_kind'] == 'hidden' ||
+        row['tool_call_id'] != key) {
+      throw const FormatException('Unexpected result');
+    }
+    final result = ToolText.parse(
+      row['display_content'] ?? row['content'],
+      clipped: row['content_truncated'] == true,
+      limit: 262144,
+    );
+    if (result == null) throw const FormatException('Empty result');
+    return result;
+  }
 }
 
 // Read the user-facing turn only when a task is selected. Keep the question
@@ -208,7 +334,7 @@ class WorkDetails {
     String? cursor;
     for (var page = 0; page < 3; page++) {
       final data = await api.request(
-        '${item.path('/messages')}&order=latest&limit=16&inline_images=false&tool_preview_chars=64'
+        '${item.path('/messages')}&order=latest&limit=16&inline_images=false&tool_preview_chars=4096'
         '${cursor == null ? "" : "&before_cursor=${Uri.encodeQueryComponent(cursor)}"}',
       );
       if (data['session_id'] != item.session ||
@@ -238,7 +364,13 @@ class WorkDetails {
     final request = start < 0 ? '' : _assignment(_visibleText(messages[start]));
     var reply = '';
     final steps = <WorkStep>[];
-    for (final msg in messages.skip(start + 1)) {
+    final turn = messages.skip(start + 1);
+    final results = {
+      for (final row in turn)
+        if (row['role'] == 'tool' && _string(row['tool_call_id']).isNotEmpty)
+          _string(row['tool_call_id']): row,
+    };
+    for (final msg in turn) {
       if (msg['role'] != 'assistant') continue;
       final text = _visibleText(msg);
       if (text.isNotEmpty &&
@@ -252,13 +384,21 @@ class WorkDetails {
         final fn = call['function'];
         if (fn is! Json) continue;
         final name = _label(fn['name'], 64);
-        if (name.isNotEmpty) {
+        if (name.isNotEmpty && !name.startsWith('_thinking')) {
+          final id = _string(call['id']);
+          final result = results[id];
           steps.add(
             WorkStep(
               name,
               WorkStepState.recorded,
               target: _target(fn['arguments']),
-              key: _string(call['id']),
+              key: id,
+              input: ToolText.parse(fn['arguments']),
+              output: ToolText.parse(
+                result?['display_content'] ?? result?['content'],
+                clipped: result?['content_truncated'] == true,
+              ),
+              resultId: _number(result?['id']),
             ),
           );
         }
@@ -337,8 +477,12 @@ class WorkFeed {
           : steps.indexWhere((step) => step.key == key);
       final previous = index < 0 ? null : steps[index];
       final name = _label(payload['name'] ?? payload['tool_name'], 64);
-      if (name.isEmpty && previous == null) return;
+      if (name.startsWith('_thinking') || name.isEmpty && previous == null) {
+        return;
+      }
       final target = _target(payload['args']);
+      final args = payload['args'];
+      final hasArgs = args is Map ? args.isNotEmpty : _string(args).isNotEmpty;
       final state = type != 'tool.complete'
           ? WorkStepState.started
           : payload['is_error'] == true
@@ -351,6 +495,11 @@ class WorkFeed {
           name.isEmpty ? previous!.name : name,
           state,
           key: key,
+          sequence: _number(event['seq']),
+          input: hasArgs ? ToolText.parse(args) : previous?.input,
+          output: type == 'tool.complete'
+              ? ToolText.parse(payload['result'] ?? payload['result_text'])
+              : previous?.output,
           target: target.isEmpty ? previous?.target ?? '' : target,
           duration: payload['duration_s'] is num ? payload['duration_s'] : null,
         ),

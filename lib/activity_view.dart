@@ -27,7 +27,7 @@ class _Work {
   WorkItem item;
   SessionReport? report;
   DateTime? checked, ended;
-  bool missing = false;
+  bool missing = false, archived = false;
   _Work(this.item);
 
   String get title => item.title.isNotEmpty
@@ -42,6 +42,50 @@ class _Monitor {
   final String label;
   _Monitor(this.server, this.label);
   List<_Work> work = [], past = [];
+  List<_Work> recent = [];
+  bool showRecent = false, loadingRecent = false;
+  String? recentError;
+  Future<void> readRecent(VoidCallback update) async {
+    if (loadingRecent || !authorized) return;
+    loadingRecent = true;
+    recentError = null;
+    update();
+    try {
+      final data = await server.api.request(
+        '/api/profiles/sessions?profile=all&order=recent&limit=40&min_messages=2&exclude_pinned=true',
+      );
+      if (!authorized) return;
+      recent = [
+        for (final row in (data['sessions'] as List).whereType<Json>())
+          if (row['id'] is String && row['profile'] is String)
+            _Work(
+                WorkItem({
+                  'kind': 'session',
+                  'session_id': row['id'],
+                  'profile': row['profile'],
+                  'title': row['title'],
+                  'model': row['model'],
+                }),
+              )
+              ..report = SessionReport(row)
+              ..archived = true
+              ..ended = row['ended_at'] is num
+                  ? DateTime.fromMillisecondsSinceEpoch(
+                      ((row['ended_at'] as num) * 1000).round(),
+                    )
+                  : null,
+      ];
+      if (data['errors'] is List && (data['errors'] as List).isNotEmpty) {
+        recentError = 'Some profiles could not be read.';
+      }
+    } catch (_) {
+      recentError = 'Couldn’t load recent sessions.';
+    } finally {
+      loadingRecent = false;
+      update();
+    }
+  }
+
   DateTime? last;
   String? error;
   bool busy = false, loadingReports = false, unsupported = false;
@@ -57,6 +101,7 @@ class _Monitor {
     if (!authorized) {
       work.clear();
       past.clear();
+      recent.clear();
       error = 'Sign in from your library to see activity.';
       update();
       return;
@@ -95,6 +140,7 @@ class _Monitor {
       if (e is Problem && (e.code == 401 || e.code == 403)) {
         work.clear();
         past.clear();
+        recent.clear();
         unsupported = true;
         error = e.code == 401
             ? 'Sign in again from your library.'
@@ -188,6 +234,7 @@ class _ActivityViewState extends State<ActivityView>
 
   void refresh({bool force = false}) {
     for (final monitor in monitors) {
+      if (force && monitor.showRecent) unawaited(monitor.readRecent(update));
       unawaited(
         monitor.refresh(
           () => mounted && visible,
@@ -297,6 +344,15 @@ class _ActivityViewState extends State<ActivityView>
           w.report?.status,
         ].whereType<String>().join(' ').toLowerCase().contains(query);
     final rows = m.work.where(match).toList();
+    final recent = m.recent
+        .where(
+          (w) =>
+              match(w) &&
+              !m.work.any(
+                (active) => active.item.sessionKey == w.item.sessionKey,
+              ),
+        )
+        .toList();
     final past = m.past.where(match).toList();
     yield Padding(
       padding: const EdgeInsets.only(top: 24, bottom: 10),
@@ -326,6 +382,47 @@ class _ActivityViewState extends State<ActivityView>
         ],
       ),
     );
+    if (m.authorized && !onlyWaiting) {
+      yield Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          TextButton.icon(
+            icon: Icon(
+              m.showRecent ? Icons.expand_less : Icons.history,
+              size: 18,
+            ),
+            label: Text(
+              m.showRecent ? 'Hide recent sessions' : 'Recent sessions',
+            ),
+            onPressed: () {
+              setState(() => m.showRecent = !m.showRecent);
+              if (m.showRecent) unawaited(m.readRecent(update));
+            },
+          ),
+          if (m.showRecent && m.loadingRecent)
+            const SizedBox.square(
+              dimension: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+        ],
+      );
+      if (m.showRecent) {
+        if (m.recentError != null) yield Text(m.recentError!, style: caption);
+        if (!m.loadingRecent && m.recentError == null && recent.isEmpty) {
+          yield const Text(
+            'No matching sessions in the latest 40.',
+            style: caption,
+          );
+        }
+        for (final w in recent) {
+          yield tile(m, w);
+        }
+        yield const Padding(
+          padding: EdgeInsets.symmetric(vertical: 10),
+          child: Text('Live work', style: heading),
+        );
+      }
+    }
     if (m.error != null) {
       yield Padding(
         padding: const EdgeInsets.only(bottom: 10),
@@ -363,7 +460,7 @@ class _ActivityViewState extends State<ActivityView>
     final item = w.item;
     final report = w.report;
     final open = expanded == w;
-    final live = w.ended == null && m.error == null;
+    final live = !w.archived && w.ended == null && m.error == null;
     final color = !live
         ? muted
         : item.waiting
@@ -371,7 +468,15 @@ class _ActivityViewState extends State<ActivityView>
         : item.tool.isNotEmpty
         ? mint
         : sky;
-    final status = w.ended != null
+    final wait = report == null
+        ? null
+        : RegExp(r'waiting for provider response \((\d+)s, (\w+)\)')
+              .firstMatch(report.status);
+    final status = w.archived
+        ? w.ended == null
+              ? 'Saved session'
+              : 'Session ended ${_age(w.ended!)}'
+        : w.ended != null
         ? 'Left the work list ${_age(w.ended!)}'
         : !live
         ? 'Last known activity'
@@ -379,6 +484,8 @@ class _ActivityViewState extends State<ActivityView>
         ? 'Needs input'
         : item.tool.isNotEmpty
         ? 'Using ${item.tool}'
+        : wait != null
+        ? 'Waiting for provider · ${_duration(int.tryParse(wait[1]!) ?? 0)}'
         : item.elapsed != null
         ? 'Running · ${_duration(item.elapsed!)}'
         : 'Running';
@@ -448,11 +555,16 @@ class _ActivityViewState extends State<ActivityView>
                       ].join('  ·  '),
                       style: caption,
                     ),
-                    if (report != null && report.status.isNotEmpty) ...[
+                    if (!w.archived &&
+                        report != null &&
+                        report.status.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       Text(
                         [
-                          report.status,
+                          if (wait != null && wait[2] == 'first_event')
+                            'No first response reported'
+                          else
+                            report.status,
                           if (report.lastReport != null)
                             _age(report.lastReport!),
                         ].join('  ·  '),
@@ -512,7 +624,12 @@ class _ActivityViewState extends State<ActivityView>
                         ),
                       const SizedBox(height: 10),
                       if (m.authorized)
-                        _Steps(server: m.server, item: item, live: live),
+                        _Steps(
+                          server: m.server,
+                          item: item,
+                          live: live,
+                          archived: w.archived,
+                        ),
                     ],
                   ],
                 ),
@@ -528,8 +645,13 @@ class _ActivityViewState extends State<ActivityView>
 class _Steps extends StatefulWidget {
   final Server server;
   final WorkItem item;
-  final bool live;
-  const _Steps({required this.server, required this.item, required this.live});
+  final bool live, archived;
+  const _Steps({
+    required this.archived,
+    required this.server,
+    required this.item,
+    required this.live,
+  });
   @override
   State<_Steps> createState() => _StepsState();
 }
@@ -541,6 +663,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   bool fetching = false, failed = false;
   bool showRequest = false, showReply = false;
   int reads = 0;
+  bool expandAll = false;
   bool loading = true, unavailable = false, polling = false;
   Timer? timer;
 
@@ -549,7 +672,11 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(history());
-    unawaited(poll());
+    if (!widget.archived) {
+      unawaited(poll());
+    } else {
+      loading = false;
+    }
   }
 
   @override
@@ -624,7 +751,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       });
       if (mounted &&
           widget.live &&
-          (++reads % 12 == 0 ||
+          (++reads % 24 == 0 ||
               (previous != null &&
                   previous != feed.steps.firstOrNull &&
                   feed.steps.firstOrNull?.state == WorkStepState.update))) {
@@ -640,7 +767,7 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => loading = false);
     if (widget.live && visible) {
-      timer = Timer(Duration(seconds: unavailable ? 12 : 2), poll);
+      timer = Timer(Duration(seconds: unavailable ? 12 : 1), poll);
     }
   }
 
@@ -665,8 +792,17 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final events = feed.steps;
     final saved = details?.tools ?? <WorkStep>[];
+    final indexed = {
+      for (final step in saved)
+        if (step.key.isNotEmpty) step.key: step,
+    };
     final recorded = saved
-        .where((s) => s.key.isEmpty || !events.any((e) => e.key == s.key))
+        .where(
+          (s) =>
+              s.key.isEmpty ||
+              (identical(indexed[s.key], s) &&
+                  !events.any((e) => e.key == s.key)),
+        )
         .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -699,10 +835,32 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
             icon: const Icon(Icons.refresh),
             label: const Text('Retry task details'),
           ),
-        const Text(
-          'Latest steps',
-          style: TextStyle(fontWeight: FontWeight.w600),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10,
+          children: [
+            Text(
+              widget.archived ? 'Saved activity' : 'Latest steps',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            if (widget.live ||
+                saved.isNotEmpty ||
+                events.any((e) => e.state != WorkStepState.update))
+              TextButton.icon(
+                icon: Icon(
+                  expandAll ? Icons.unfold_less : Icons.unfold_more,
+                  size: 17,
+                ),
+                label: Text(expandAll ? 'Collapse tools' : 'Expand tools'),
+                onPressed: () => setState(() => expandAll = !expandAll),
+              ),
+          ],
         ),
+        if (expandAll)
+          const Text(
+            'Tool inputs and results can contain private text.',
+            style: caption,
+          ),
         if (loading) const LinearProgressIndicator(),
         if (unavailable)
           const Text(
@@ -716,24 +874,86 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
             'Waiting for input in Hermes',
             style: TextStyle(color: amber),
           ),
-        for (final step in events) stepRow(step),
+        for (final step in events) stepRow(step.withHistory(indexed[step.key])),
         if (recorded.isNotEmpty) ...[
           const SizedBox(height: 12),
           const Text('Recent saved tool calls', style: caption),
           for (final step in recorded) stepRow(step),
         ],
         if (!loading &&
+            details != null &&
             recorded.isEmpty &&
             !events.any((e) => e.state != WorkStepState.update))
           const Padding(
             padding: EdgeInsets.only(top: 8),
-            child: Text('No recent tool calls reported.', style: caption),
+            child: Text(
+              'Hermes hasn’t reported any tool calls for this turn. Tools run inside an external provider may be invisible here.',
+              style: caption,
+            ),
           ),
       ],
     );
   }
 
-  Widget stepRow(WorkStep step) {
+  Widget stepRow(WorkStep step) => _ToolRow(
+    key: step.state == WorkStepState.update
+        ? null
+        : step.key.isNotEmpty
+        ? ValueKey(step.key)
+        : step.sequence != null
+        ? ValueKey(step.sequence)
+        : ObjectKey(step),
+    server: widget.server,
+    item: widget.item,
+    step: step,
+    expanded: expandAll,
+  );
+}
+
+class _ToolRow extends StatefulWidget {
+  final WorkStep step;
+  final bool expanded;
+  final WorkItem item;
+  final Server server;
+  const _ToolRow({
+    super.key,
+    required this.step,
+    required this.expanded,
+    required this.item,
+    required this.server,
+  });
+  @override
+  State<_ToolRow> createState() => _ToolRowState();
+}
+
+class _ToolRowState extends State<_ToolRow> {
+  late bool open = widget.expanded;
+  bool loading = false, failed = false;
+  ToolText? full;
+
+  @override
+  void didUpdateWidget(_ToolRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expanded != widget.expanded) open = widget.expanded;
+  }
+
+  Future<void> read() async {
+    if (loading || widget.server.locked || widget.server.removed) return;
+    setState(() {
+      loading = true;
+      failed = false;
+    });
+    try {
+      full = await widget.step.readResult(widget.server.api, widget.item);
+    } catch (_) {
+      failed = true;
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final step = widget.step;
     final (icon, color, label) = switch (step.state) {
       WorkStepState.started => (Icons.build_outlined, sky, 'Started'),
       WorkStepState.completed => (
@@ -745,22 +965,141 @@ class _StepsState extends State<_Steps> with WidgetsBindingObserver {
       WorkStepState.recorded => (Icons.history, muted, 'Saved'),
       WorkStepState.update => (Icons.chat_bubble_outline, iris, ''),
     };
+    final isTool = step.state != WorkStepState.update;
+    final output = full ?? step.output;
     return Padding(
-      padding: const EdgeInsets.only(top: 9),
-      child: Row(
-        children: [
-          Icon(icon, size: 17, color: color),
-          const SizedBox(width: 9),
-          Expanded(child: Text(step.description)),
-          if (label.isNotEmpty)
-            Text(
-              [
-                label,
-                if (step.duration != null)
-                  '${step.duration!.toStringAsFixed(1)}s',
-              ].join(' · '),
-              style: caption.copyWith(color: color),
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: isTool ? bg : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: isTool ? () => setState(() => open = !open) : null,
+              child: Padding(
+                padding: EdgeInsets.all(isTool ? 10 : 4),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 17, color: color),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(step.description)),
+                    if (isTool) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          [
+                            label,
+                            if (step.duration != null)
+                              '${step.duration!.toStringAsFixed(1)}s',
+                          ].join(' · '),
+                          style: caption.copyWith(color: color),
+                        ),
+                      ),
+                      Icon(
+                        open ? Icons.expand_less : Icons.expand_more,
+                        color: muted,
+                        size: 18,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
+            if (open && isTool)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (step.input case final input?)
+                      _Payload('Arguments', input),
+                    if (output != null)
+                      _Payload('Result', output)
+                    else
+                      Text(
+                        step.state == WorkStepState.started
+                            ? 'Awaiting a result from Hermes…'
+                            : 'No result supplied by Hermes.',
+                        style: caption,
+                      ),
+                    if (output?.truncated == true &&
+                        full == null &&
+                        step.resultId != null)
+                      TextButton(
+                        onPressed: loading ? null : read,
+                        child: Text(
+                          loading
+                              ? 'Loading…'
+                              : failed
+                              ? 'Retry saved result'
+                              : 'Load saved result',
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Payload extends StatelessWidget {
+  final String label;
+  final ToolText data;
+  const _Payload(this.label, this.data);
+
+  @override
+  Widget build(BuildContext context) {
+    const code = TextStyle(
+      fontFamily: 'monospace',
+      fontSize: 13,
+      height: 1.45,
+      color: ink,
+    );
+    final text = data.text;
+    final long = text.length > 800 || '\n'.allMatches(text).length >= 8;
+    final heading = data.truncated ? '$label · partial' : label;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(heading, style: caption.copyWith(color: iris)),
+          const SizedBox(height: 4),
+          if (!long)
+            SelectableText(text, style: code)
+          else ...[
+            Text(
+              text.substring(0, text.length.clamp(0, 800)),
+              maxLines: 8,
+              overflow: TextOverflow.ellipsis,
+              style: code,
+            ),
+            TextButton.icon(
+              icon: const Icon(Icons.open_in_full, size: 16),
+              label: const Text('Inspect text'),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => Scaffold(
+                      backgroundColor: bg,
+                      appBar: AppBar(title: Text(heading)),
+                      body: SafeArea(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(18),
+                          child: SelectableText(text, style: code),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
         ],
       ),
     );
